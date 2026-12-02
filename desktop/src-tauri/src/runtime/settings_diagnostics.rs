@@ -136,10 +136,15 @@ pub(crate) fn probe_tool_with_api_key(
                 if !snapshot.complete {
                     return Err(snapshot.warnings.join("\n"));
                 }
+                let skipped = if snapshot.warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{}", snapshot.warnings.join("\n"))
+                };
                 Ok((
                     "adapter.skills.read".into(),
                     format!(
-                        "Found {} skills. {} malformed or duplicate entries skipped.",
+                        "Found {} skills. {} malformed or duplicate entries skipped.{skipped}",
                         snapshot.skills.len(),
                         snapshot.warnings.len()
                     ),

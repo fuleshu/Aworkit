@@ -37,7 +37,7 @@ pub fn catalog_entries(skills: &[SkillSummary], maximum: usize) -> Vec<CatalogEn
         .collect()
 }
 
-pub fn render_catalog(entries: &[CatalogEntry], update: bool) -> String {
+pub fn render_catalog(entries: &[CatalogEntry], update: bool, warnings: &[String]) -> String {
     let intro = if update {
         "The available skill catalog changed. This complete catalog replaces every earlier available-skills list in this session:"
     } else {
@@ -65,8 +65,19 @@ pub fn render_catalog(entries: &[CatalogEntry], update: bool) -> String {
         "</available_skills>".into(),
         String::new(),
         availability.into(),
-        "</system-reminder>".into(),
     ]);
+    if !warnings.is_empty() {
+        lines.extend([
+            String::new(),
+            "These skill files were skipped and their skills are unavailable. Tell the user which file failed and why:".into(),
+        ]);
+        lines.extend(
+            warnings
+                .iter()
+                .map(|warning| format!("- {}", escape(warning))),
+        );
+    }
+    lines.push("</system-reminder>".into());
     lines.join("\n")
 }
 

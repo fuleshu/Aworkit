@@ -71,6 +71,10 @@ struct StepContext {
     outer_invocation_id: StableId,
     after_exchanges: usize,
     catalog: Option<Vec<CatalogEntry>>,
+    /// Discovery problems observed at this step, published with the catalog so
+    /// a malformed project skill is never silently invisible to the model.
+    #[serde(default)]
+    warnings: Vec<String>,
     messages: Vec<ModelToolContextV1>,
 }
 
@@ -122,6 +126,10 @@ impl BoundFileToolAuthorityV1 {
             return Ok(messages);
         }
         let mut catalog = history.last().and_then(|step| step.catalog.clone());
+        let mut warnings = history
+            .last()
+            .map(|step| step.warnings.clone())
+            .unwrap_or_default();
         let mut added = Vec::new();
         let snapshot = library::discover(
             configuration,
@@ -131,23 +139,41 @@ impl BoundFileToolAuthorityV1 {
         for warning in &snapshot.warnings {
             eprintln!("skill discovery: {warning}");
         }
-        if snapshot.complete {
-            let entries = if visible {
+        if visible {
+            // A complete scan replaces the catalog; an incomplete scan keeps the
+            // last-good catalog but still reports why discovery was partial.
+            let entries = snapshot.complete.then(|| {
                 library::catalog_entries(
                     &snapshot.skills,
                     configuration.catalog_description_max_length,
                 )
-            } else {
-                Vec::new()
-            };
-            if catalog.as_ref() != Some(&entries) && (catalog.is_some() || !entries.is_empty()) {
-                added.push(ModelToolContextV1 {
-                    after_exchanges,
-                    content: library::render_catalog(&entries, catalog.is_some()),
-                    ..Default::default()
-                });
-                catalog = Some(entries);
+            });
+            let next_catalog = entries.or_else(|| catalog.clone());
+            let next_warnings = snapshot.warnings;
+            if catalog != next_catalog || warnings != next_warnings {
+                let rendered = next_catalog.clone().unwrap_or_default();
+                if catalog.is_some() || !rendered.is_empty() || !next_warnings.is_empty() {
+                    added.push(ModelToolContextV1 {
+                        after_exchanges,
+                        content: library::render_catalog(
+                            &rendered,
+                            catalog.is_some(),
+                            &next_warnings,
+                        ),
+                        ..Default::default()
+                    });
+                }
+                catalog = Some(rendered);
+                warnings = next_warnings;
             }
+        } else if catalog.is_some() {
+            added.push(ModelToolContextV1 {
+                after_exchanges,
+                content: library::render_catalog(&[], true, &[]),
+                ..Default::default()
+            });
+            catalog = Some(Vec::new());
+            warnings.clear();
         }
         if direct_user && after_exchanges == 0 && visible {
             if let Some(message) = self
@@ -177,6 +203,7 @@ impl BoundFileToolAuthorityV1 {
             outer_invocation_id: outer.clone(),
             after_exchanges,
             catalog,
+            warnings,
             messages: added.clone(),
         };
         let value = serde_json::to_value(&step).map_err(|e| e.to_string())?;

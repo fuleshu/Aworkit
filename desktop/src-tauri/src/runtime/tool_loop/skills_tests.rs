@@ -23,6 +23,13 @@ fn skill_catalog_replay_refresh_visibility_and_human_invocation_are_durable() {
         "disable-model-invocation: true\n",
         "direct user body",
     );
+    // An unquoted ": " inside the description is invalid YAML. The skill is
+    // skipped, but the catalog must say so instead of hiding it.
+    std::fs::write(
+        skills_dir.join("broken.md"),
+        "---\nname: broken\ndescription: use when x: y\n---\nbody",
+    )
+    .unwrap();
     let projects = ProjectCoordinator::open(root.path().join("projects")).unwrap();
     let descriptors = file_tool_descriptors().unwrap();
     let mut registry = AdapterRegistry::default();
@@ -115,6 +122,13 @@ fn skill_catalog_replay_refresh_visibility_and_human_invocation_are_durable() {
     assert_eq!(initial.len(), 2);
     assert!(initial[0].content.contains("first description"));
     assert!(!initial[0].content.contains("hidden manual"));
+    assert!(
+        initial[0]
+            .content
+            .contains("These skill files were skipped")
+    );
+    assert!(initial[0].content.contains("broken.md"));
+    assert!(initial[0].content.contains("invalid YAML frontmatter"));
     assert!(initial[1].content.contains("direct user body"));
     write("test", "second description", "", "second body");
     authority.runtime.records = Arc::new(ToolRecordStore::open(&database).unwrap());

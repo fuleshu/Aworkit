@@ -156,7 +156,7 @@ fn a_fresh_profile_discovers_every_standard_skill() {
             );
         }
     }
-    let rendered = render_catalog(&entries, false);
+    let rendered = render_catalog(&entries, false, &[]);
     assert!(rendered.contains("`aworkit-workflows`"));
     assert!(rendered.contains("`aworkit-chat-storage`"));
 }

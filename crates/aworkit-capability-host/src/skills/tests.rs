@@ -173,13 +173,20 @@ fn prompt_templates_keep_exact_markup_and_only_catalog_summaries() {
         name: "example".into(),
         description: "Use <&>".into(),
     }];
-    let initial = render_catalog(&entries, false);
+    let initial = render_catalog(&entries, false, &[]);
     assert!(initial.contains("- `example`: Use &lt;&amp;&gt;"));
     assert!(initial.contains("Load all applicable skills, then follow their full instructions."));
     assert!(!initial.contains("Base directory"));
-    let empty = render_catalog(&[], true);
+    let empty = render_catalog(&[], true, &[]);
     assert!(empty.contains("<available_skills>\n</available_skills>"));
     assert!(empty.contains("Do not use names from earlier skill catalogs."));
+    let skipped = render_catalog(
+        &[],
+        true,
+        &["C:\\skills\\broken\\SKILL.md: invalid YAML <&>".into()],
+    );
+    assert!(skipped.contains("These skill files were skipped"));
+    assert!(skipped.contains("- C:\\skills\\broken\\SKILL.md: invalid YAML &lt;&amp;&gt;"));
     let skill = SkillContent {
         name: "example".into(),
         provider: "filesystem".into(),
@@ -235,6 +242,36 @@ fn yaml_block_scalars_and_boolean_aliases_match_the_harness() {
     ] {
         assert!(parser::parse(raw).is_err());
     }
+}
+
+#[test]
+fn malformed_frontmatter_is_reported_instead_of_silently_skipped() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let directory = &config.custom_skill_dirs[0];
+    fs::create_dir_all(directory).unwrap();
+    // An unquoted YAML plain scalar cannot contain ": " - this is exactly how
+    // a long "use when ... rendered: nothing ..." description breaks.
+    fs::write(
+        directory.join("broken.md"),
+        "---\nname: broken\ndescription: use when x: y\n---\nbody\n",
+    )
+    .unwrap();
+    write(&directory.join("valid.md"), "valid", "", "valid body");
+    let snapshot = discover(&config, None, &CancellationToken::default()).unwrap();
+    assert!(snapshot.complete);
+    assert_eq!(snapshot.skills.len(), 1);
+    assert_eq!(snapshot.warnings.len(), 1);
+    assert!(snapshot.warnings[0].contains("broken.md"));
+    assert!(snapshot.warnings[0].contains("invalid YAML frontmatter"));
+    let rendered = render_catalog(
+        &catalog_entries(&snapshot.skills, 500),
+        false,
+        &snapshot.warnings,
+    );
+    assert!(rendered.contains("These skill files were skipped"));
+    assert!(rendered.contains("broken.md"));
+    assert!(rendered.contains("invalid YAML frontmatter"));
 }
 
 #[test]

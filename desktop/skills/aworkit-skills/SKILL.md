@@ -37,6 +37,12 @@ description: When to use this skill, in one or two sentences.
 - A root may also hold `<skill-name>.md` instead of a folder. That is the only
   other accepted shape.
 
+The frontmatter is YAML. Quote `description` when it contains `: ` - a colon
+followed by a space, as in `rendered: nothing` - or starts with a YAML
+indicator. An unquoted colon ends the scalar and the whole file is skipped as
+malformed. A skipped file is named in the agent's skill catalog and in the
+Settings test, with the parser error.
+
 The camelCase spellings (`modelInvocable`, `userInvocable`,
 `disableModelInvocation`) are rejected.
 
