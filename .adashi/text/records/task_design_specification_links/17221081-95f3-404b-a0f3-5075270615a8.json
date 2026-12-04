@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-03 16:33:46",
+    "design_external_id": "aworkit.capability_host.tool_plugins",
+    "id": 61323687786,
+    "sort_order": 0,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "bc63d7c8-8cf9-4a2e-b345-ef947fe77639"
+    }
+  },
+  "deleted": false,
+  "identity": "17221081-95f3-404b-a0f3-5075270615a8",
+  "schemaVersion": 1
+}

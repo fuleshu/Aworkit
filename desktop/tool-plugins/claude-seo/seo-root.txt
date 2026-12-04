@@ -1,0 +1,5 @@
+# The claude-seo checkout this plugin drives.
+# The first non-comment line is the absolute path of the folder that contains
+# scripts/runtime.py. Edit it here, or set the path after --seo-root in
+# Settings > Tool Plugins > Claude SEO > Arguments (that wins over this file).
+C:\src\lib\claude-seo

@@ -359,6 +359,82 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
 }
 
 #[test]
+fn the_claude_seo_plugin_is_a_valid_installable_package() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tool-plugins/claude-seo");
+    let server = discovery::inspect(&base.join("tool-plugin.json"))
+        .expect("the shipped claude-seo plugin must validate");
+    assert_eq!(server.id, "plugin.claude-seo");
+    assert!(!server.enabled && !server.auto_connect);
+    assert!(base.join("seo_bridge.py").is_file());
+    assert!(base.join("seo_runtime.py").is_file());
+    assert!(
+        base.join("skills/claude-seo/SKILL.md").is_file(),
+        "the plugin ships its skill"
+    );
+    let super::super::settings_v2::IntegrationTransportV2::Stdio { command, args, cwd, .. } =
+        &server.transport
+    else {
+        panic!("the claude-seo plugin launches a local MCP server")
+    };
+    assert_eq!(command, "python");
+    assert_eq!(args.first().map(String::as_str), Some("seo_bridge.py"));
+    // The interpreter is configuration, and no credential belongs in argv.
+    assert!(args.iter().any(|argument| argument == "--python"));
+    assert!(!args.iter().any(|argument| argument.contains("KEY")));
+    assert_eq!(
+        std::path::Path::new(cwd.as_ref().expect("package working directory")),
+        dunce::canonicalize(&base).unwrap()
+    );
+    assert_eq!(server.tools.len(), 14);
+    assert!(
+        server.tools.iter().all(|tool| !tool.name.contains('/')),
+        "portable tool names"
+    );
+    for tool in &server.tools {
+        assert!(
+            tool.options
+                .instructions
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()),
+            "{} needs model instructions",
+            tool.name
+        );
+    }
+    let runner = server
+        .tools
+        .iter()
+        .find(|tool| tool.name == "seo_run")
+        .expect("the escape hatch is declared");
+    assert_eq!(
+        runner
+            .annotations
+            .as_ref()
+            .and_then(|hints| hints.destructive_hint),
+        Some(true),
+        "the escape hatch is a destructive hint"
+    );
+    let doctor = server
+        .tools
+        .iter()
+        .find(|tool| tool.name == "seo_doctor")
+        .expect("the doctor tool is declared");
+    assert_eq!(
+        doctor
+            .annotations
+            .as_ref()
+            .and_then(|hints| hints.read_only_hint),
+        Some(true)
+    );
+    let listed = discovery::discover(base.parent().unwrap());
+    assert!(listed.iter().any(|entry| {
+        entry
+            .server
+            .as_ref()
+            .is_some_and(|server| server.id == "plugin.claude-seo")
+    }));
+}
+
+#[test]
 fn mcp_working_directory_affects_frozen_transport_and_rejects_relative_paths() {
     use super::super::{
         mcp::prepare_mcp_server,

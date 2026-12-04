@@ -138,6 +138,27 @@ FFmpeg does not have to be on `PATH`: the bridge checks `--ffmpeg` / `--ffprobe`
 
 A fresh Aworkit install also copies the plugin into an **Aworkit** folder inside your documents folder (`Documents\Aworkit\Tool Plugins\ffmpeg` on Windows, `~/Documents/Aworkit/…` elsewhere), ready to install from **Settings → Tool Plugins** without cloning the repository. Read the full tool and configuration reference in **[desktop/tool-plugins/ffmpeg/README.md](desktop/tool-plugins/ffmpeg/README.md)**.
 
+### 🔍 Claude SEO analysis tools
+
+[`desktop/tool-plugins/claude-seo`](desktop/tool-plugins/claude-seo) wraps the
+[claude-seo](https://github.com/AgriciDaniel/claude-seo) toolkit (MIT) as fourteen
+typed tools: page fetch, on-page checks, a bounded crawler, sitemap discovery,
+content-quality scoring, AI-agent readiness, transport/HSTS/CSP, PageSpeed and
+CrUX, drift baselines, audit validation, `seo_run` for the remaining scripts, and
+`seo_reference` for the bundled thresholds.
+
+The bridge is standard-library Python but never runs a bundled script directly:
+it delegates to claude-seo's own `scripts/runtime.py`, so that project keeps its
+isolated virtual environment, script allowlist and Playwright browser directory.
+`seo_doctor` reports the checkout, interpreter and runtime state; `seo_setup`
+creates the environment once. Point `--seo-root` (or `seo-root.txt`) at a
+claude-seo checkout first. Findings are results, not failures: a below-threshold
+content score or an unreachable page in an agent report is returned as data, while
+a missing runtime, bad argument or timeout is a named error with the fix. The
+plugin also ships a skill (`skills/claude-seo/SKILL.md`) with the audit method,
+quality gates and scoring weights. Full reference:
+**[desktop/tool-plugins/claude-seo/README.md](desktop/tool-plugins/claude-seo/README.md)**.
+
 ### 🧪 Example workflows
 
 A fresh profile already seeds three workflows — **Simple**, **Standard** (the default) and **Planer**. On top of those, [`desktop/workflows/examples/`](desktop/workflows/examples) holds four import-only examples that exercise the rest of the node catalog:

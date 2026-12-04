@@ -1,0 +1,51 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"README.md\",\"desktop/src-tauri/src/runtime/tool_registry/tests.rs\"]",
+    "completed_at": "2026-12-03 16:35:11",
+    "completion_memo": {
+      "lines": [
+        "Added desktop/tool-plugins/claude-seo: a stdio MCP tool plugin (id plugin.claude-seo, v1.0.0) that drives an existing claude-seo checkout through its own scripts/runtime.py, so the checkout keeps its venv, script allowlist and Playwright path.\n",
+        "\n",
+        "Delivered: 14 typed tools (doctor, setup, fetch, page check, crawl, sitemap, content quality, agentic, transport, pagespeed, drift, audit validate, reference, plus the seo_run escape hatch); stdlib-only bridge with closed-schema validation, MCP initialize/list/call, tree-killing timeouts, secret redaction, 200 KB structured bound and a --selftest mode; root resolution via --seo-root, CLAUDE_SEO_ROOT, seo-root.txt or vendored copy; bundled skill skills/claude-seo/SKILL.md with 14 MIT reference files (readable through seo_reference).\n",
+        "\n",
+        "Verified: python test_seo_bridge.py (19 checks over real MCP stdio against a stub checkout, incl. manifest/catalog equality, allowlist, arg validation, failing script, missing root, skill frontmatter); --selftest against C:\\src\\lib\\claude-seo resolves the checkout and reports the missing runtime with the seo_setup fix; MCP call with the real root returns that named error and keeps stdout pure JSON-RPC; cargo test --lib tool_registry::tests (12 passed) with the new manifest test using the app's own parser.\n",
+        "\n",
+        "Open point: Aworkit does not scan an installed plugin's skills folder, so the skill is surfaced by adding <plugin>/skills in Settings > Skills; the README and SKILL.md state this."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-03 16:33:46",
+    "created_files": "[\"desktop/tool-plugins/claude-seo/tool-plugin.json\",\"desktop/tool-plugins/claude-seo/seo_bridge.py\",\"desktop/tool-plugins/claude-seo/seo_runtime.py\",\"desktop/tool-plugins/claude-seo/seo_tool_catalog.py\",\"desktop/tool-plugins/claude-seo/seo_tools.py\",\"desktop/tool-plugins/claude-seo/seo-root.txt\",\"desktop/tool-plugins/claude-seo/README.md\",\"desktop/tool-plugins/claude-seo/test_seo_bridge.py\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/SKILL.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/LICENSE.txt\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/backlink-quality.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/cwv-thresholds.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/deprecated-schema-types.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/eeat-framework.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/eeat-scoring-guide.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/free-backlink-sources.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/local-schema-multilocation.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/local-schema-types.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/local-search-behavior.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/local-seo-signals.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/quality-gates.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/schema-types.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/thinking-framework-validate-act.md\",\"desktop/tool-plugins/claude-seo/skills/claude-seo/references/thinking-framework.md\"]",
+    "description": {
+      "lines": [
+        "Add desktop/tool-plugins/claude-seo: an Aworkit stdio MCP tool plugin that exposes the claude-seo toolkit (C:\\src\\lib\\claude-seo) as 14 typed tools, driving its scripts through claude-seo's own runtime launcher.\n",
+        "\n",
+        "Scope:\n",
+        "- tool-plugin.json (seed catalog, id plugin.claude-seo, version 1.0.0)\n",
+        "- seo_bridge.py (MCP stdio loop, JSON-RPC, closed-schema validation, --selftest)\n",
+        "- seo_runtime.py (root resolution, process execution with tree kill, runtime doctor/setup, redaction, bounds)\n",
+        "- seo_tool_catalog.py (14 tool definitions with annotations and model instructions)\n",
+        "- seo_tools.py (dispatch, argument mapping, JSON output parsing, result/error mapping)\n",
+        "- skills/claude-seo/SKILL.md plus 14 bundled MIT references and LICENSE\n",
+        "- README.md, seo-root.txt pointer, test_seo_bridge.py\n",
+        "- Rust regression test in runtime/tool_registry/tests.rs using the app's own manifest parser\n",
+        "\n",
+        "Verification: python test_seo_bridge.py (18 checks over real MCP stdio against a stub checkout), --selftest against the real checkout, cargo test tool_registry::tests (12 passed).\n",
+        "\n",
+        "Known limitation: Aworkit's skill discovery roots do not include an installed plugin's skills folder, so the bundled skill is surfaced by adding <plugin>/skills in Settings > Skills; seo_reference keeps the same knowledge reachable through a tool."
+      ]
+    },
+    "id": 132085089473,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Add the Claude SEO tool plugin",
+    "updated_at": "2026-12-03 16:35:11"
+  },
+  "deleted": false,
+  "identity": "bc63d7c8-8cf9-4a2e-b345-ef947fe77639",
+  "schemaVersion": 1
+}
