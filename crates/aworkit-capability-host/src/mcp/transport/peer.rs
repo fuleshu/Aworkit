@@ -10,11 +10,11 @@ use aworkit_protocol::StableId;
 use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
     model::{
-        CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientInfo,
-        ClientRequest, GetPromptRequest, GetPromptRequestParams, JsonRpcMessage,
-        PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ProtocolVersion,
-        ReadResourceRequest, ReadResourceRequestParams, ServerCapabilities,
-        ServerNotification, ServerResult,
+        CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientConfig,
+        ClientRequest, GetPromptRequest, GetPromptRequestParams, InputRequest,
+        InputRequiredResult, InputResponses, JsonRpcMessage, PaginatedRequestParams,
+        ProgressNotificationParam, ProgressToken, ProtocolVersion, ReadResourceRequest,
+        ReadResourceRequestParams, ServerCapabilities, ServerNotification, ServerResult,
     },
     service::{NotificationContext, PeerRequestOptions, RunningService},
     transport::{
@@ -30,8 +30,9 @@ use tokio::{process::Command, runtime::Runtime};
 
 use crate::{
     CancellationToken, McpCallKindV1, McpCallV1, McpCancellationEvidenceV1, McpCatalogV1, McpDispatchMilestoneV1,
-    McpFeatureSetV1, McpInitializeRequestV1, McpInitializeResponseV1, McpPeerCallResultV1,
-    McpPeerErrorV1, McpPeerPort, McpProgressV1, McpServerManifestV1, McpToolDescriptorV1,
+    McpFeatureSetV1, McpInitializeRequestV1, McpInitializeResponseV1, McpInputKindV1,
+    McpInputOptionV1, McpInputRequestV1, McpPeerCallResultV1, McpPeerErrorV1,
+    McpPeerPort, McpPendingInputV1, McpProgressV1, McpServerManifestV1, McpToolDescriptorV1,
     McpTransportKindV1, SecretMaterializationV1,
 };
 
@@ -47,6 +48,17 @@ use super::{
 
 type SdkClientService = RunningService<RoleClient, AworkitClientHandler>;
 const MAXIMUM_CATALOG_PAGES_PER_SECTION: usize = 1024;
+/// SEP-2322 round cap. A server may trade state for progress a bounded number
+/// of times; an unbounded exchange is treated as a protocol failure.
+const MAXIMUM_INPUT_ROUNDS: usize = 4;
+/// A round that only echoes `requestState` without asking for input must not
+/// spin: back off briefly so a server can finish its own work.
+const STATE_ONLY_INPUT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+/// Opaque server state is echoed verbatim, so its size is bounded per retry.
+const MAXIMUM_REQUEST_STATE_BYTES: usize = 8 * 1024;
+/// A resume payload carries the user's answers back to one server, bounded so a
+/// caller cannot smuggle a large body into the peer through it.
+const MAXIMUM_RESUME_BYTES: usize = 64 * 1024;
 
 /// Production implementation of the existing synchronous `McpPeerPort`.
 ///
@@ -338,7 +350,6 @@ impl McpPeerPort for ProductionMcpPeer {
             .cloned()
             .ok_or_else(|| not_started("unknown_session", "MCP transport session is not open"))?;
         session.validate_manifest(manifest)?;
-        let request = build_call_request(call, self.limits.maximum_result_bytes)?;
         let invocation_id = call.invocation_id.as_str().to_owned();
         {
             let mut active = session.active.lock().map_err(|_| lock_error())?;
@@ -353,14 +364,19 @@ impl McpPeerPort for ProductionMcpPeer {
         let session_for_call = session.clone();
         let cancellation = cancellation.clone();
         let maximum_progress_events = manifest.maximum_progress_events;
+        let maximum_arguments_bytes = self.limits.maximum_result_bytes;
+        let workspace_roots = manifest.workspace_roots.clone();
+        let round_call = call.clone();
         let timeout = self.limits.request_timeout;
         let wire = self.run(async move {
-            execute_call(
+            execute_call_with_input(
                 session_for_call,
-                request,
+                round_call,
+                maximum_arguments_bytes,
                 maximum_progress_events,
                 timeout,
                 cancellation,
+                workspace_roots,
             )
             .await
         });
@@ -514,11 +530,11 @@ impl LiveMcpSession {
 
 #[derive(Clone)]
 struct AworkitClientHandler {
-    info: ClientInfo,
+    info: ClientConfig,
 }
 
 impl ClientHandler for AworkitClientHandler {
-    fn get_info(&self) -> ClientInfo {
+    fn get_info(&self) -> ClientConfig {
         self.info.clone()
     }
 
@@ -1023,6 +1039,384 @@ async fn discover_catalog(
     })
 }
 
+/// Drives one logical call, including the SEP-2322 multi round-trip requests a
+/// stateless server may interleave before it settles.
+///
+/// Each round re-sends the same operation with the accumulated
+/// `inputResponses` and the echoed `requestState`. Requests this client can
+/// answer (workspace roots) are fulfilled silently; anything else ends the
+/// exchange with a typed `input_required` error carrying the server's own
+/// bounded request so an owning core can tell the user what is missing.
+async fn execute_call_with_input(
+    session: Arc<LiveMcpSession>,
+    call: McpCallV1,
+    maximum_arguments_bytes: usize,
+    maximum_progress_events: usize,
+    timeout: std::time::Duration,
+    cancellation: CancellationToken,
+    workspace_roots: Vec<String>,
+) -> Result<WireCallResult, McpPeerErrorV1> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let resume = call.resume.clone();
+    if let Some(resume) = &resume {
+        let encoded = serde_json::to_string(resume).map_err(|_| {
+            not_started("invalid_resume", "MCP resume payload could not be encoded")
+        })?;
+        if encoded.len() > MAXIMUM_RESUME_BYTES {
+            return Err(not_started(
+                "invalid_resume",
+                "MCP resume payload exceeded the configured bound",
+            ));
+        }
+    }
+    let mut input_responses: Option<InputResponses> = resume
+        .as_ref()
+        .map(|resume| resume.responses.clone())
+        .filter(|responses| !responses.is_empty());
+    let mut request_state: Option<String> = resume.as_ref().and_then(|resume| {
+        resume.request_state.clone()
+    });
+    let mut progress = Vec::new();
+    for round in 0..MAXIMUM_INPUT_ROUNDS {
+        if cancellation.is_cancelled() {
+            return Err(started(
+                "cancelled",
+                "MCP invocation cancelled before dispatch",
+                false,
+            ));
+        }
+        let request = build_call_request(
+            &call,
+            maximum_arguments_bytes,
+            &input_responses,
+            &request_state,
+        )?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(started(
+                "timeout",
+                "MCP request did not settle within the configured bound",
+                false,
+            ));
+        }
+        let wire = execute_call(
+            session.clone(),
+            request,
+            maximum_progress_events,
+            remaining,
+            cancellation.clone(),
+        )
+        .await?;
+        let WireCallResult {
+            response,
+            progress: round_progress,
+        } = wire;
+        progress.extend(round_progress);
+        if progress.len() > maximum_progress_events {
+            return Err(started(
+                "progress_violation",
+                "MCP server progress exceeded ordering or size bounds",
+                false,
+            ));
+        }
+        let ServerResult::InputRequiredResult(result) = response else {
+            return Ok(WireCallResult { response, progress });
+        };
+        let last_round = round + 1 == MAXIMUM_INPUT_ROUNDS;
+        let (responses, state_only) =
+            match plan_input_round(&result, &workspace_roots, &session.secrets) {
+                Ok(plan) => plan,
+                Err(error) => return Err(error),
+            };
+        if last_round {
+            return Err(pending_input_error(
+                project_requests(&result),
+                result.request_state.clone(),
+                Some("the MCP server did not settle after repeated input rounds"),
+                &session.secrets,
+            ));
+        }
+        input_responses = (!responses.is_empty()).then_some(responses);
+        request_state = result.request_state;
+        if state_only {
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep(STATE_ONLY_INPUT_BACKOFF) => {}
+                () = cancellation.cancelled() => return Err(started(
+                    "cancelled", "MCP input round interrupted; the server outcome is unknown", false,
+                )),
+            }
+        }
+    }
+    Err(started(
+        "input_required",
+        "MCP server did not settle within the input round cap",
+        false,
+    ))
+}
+
+/// Answers the input requests this client can satisfy.
+///
+/// Returns the responses to echo on the next round plus whether the round only
+/// traded `requestState`. A single unanswerable request aborts the whole round:
+/// a partial `inputResponses` map would look to the server like a refusal.
+///
+/// Roots is deprecated (SEP-2577) and never advertised, but a server that asks
+/// for `roots/list` still deserves a truthful answer instead of a failure.
+#[allow(deprecated)]
+fn plan_input_round(
+    result: &InputRequiredResult,
+    workspace_roots: &[String],
+    secrets: &MaterializedTransportSecrets,
+) -> Result<(InputResponses, bool), McpPeerErrorV1> {
+    let requests = result.input_requests.clone().unwrap_or_default();
+    if requests.is_empty() && result.request_state.is_none() {
+        return Err(started(
+            "invalid_response",
+            "MCP input_required result carried neither requests nor state",
+            false,
+        ));
+    }
+    if result
+        .request_state
+        .as_ref()
+        .is_some_and(|state| state.len() > MAXIMUM_REQUEST_STATE_BYTES)
+    {
+        return Err(started(
+            "invalid_response",
+            "MCP request state exceeded the configured bound",
+            false,
+        ));
+    }
+    let mut responses = InputResponses::new();
+    let mut unsupported = Vec::new();
+    for (key, request) in &requests {
+        match request {
+            InputRequest::ListRoots(_) => {
+                let roots = workspace_roots
+                    .iter()
+                    .filter_map(|entry| root_uri(entry))
+                    .collect::<Vec<_>>();
+                let value =
+                    serde_json::to_value(rmcp::model::ListRootsResult::new(roots)).map_err(|_| {
+                    started(
+                        "invalid_response",
+                        "MCP roots response could not be encoded",
+                        false,
+                    )
+                })?;
+                responses.insert(key.clone(), value);
+            }
+            other => unsupported.push(project_request(key, other)),
+        }
+    }
+    if !unsupported.is_empty() {
+        return Err(pending_input_error(
+            unsupported,
+            result.request_state.clone(),
+            None,
+            secrets,
+        ));
+    }
+    Ok((responses, requests.is_empty()))
+}
+
+/// Projects every request of one `input_required` result for a UI-facing consumer.
+fn project_requests(result: &InputRequiredResult) -> Vec<McpInputRequestV1> {
+    result
+        .input_requests
+        .iter()
+        .flat_map(|requests| requests.iter())
+        .map(|(key, request)| project_request(key, request))
+        .collect()
+}
+
+/// Projects one server request into the shape an owning core can ask a user.
+///
+/// A single enum property becomes labelled choices and a single string property
+/// becomes free text, which is exactly what Aworkit's question surface can
+/// render. Anything else keeps the server's wording so the refusal can explain
+/// itself instead of silently dropping the request.
+fn project_request(key: &str, request: &InputRequest) -> McpInputRequestV1 {
+    match request {
+        InputRequest::ListRoots(_) => McpInputRequestV1 {
+            id: key.to_owned(),
+            kind: McpInputKindV1::Roots,
+            message: "The MCP server asked which workspace roots it may use.".to_owned(),
+            field: None,
+            title: None,
+            choices: Vec::new(),
+            allow_free_text: false,
+        },
+        InputRequest::CreateMessage(_) => McpInputRequestV1 {
+            id: key.to_owned(),
+            kind: McpInputKindV1::Sampling,
+            message:
+                "The MCP server asked Aworkit's model to generate a completion, which it never delegates."
+                    .to_owned(),
+            field: None,
+            title: None,
+            choices: Vec::new(),
+            allow_free_text: false,
+        },
+        InputRequest::Elicitation(request) => project_elicitation(key, request),
+        _ => McpInputRequestV1 {
+            id: key.to_owned(),
+            kind: McpInputKindV1::Other,
+            message: "The MCP server asked for input this client does not implement.".to_owned(),
+            field: None,
+            title: None,
+            choices: Vec::new(),
+            allow_free_text: false,
+        },
+    }
+}
+
+/// A form elicitation reduced to one choice or one free-text answer.
+fn project_elicitation(key: &str, request: &impl serde::Serialize) -> McpInputRequestV1 {
+    let value = serde_json::to_value(request).unwrap_or(Value::Null);
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("The MCP server needs your answer before it can continue.")
+        .to_owned();
+    let schema = params.get("requestedSchema");
+    let properties = schema
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object);
+    let mut projected = McpInputRequestV1 {
+        id: key.to_owned(),
+        kind: McpInputKindV1::Elicitation,
+        message,
+        field: None,
+        title: None,
+        choices: Vec::new(),
+        allow_free_text: false,
+    };
+    let Some(properties) = properties.filter(|properties| properties.len() == 1) else {
+        return projected;
+    };
+    let Some((name, property)) = properties.iter().next() else {
+        return projected;
+    };
+    projected.field = Some(name.clone());
+    projected.title = property
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let enums = property.get("enum").and_then(Value::as_array);
+    match enums {
+        Some(values) if !values.is_empty() => {
+            projected.choices = values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| McpInputOptionV1 {
+                    value: value.to_owned(),
+                    label: value.to_owned(),
+                })
+                .collect();
+        }
+        _ if property.get("type").and_then(Value::as_str) == Some("string") => {
+            projected.allow_free_text = true;
+        }
+        _ => {}
+    }
+    projected
+}
+
+// Roots is deprecated (SEP-2577) and never advertised, but a server that asks
+// for `roots/list` still deserves a truthful answer instead of a failure.
+#[allow(deprecated)]
+fn root_uri(entry: &str) -> Option<rmcp::model::Root> {
+    let uri = match url::Url::parse(entry) {
+        Ok(url) if url.scheme() == "file" || url.has_host() => url.to_string(),
+        _ => url::Url::from_file_path(entry).ok()?.to_string(),
+    };
+    Some(rmcp::model::Root::new(uri))
+}
+
+fn pending_input_error(
+    requests: Vec<McpInputRequestV1>,
+    request_state: Option<String>,
+    detail: Option<&str>,
+    secrets: &MaterializedTransportSecrets,
+) -> McpPeerErrorV1 {
+    let label = requests
+        .iter()
+        .map(|request| match request.kind {
+            McpInputKindV1::Roots => "roots",
+            McpInputKindV1::Sampling => "sampling",
+            McpInputKindV1::Elicitation => "elicitation",
+            McpInputKindV1::Other => "unimplemented request",
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut message = format!("MCP server requires input Aworkit cannot provide ({label})");
+    if let Some(detail) = detail {
+        message.push_str(": ");
+        message.push_str(detail);
+    }
+    if let Some(first) = requests.first()
+        && !first.message.is_empty()
+    {
+        message.push_str(": ");
+        message.push_str(&first.message);
+    }
+    let message = bound_notice(secrets.redact_text(&message));
+    let requests = requests
+        .into_iter()
+        .map(|request| McpInputRequestV1 {
+            id: request.id,
+            kind: request.kind,
+            field: request.field,
+            message: bound_notice(secrets.redact_text(&request.message)),
+            title: request
+                .title
+                .map(|title| bound_notice(secrets.redact_text(&title))),
+            choices: request
+                .choices
+                .into_iter()
+                .map(|choice| McpInputOptionV1 {
+                    value: bound_notice(secrets.redact_text(&choice.value)),
+                    label: bound_notice(secrets.redact_text(&choice.label)),
+                })
+                .collect(),
+            allow_free_text: request.allow_free_text,
+        })
+        .collect::<Vec<_>>();
+    McpPeerErrorV1 {
+        code: "input_required".to_owned(),
+        message: message.clone(),
+        dispatch: McpDispatchMilestoneV1::Started,
+        transport_lost: false,
+        pending_input: Some(McpPendingInputV1 {
+            requests,
+            message,
+            request_state,
+        }),
+    }
+}
+
+fn bound_notice(mut message: String) -> String {
+    let mut sanitized = String::with_capacity(message.len());
+    for character in message.chars() {
+        sanitized.push(match character {
+            '\0' | '\r' | '\n' | '\t' => ' ',
+            other => other,
+        });
+    }
+    message = sanitized;
+    if message.len() > 1024 {
+        let mut boundary = 1024;
+        while !message.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        message.truncate(boundary);
+    }
+    message
+}
+
 async fn execute_call(
     session: Arc<LiveMcpSession>,
     request: ClientRequest,
@@ -1120,6 +1514,8 @@ async fn close_live_session(
 fn build_call_request(
     call: &McpCallV1,
     maximum_arguments_bytes: usize,
+    input_responses: &Option<InputResponses>,
+    request_state: &Option<String>,
 ) -> Result<ClientRequest, McpPeerErrorV1> {
     let serialized = serde_json::to_vec(&call.arguments).map_err(|_| {
         not_started(
@@ -1140,6 +1536,8 @@ fn build_call_request(
             if let Some(arguments) = arguments {
                 params = params.with_arguments(arguments);
             }
+            params.input_responses = input_responses.clone();
+            params.request_state = request_state.clone();
             Ok(CallToolRequest::new(params).into())
         }
         McpCallKindV1::Resource => {
@@ -1151,7 +1549,10 @@ fn build_call_request(
                     "MCP resource reads do not accept invocation arguments",
                 ));
             }
-            Ok(ReadResourceRequest::new(ReadResourceRequestParams::new(call.name.clone())).into())
+            let mut params = ReadResourceRequestParams::new(call.name.clone());
+            params.input_responses = input_responses.clone();
+            params.request_state = request_state.clone();
+            Ok(ReadResourceRequest::new(params).into())
         }
         McpCallKindV1::Prompt => {
             let arguments = optional_arguments(&call.arguments)?;
@@ -1159,6 +1560,8 @@ fn build_call_request(
             if let Some(arguments) = arguments {
                 params = params.with_arguments(arguments);
             }
+            params.input_responses = input_responses.clone();
+            params.request_state = request_state.clone();
             Ok(GetPromptRequest::new(params).into())
         }
     }
@@ -1178,7 +1581,7 @@ fn optional_arguments(value: &Value) -> Result<Option<Map<String, Value>>, McpPe
 
 fn lifecycle_for(
     request: &McpInitializeRequestV1,
-) -> Result<(ClientLifecycleMode, ClientInfo), McpPeerErrorV1> {
+) -> Result<(ClientLifecycleMode, ClientConfig), McpPeerErrorV1> {
     let mut supported = [
         MCP_PROTOCOL_2024_11_05,
         MCP_PROTOCOL_2025_03_26,
@@ -1198,7 +1601,7 @@ fn lifecycle_for(
             "MCP attested protocol range has no supported wire version",
         ));
     };
-    let mut info = ClientInfo::default();
+    let mut info = ClientConfig::default();
     if supported.contains(&MCP_PROTOCOL_2026_07_28) {
         let legacy = supported
             .iter()
@@ -1447,5 +1850,6 @@ fn peer_error(
         message,
         dispatch,
         transport_lost,
+        pending_input: None,
     }
 }

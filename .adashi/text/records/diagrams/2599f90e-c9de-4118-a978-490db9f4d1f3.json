@@ -1,0 +1,38 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.capability_host.mcp_sessions",
+    "created_at": "2026-12-05 14:44:15",
+    "diagram_type": "flow",
+    "id": 253499209,
+    "key": "mcp.mrtr.classification",
+    "kind": "mermaid",
+    "sort_order": 54,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    A[call dispatched] --> B{peer answer}\n",
+        "    B -->|result| C[Succeeded]\n",
+        "    B -->|error or transport loss| D[Failed or OutcomeUncertain]\n",
+        "    B -->|input_required| E{requests answerable here}\n",
+        "    E -->|roots only| F[answer inline and retry, max 4 rounds]\n",
+        "    F --> B\n",
+        "    E -->|needs a human| G[settle AwaitingClientInput with McpPendingInputV1]\n",
+        "    E -->|cannot be rendered| H[settle with the peer's own wording]\n",
+        "    G --> I[user answer recorded]\n",
+        "    I --> J[continuation dispatch, continuationOf names the suspended call]\n",
+        "    J --> B\n",
+        "    G --> K[chat closed or unanswered]\n",
+        "    K --> L[stays settled and is never replayed]"
+      ]
+    },
+    "title": "MCP call outcome classification with MRTR",
+    "updated_at": "2026-12-05 14:44:15",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "2599f90e-c9de-4118-a978-490db9f4d1f3",
+  "schemaVersion": 1
+}

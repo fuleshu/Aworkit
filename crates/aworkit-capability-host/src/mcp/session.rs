@@ -788,6 +788,7 @@ fn failed_call_outcome(
                 }
                 return McpCallOutcomeV1 {
                     result: None,
+                    pending_input: None,
                     progress: Vec::new(),
                     outcome: classify_outcome(
                         invocation_id,
@@ -817,6 +818,7 @@ fn failed_call_outcome(
                 }
                 return McpCallOutcomeV1 {
                     result: None,
+                    pending_input: None,
                     progress: Vec::new(),
                     outcome: classify_outcome(
                         invocation_id,
@@ -840,11 +842,15 @@ fn failed_call_outcome(
     }
     let dispatch = map_dispatch(error.dispatch);
     let definitely_not_started = dispatch == DispatchEvidenceV1::DefinitelyNotStarted;
+    // A peer that answered with `input_required` has neither finished nor
+    // failed: the call is parked until an explicit continuation finishes it.
     let outcome = classify_outcome(
         invocation_id,
         EffectEvidenceV1 {
             dispatch,
-            terminal: if definitely_not_started {
+            terminal: if error.pending_input.is_some() {
+                TerminalEvidenceV1::SuspendedForInput
+            } else if definitely_not_started {
                 TerminalEvidenceV1::Failed
             } else {
                 TerminalEvidenceV1::MissingOrConflicting
@@ -859,6 +865,7 @@ fn failed_call_outcome(
     );
     McpCallOutcomeV1 {
         result: None,
+        pending_input: error.pending_input,
         progress: Vec::new(),
         outcome,
         evidence: evidence(
@@ -878,6 +885,7 @@ fn conflicting_call_outcome(
 ) -> McpCallOutcomeV1 {
     McpCallOutcomeV1 {
         result: None,
+        pending_input: None,
         progress: Vec::new(),
         outcome: classify_outcome(
             invocation_id,
@@ -909,6 +917,7 @@ fn successful_call_outcome(
     });
     McpCallOutcomeV1 {
         result: Some(result),
+        pending_input: None,
         progress,
         outcome: classify_outcome(
             invocation_id,
@@ -934,6 +943,7 @@ fn protocol_violation_outcome(
 ) -> McpCallOutcomeV1 {
     McpCallOutcomeV1 {
         result: None,
+        pending_input: None,
         progress: Vec::new(),
         outcome: classify_outcome(
             invocation_id,

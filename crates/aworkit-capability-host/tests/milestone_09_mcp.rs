@@ -81,6 +81,7 @@ fn tool_call(invocation_id: &str, schema_hash: &str) -> McpCallV1 {
         name: "issues.create".into(),
         expected_schema_hash: Some(schema_hash.into()),
         arguments: serde_json::json!({"title": "bounded"}),
+        resume: None,
     }
 }
 
@@ -119,6 +120,7 @@ impl McpPeerPort for ScriptedPeer {
                 message: "no initialize response".into(),
                 dispatch: McpDispatchMilestoneV1::DefinitelyNotStarted,
                 transport_lost: false,
+                pending_input: None,
             })
     }
 
@@ -221,6 +223,7 @@ fn ambiguous_disconnect_is_not_replayed_and_reconnect_requires_same_catalog() {
         message: "transport lost after write".into(),
         dispatch: McpDispatchMilestoneV1::Started,
         transport_lost: true,
+        pending_input: None,
     }));
     let manager = McpSessionManager::new(ProcessGeneration(9), peer.clone());
     manager.open(manifest()).expect("initialize");
@@ -353,6 +356,7 @@ impl McpPeerPort for BlockingPeer {
             message: "peer stopped after cancellation".into(),
             dispatch: self.invoke_dispatch,
             transport_lost: false,
+            pending_input: None,
         })
     }
 

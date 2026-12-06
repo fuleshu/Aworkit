@@ -138,6 +138,11 @@ pub struct McpCallV1 {
     pub name: String,
     pub expected_schema_hash: Option<String>,
     pub arguments: Value,
+    /// Set only when continuing a call the server suspended with
+    /// `input_required`. The invocation id is then new — the continuation is a
+    /// distinct dispatch — while `request_state` binds it to the suspended call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<McpInputResumeV1>,
 }
 
 /// Source-provided progress retained in exact sequence order.
@@ -154,6 +159,83 @@ pub struct McpProgressV1 {
 pub struct McpPeerCallResultV1 {
     pub result: Value,
     pub progress: Vec<McpProgressV1>,
+}
+
+/// The kind of client-side input a stateless server asked for with a
+/// `resultType: "input_required"` result (SEP-2322).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpInputKindV1 {
+    /// `roots/list`: answerable from the attested workspace roots.
+    Roots,
+    /// `sampling/createMessage`: Aworkit never delegates model calls to a server.
+    Sampling,
+    /// `elicitation/create`: needs an interactive user decision.
+    Elicitation,
+    /// A request kind this client does not implement.
+    Other,
+}
+
+/// One labelled value a server offered for a choice-shaped elicitation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpInputOptionV1 {
+    pub value: String,
+    pub label: String,
+}
+
+/// One request inside a `resultType: "input_required"` result, projected into
+/// the shapes an owning core can put in front of a user.
+///
+/// The projection is deliberately narrower than JSON Schema: a single enum
+/// property becomes labelled `choices`, a single string property becomes free
+/// text, and anything else keeps only its message so a caller can explain why
+/// it cannot be asked rather than silently dropping the request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpInputRequestV1 {
+    /// Server-assigned key. Answers are returned under exactly this key.
+    pub id: String,
+    pub kind: McpInputKindV1,
+    /// The server's own bounded, redacted wording.
+    pub message: String,
+    /// Schema property the answer belongs to, when the projection identified one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<McpInputOptionV1>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_free_text: bool,
+}
+
+/// A server request for input that ended one exchange.
+///
+/// `request_state` is the opaque continuation handle the server minted. It is
+/// echoed back verbatim by an explicit resume and is never interpreted here.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpPendingInputV1 {
+    pub requests: Vec<McpInputRequestV1>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_state: Option<String>,
+}
+
+/// One continuation of a suspended invocation.
+///
+/// A resume is not a retry: it carries the client results the server asked for
+/// and the exact `requestState` it minted, so the server can finish the call it
+/// already started instead of performing it twice.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpInputResumeV1 {
+    /// Exact `ClientResult` JSON per `inputRequests` key.
+    pub responses: BTreeMap<String, Value>,
+    /// The opaque handle from [`McpPendingInputV1::request_state`], verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_state: Option<String>,
 }
 
 /// Dispatch evidence attached to transport failures and disconnects.
@@ -174,6 +256,10 @@ pub struct McpPeerErrorV1 {
     pub message: String,
     pub dispatch: McpDispatchMilestoneV1,
     pub transport_lost: bool,
+    /// Present only when a stateless server ended the exchange by asking for
+    /// input this client cannot produce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_input: Option<McpPendingInputV1>,
 }
 
 /// Evidence returned for a cancellation control request.
@@ -229,6 +315,8 @@ pub struct McpCallOutcomeV1 {
     pub progress: Vec<McpProgressV1>,
     pub outcome: crate::CapabilityOutcomeV1,
     pub evidence: McpProtocolEvidenceV1,
+    /// Server-requested input that ended the call without a result.
+    pub pending_input: Option<McpPendingInputV1>,
 }
 
 /// Forwarding metadata exposed to external-agent adapters only when negotiated.

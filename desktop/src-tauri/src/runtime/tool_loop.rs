@@ -50,7 +50,8 @@ use aworkit_capability_host::{
     FileAuthority, FileGrepRequestV1, FileLinesRequestV1, FileListRequestV1,
     FileReadRequestV1, FileSearchRequestV1,
     FileWriteRequestV1, FrozenModelGateway, HostToolLimitsV1, InjectionTargetV1, McpCallKindV1,
-    McpCallOutcomeV1, McpCallV1, McpServerManifestV1, ModelAssistantContentV1, ModelToolCallV1,
+    McpCallOutcomeV1, McpCallV1, McpInputKindV1, McpInputResumeV1, McpPendingInputV1,
+    McpServerManifestV1, ModelAssistantContentV1, ModelToolCallV1,
     ModelToolContextV1, ModelToolDefinitionV1,
     ModelToolExchangeV1, ModelToolResultV1, NativeProcessPort, OutcomeDispositionV1,
     ProjectFiles,
@@ -2495,7 +2496,7 @@ impl BoundFileToolAuthorityV1 {
         call: &ModelToolCallV1,
         cancellation: &CancellationToken,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
-        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call)?;
+        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call, None)?;
         let proposal_id = proposal.proposal_id.clone();
         let decision = broker
             .propose(
@@ -2523,6 +2524,9 @@ impl BoundFileToolAuthorityV1 {
                 replayed,
                 call,
                 cancellation,
+                outer_invocation_id,
+                turn,
+                None,
             ),
         }
     }
@@ -2569,7 +2573,7 @@ impl BoundFileToolAuthorityV1 {
         response: &ApprovalResponseV1,
         cancellation: &CancellationToken,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
-        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call)?;
+        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call, None)?;
         let proposal_id = proposal.proposal_id.clone();
         let decision = broker
             .propose(
@@ -2636,6 +2640,9 @@ impl BoundFileToolAuthorityV1 {
                 replayed,
                 call,
                 cancellation,
+                outer_invocation_id,
+                turn,
+                Some(response),
             ),
         }
     }
@@ -2791,11 +2798,134 @@ impl BoundFileToolAuthorityV1 {
         })
     }
 
+    /// Handles an MCP call the peer suspended with `input_required`.
+    ///
+    /// The first time, the peer's own question is committed as a durable
+    /// question suspension, exactly like `tool.ask_user`: the answer is recorded
+    /// before the resume, and an unanswered question is never answered on the
+    /// user's behalf. The resumed attempt re-enters here, finds the recorded
+    /// answer, and dispatches the continuation the peer asked for.
+    #[allow(clippy::too_many_arguments)]
+    fn settle_or_continue_mcp_input(
+        &self,
+        outer_invocation_id: &StableId,
+        turn: u32,
+        call: &ModelToolCallV1,
+        invocation_id: &StableId,
+        outcome_hash: String,
+        replayed: bool,
+        pending: McpPendingInputV1,
+        cancellation: &CancellationToken,
+        approval: Option<&ApprovalResponseV1>,
+    ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
+        let Some(asked) = mcp_question(&pending) else {
+            // The peer asked for something the question surface cannot render.
+            // Say exactly that instead of reporting a tool failure.
+            return Ok(SettledModelToolCallV1 {
+                result: ModelToolResultV1 {
+                    images: Vec::new(),
+                    call_id: call.call_id.clone(),
+                    content: json!({"error": pending.message}),
+                    is_error: true,
+                },
+                activity: WorkflowToolActivityV1 {
+                    call_id: call.call_id.clone(),
+                    invocation_id: invocation_id.clone(),
+                    capability_id: call.capability_id.clone(),
+                    path: String::new(),
+                    status: "failed".into(),
+                    summary: bounded_activity_text(pending.message.clone()),
+                    outcome_hash,
+                    replayed,
+                },
+            });
+        };
+        if self
+            .runtime
+            .records
+            .question_answer(invocation_id.as_str())?
+            .is_none()
+        {
+            self.run_events.publish_tool_waiting(
+                call,
+                "Waiting for the user's answer to the MCP server.".into(),
+                json!({"question": asked}),
+            );
+            let now = current_epoch_millis();
+            let challenge = ToolApprovalChallengeV1 {
+                filesystem: None,
+                project_scope: None,
+                decision_id: invocation_id.to_string(),
+                invocation_id: invocation_id.to_string(),
+                nonce: digest_id("question.nonce", &format!("{invocation_id}:{now}"))?.to_string(),
+                expires_epoch_millis: now.saturating_add(TOOL_APPROVAL_TTL_MILLIS),
+                capability_id: call.capability_id.clone(),
+                call_id: call.call_id.clone(),
+                title: bounded_activity_text(
+                    asked
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| "Answer the MCP server".to_owned()),
+                ),
+                summary: bounded_activity_text(asked.prompt.clone()),
+                question: Some(asked),
+            };
+            return Err(WorkflowPipelineError::ToolApproval(challenge));
+        }
+        // The answer is durable: continue the suspended call as a distinct,
+        // explicitly requested dispatch bound to the call it continues.
+        let (broker, proposal, _) =
+            self.prepare_broker(outer_invocation_id, turn, call, Some(invocation_id))?;
+        let proposal_id = proposal.proposal_id.clone();
+        let decision = broker
+            .propose(
+                &legacy_manifest(&self.context.manifest),
+                proposal,
+                current_epoch_millis(),
+            )
+            .map_err(broker_error)?;
+        let decision = match decision {
+            // The continuation is a distinct dispatch, so a binding that needs
+            // per-invocation approval is approved on its own: answering the
+            // peer's question is not consent to run the tool.
+            BrokerDecisionV1::AwaitingApproval(challenge)
+                if approval.is_some_and(|approval| {
+                    approval.invocation_id == challenge.invocation_id
+                }) =>
+            {
+                broker
+                    .resolve_approval(
+                        &legacy_manifest(&self.context.manifest),
+                        approval.expect("checked above"),
+                    )
+                    .map_err(broker_error)?
+            }
+            BrokerDecisionV1::AwaitingApproval(challenge) => {
+                return Err(WorkflowPipelineError::ToolApproval(tool_approval_challenge(
+                    &challenge, call,
+                )));
+            }
+            other => other,
+        };
+        self.complete_broker_decision(
+            broker,
+            &proposal_id,
+            decision,
+            false,
+            call,
+            cancellation,
+            outer_invocation_id,
+            turn,
+            approval,
+        )
+    }
+
     fn prepare_broker(
         &self,
         outer_invocation_id: &StableId,
         turn: u32,
         call: &ModelToolCallV1,
+        continuation_of: Option<&StableId>,
     ) -> Result<(DurableInvocationBroker, WorkerInvocationProposalV1, bool), WorkflowPipelineError>
     {
         self.runtime
@@ -2839,6 +2969,7 @@ impl BoundFileToolAuthorityV1 {
             call,
             binding,
             manifest_binding,
+            continuation_of,
         )?;
         let proposal = record.proposal.clone();
         let secret = record.binding.secret.clone();
@@ -2862,6 +2993,9 @@ impl BoundFileToolAuthorityV1 {
         replayed: bool,
         call: &ModelToolCallV1,
         cancellation: &CancellationToken,
+        outer_invocation_id: &StableId,
+        turn: u32,
+        approval: Option<&ApprovalResponseV1>,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
         if cancellation.is_cancelled() {
             return Err(WorkflowPipelineError::Host(
@@ -2928,6 +3062,19 @@ impl BoundFileToolAuthorityV1 {
             }
             return Err(WorkflowPipelineError::IncompleteEvidence);
         };
+        if let Some(pending) = mcp_pending_input(&outcome.result) {
+            return self.settle_or_continue_mcp_input(
+                outer_invocation_id,
+                turn,
+                call,
+                &invocation_id,
+                outcome_hash,
+                replayed,
+                pending,
+                cancellation,
+                approval,
+            );
+        }
         Ok(SettledModelToolCallV1 {
             result: ModelToolResultV1 {
                 images: image_tools::result_images(
@@ -2964,12 +3111,17 @@ impl BoundFileToolAuthorityV1 {
         call: &ModelToolCallV1,
         binding: &StoredFileToolBindingV1,
         manifest_binding: CapabilityBindingV1,
+        continuation_of: Option<&StableId>,
     ) -> Result<ToolInvocationRecordV1, WorkflowPipelineError> {
+        // A continuation is a distinct proposal on purpose: the peer asked for a
+        // second round, so it is authorized and dispatched as its own invocation
+        // while `continuationOf` binds it to the call it continues.
         let payload = json!({
             "arguments": call.arguments,
             "configurationHash": binding.configuration_hash,
             "workspaceIdentity": self.context.workspace.identity,
             "projectBranch": self.context.project_branch,
+            "continuationOf": continuation_of,
         });
         let proposal_id = digest_id(
             "proposal.tool",
@@ -3005,6 +3157,7 @@ impl BoundFileToolAuthorityV1 {
             project_branch: self.context.project_branch.clone(),
             binding: binding.clone(),
             deadline_epoch_millis: self.context.deadline_epoch_millis,
+            continuation_of: continuation_of.cloned(),
         };
         file_access::freeze_record(&mut record, &self.runtime)?;
         Ok(record)
@@ -3872,6 +4025,56 @@ impl FileToolDispatcherV1 {
     /// process — is expected to be started and stopped while the Chat is alive.
     /// The Chat keeps the tool either way; starting the server is enough for the
     /// next call to reconnect.
+    /// Builds the client results that continue a suspended MCP call.
+    ///
+    /// The suspended invocation's recorded outcome carries the peer's requests
+    /// and opaque `requestState`; the recorded question answer supplies the
+    /// values. Both are durable before this runs, so a replay resumes with the
+    /// same answer instead of asking again.
+    fn mcp_resume(&self, origin: &StableId, tool_name: &str) -> Result<McpInputResumeV1, String> {
+        let outcome = self
+            .records
+            .outcome(origin)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                format!("MCP continuation for '{tool_name}' lost its suspended request")
+            })?;
+        let pending = mcp_pending_input(&outcome.result).ok_or_else(|| {
+            format!("MCP continuation for '{tool_name}' recorded no pending request")
+        })?;
+        let recorded = self
+            .records
+            .question_answer(origin.as_str())
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                format!("MCP continuation for '{tool_name}' has no recorded answer")
+            })?;
+        let answer: question::QuestionAnswerV1 =
+            serde_json::from_value(recorded).map_err(|error| error.to_string())?;
+        let mut responses = BTreeMap::new();
+        for request in &pending.requests {
+            let response = match (request.kind, request.field.as_ref()) {
+                (McpInputKindV1::Elicitation, Some(field)) if !answer.cancelled => {
+                    match answer.option_id.clone().or_else(|| answer.free_text.clone()) {
+                        Some(value) => json!({
+                            "action": "accept",
+                            "content": { (field.clone()): value },
+                        }),
+                        None => json!({"action": "cancel"}),
+                    }
+                }
+                // Every other request kind stays a refusal: the user cannot be
+                // asked something this surface cannot render.
+                _ => json!({"action": "cancel"}),
+            };
+            responses.insert(request.id.clone(), response);
+        }
+        Ok(McpInputResumeV1 {
+            responses,
+            request_state: pending.request_state,
+        })
+    }
+
     fn run_mcp_tool(
         &self,
         envelope: &ApprovedInvocationEnvelopeV1,
@@ -3920,6 +4123,10 @@ impl FileToolDispatcherV1 {
                     "MCP server '{server_id}' is running but no longer provides tool '{tool_name}'"
                 )
             })?;
+        let resume = match self.record.continuation_of.as_ref() {
+            Some(origin) => Some(self.mcp_resume(origin, tool_name)?),
+            None => None,
+        };
         let outcome = self
             .runtime
             .mcp
@@ -3932,6 +4139,7 @@ impl FileToolDispatcherV1 {
                     name: tool_name.to_owned(),
                     expected_schema_hash: Some(schema_hash),
                     arguments: self.record.call.arguments.clone(),
+                    resume,
                 },
                 cancellation,
             )
@@ -3959,6 +4167,18 @@ impl FileToolDispatcherV1 {
                 };
                 Ok((value, format!("MCP {server_id}/{tool_name} {status}.")))
             }
+            // The peer parked the call pending a client round trip. This value
+            // is never shown to the model: the authority either suspends with
+            // the peer's own question or continues the call with the answer.
+            None if outcome.pending_input.is_some() => Ok((
+                json!({
+                    "status": "awaiting_client_input",
+                    "server": server_id,
+                    "tool": tool_name,
+                    "pendingInput": outcome.pending_input,
+                }),
+                "The MCP server is waiting for an answer.".to_owned(),
+            )),
             None => Err(format!(
                 "MCP {server_id}/{tool_name} failed: {}",
                 mcp_outcome_error(&outcome)
@@ -4065,6 +4285,11 @@ struct ToolInvocationRecordV1 {
     project_branch: Option<String>,
     binding: StoredFileToolBindingV1,
     deadline_epoch_millis: u64,
+    /// Set when this invocation continues an MCP call the peer suspended with
+    /// `input_required`. The id names the suspended invocation whose recorded
+    /// question and `requestState` this dispatch answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    continuation_of: Option<StableId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -5424,11 +5649,54 @@ fn scope_for(capability_id: &str) -> &'static str {
     }
 }
 
+/// Recognises the dispatcher's marker for an MCP exchange the peer parked.
+fn mcp_pending_input(result: &Value) -> Option<McpPendingInputV1> {
+    if result.get("status").and_then(Value::as_str) != Some("awaiting_client_input") {
+        return None;
+    }
+    serde_json::from_value(result.get("pendingInput")?.clone()).ok()
+}
+
+/// Projects the peer's request into the durable question the user answers.
+///
+/// Only a form elicitation with one renderable field becomes a question; every
+/// other request kind returns `None` so the caller reports the peer's own
+/// wording instead of asking something unanswerable.
+fn mcp_question(pending: &McpPendingInputV1) -> Option<question::QuestionChallengeV1> {
+    let request = pending
+        .requests
+        .iter()
+        .find(|request| request.kind == McpInputKindV1::Elicitation)?;
+    request.field.as_ref()?;
+    let options = request
+        .choices
+        .iter()
+        .take(8)
+        .map(|choice| question::QuestionOptionV1 {
+            id: choice.value.clone(),
+            label: choice.label.clone(),
+            description: None,
+        })
+        .collect::<Vec<_>>();
+    if options.is_empty() && !request.allow_free_text {
+        return None;
+    }
+    Some(question::QuestionChallengeV1 {
+        kind: question::QuestionKindV1::Choice,
+        prompt: request.message.clone(),
+        title: request.title.clone(),
+        options,
+        allow_free_text: request.allow_free_text,
+        default_option_id: None,
+        extensions: Vec::new(),
+    })
+}
+
 /// Maps a settled MCP outcome without a result payload to a model-safe error
 /// sentence. The session manager already committed the exact effect class;
 /// this text never claims knowledge the evidence does not contain.
 fn mcp_outcome_error(outcome: &McpCallOutcomeV1) -> String {
-    match outcome.outcome.disposition {
+    let base = match outcome.outcome.disposition {
         OutcomeDispositionV1::FailedDefiniteNotStarted => {
             "the call definitely did not start".to_owned()
         }
@@ -5440,6 +5708,15 @@ fn mcp_outcome_error(outcome: &McpCallOutcomeV1) -> String {
         OutcomeDispositionV1::Succeeded => {
             "the server reported success without a result payload".to_owned()
         }
+        OutcomeDispositionV1::AwaitingClientInput => {
+            "the server is waiting for an answer before it can finish".to_owned()
+        }
+    };
+    match &outcome.pending_input {
+        // The server is blocked on a client-side round trip this app cannot
+        // complete yet; say so instead of implying the tool itself failed.
+        Some(input) => format!("{base}; {}", input.message),
+        None => base,
     }
 }
 
@@ -5484,7 +5761,8 @@ fn json_error(error: impl std::fmt::Display) -> WorkflowPipelineError {
 #[cfg(test)]
 mod tests {
     use aworkit_capability_host::{
-        AdapterRegistry, ModelAssistantContentV1, ModelToolCallV1, ModelToolResultV1,
+        AdapterRegistry, McpInputOptionV1, McpInputRequestV1, ModelAssistantContentV1,
+        ModelToolCallV1, ModelToolResultV1,
     };
     use aworkit_protocol::{AttestedExtensionSetV1, attested_extension_set_hash_v1};
     use tempfile::TempDir;
@@ -5512,6 +5790,95 @@ mod tests {
             arguments: json!({"path":path}),
             provider_context: None,
         }
+    }
+
+    fn elicitation_request(
+        field: Option<&str>,
+        choices: &[&str],
+        allow_free_text: bool,
+    ) -> McpInputRequestV1 {
+        McpInputRequestV1 {
+            id: "confirm".into(),
+            kind: McpInputKindV1::Elicitation,
+            message: "Pick a release channel".into(),
+            field: field.map(str::to_owned),
+            title: Some("Release channel".into()),
+            choices: choices
+                .iter()
+                .map(|value| McpInputOptionV1 {
+                    value: (*value).into(),
+                    label: (*value).into(),
+                })
+                .collect(),
+            allow_free_text,
+        }
+    }
+
+    fn pending(request: McpInputRequestV1) -> McpPendingInputV1 {
+        McpPendingInputV1 {
+            requests: vec![request],
+            message: "The MCP server needs an answer.".into(),
+            request_state: Some("opaque-state".into()),
+        }
+    }
+
+    #[test]
+    fn an_mcp_elicitation_is_asked_with_the_choices_the_server_offered() {
+        // The peer's enum becomes the question's labelled options, in its order,
+        // so the answer the user picks is the value the server expects back.
+        let asked = mcp_question(&pending(elicitation_request(
+            Some("channel"),
+            &["stable", "beta"],
+            false,
+        )))
+        .expect("a single enum property is renderable");
+        assert_eq!(asked.kind, question::QuestionKindV1::Choice);
+        assert_eq!(asked.prompt, "Pick a release channel");
+        assert_eq!(asked.title.as_deref(), Some("Release channel"));
+        assert_eq!(
+            asked
+                .options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            ["stable", "beta"]
+        );
+        assert!(!asked.allow_free_text);
+
+        // A single string property with no enum is asked as free text.
+        let free = mcp_question(&pending(elicitation_request(Some("name"), &[], true)))
+            .expect("a single string property is renderable");
+        assert!(free.options.is_empty());
+        assert!(free.allow_free_text);
+    }
+
+    #[test]
+    fn an_mcp_request_the_question_surface_cannot_render_is_reported_not_asked() {
+        // No schema field: there is nothing an answer could be attached to.
+        assert!(
+            mcp_question(&pending(elicitation_request(None, &["stable"], false))).is_none(),
+            "an unprojected form is never turned into a question"
+        );
+        // A request kind that needs no user is never asked either.
+        let sampling = McpInputRequestV1 {
+            kind: McpInputKindV1::Sampling,
+            ..elicitation_request(Some("channel"), &["stable"], false)
+        };
+        assert!(mcp_question(&pending(sampling)).is_none());
+    }
+
+    #[test]
+    fn only_the_dispatcher_marker_is_read_back_as_pending_input() {
+        let marker = json!({
+            "status": "awaiting_client_input",
+            "pendingInput": { "requests": [], "message": "waiting", "requestState": "state-1" },
+        });
+        let parsed = mcp_pending_input(&marker).expect("the dispatcher marker is recognised");
+        assert_eq!(parsed.request_state.as_deref(), Some("state-1"));
+
+        // An ordinary tool result is never mistaken for a suspension marker.
+        assert!(mcp_pending_input(&json!({"structuredContent": {"rounds": 2}})).is_none());
+        assert!(mcp_pending_input(&json!({"status": "awaiting_client_input"})).is_none());
     }
 
     #[test]
@@ -5581,7 +5948,7 @@ mod tests {
             .cloned()
             .expect("manifest binding");
         let record = authority
-            .prepare_invocation_record(outer_invocation_id, 1, call, binding, manifest_binding)
+            .prepare_invocation_record(outer_invocation_id, 1, call, binding, manifest_binding, None)
             .expect("invocation record");
         let proposal_id = record.proposal.proposal_id.clone();
         authority
@@ -5885,6 +6252,9 @@ mod tests {
                 true,
                 &call_c,
                 &CancellationToken::default(),
+                &record_c.outer_invocation_id,
+                record_c.turn,
+                None,
             )
             .expect("definite pre-start rejection must return to the model");
         assert!(rejected.result.is_error);

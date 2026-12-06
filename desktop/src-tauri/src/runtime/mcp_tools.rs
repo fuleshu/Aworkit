@@ -471,6 +471,7 @@ mod tests {
             name: TOOL.to_owned(),
             expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
             arguments: json!({"text": "hello"}),
+            resume: None,
         }
     }
 
@@ -533,6 +534,7 @@ mod tests {
                     code: "transport_lost".to_owned(),
                     message: "scripted transport loss".to_owned(),
                     dispatch: McpDispatchMilestoneV1::Started,
+                    pending_input: None,
                     transport_lost: true,
                 });
             }

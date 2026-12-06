@@ -6585,6 +6585,7 @@ mod tests {
                     code: "transport_lost".into(),
                     message: "scripted MCP server is not running".into(),
                     dispatch: aworkit_capability_host::McpDispatchMilestoneV1::DefinitelyNotStarted,
+                    pending_input: None,
                     transport_lost: true,
                 });
             }
@@ -6639,6 +6640,7 @@ mod tests {
                     code: "scripted_failure".into(),
                     message: "scripted MCP call failure".into(),
                     dispatch: aworkit_capability_host::McpDispatchMilestoneV1::DefinitelyNotStarted,
+                    pending_input: None,
                     transport_lost: false,
                 }),
                 ScriptedMcpBehavior::OversizedResult => Ok(McpPeerCallResultV1 {
@@ -6667,6 +6669,7 @@ mod tests {
                     code: "transport_lost".into(),
                     message: "scripted MCP server is not running".into(),
                     dispatch: aworkit_capability_host::McpDispatchMilestoneV1::DefinitelyNotStarted,
+                    pending_input: None,
                     transport_lost: true,
                 }),
             }

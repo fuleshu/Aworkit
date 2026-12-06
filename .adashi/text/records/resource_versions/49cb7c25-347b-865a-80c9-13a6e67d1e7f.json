@@ -6,8 +6,8 @@
     },
     "resource_id": "aworkit.trusted_core.invocation_broker",
     "resource_kind": "design.element",
-    "updated_at": "2026-09-17 17:11:20",
-    "version": 5
+    "updated_at": "2026-12-05 14:44:04",
+    "version": 6
   },
   "deleted": false,
   "identity": "49cb7c25-347b-865a-80c9-13a6e67d1e7f",

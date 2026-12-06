@@ -11,6 +11,7 @@ use std::{
 
 use aworkit_capability_host::{
     CancellationToken, InjectionTargetV1, MCP_PROTOCOL_2025_11_25, MCP_PROTOCOL_2026_07_28, McpCallKindV1, McpCallV1,
+    McpInputKindV1,
     McpPeerTransportConfigV1, McpServerManifestV1, McpSessionManager, McpStdioTransportConfigV1,
     McpStreamableHttpTransportConfigV1, McpTransportEndpointV1, McpTransportKindV1,
     OutcomeDispositionV1, ProductionMcpPeer, RedeemLeaseRequestV1, RetrySafetyV1, SecretDeliveryV1, SecretFieldPlanV1,
@@ -120,6 +121,7 @@ fn real_stdio_peer_negotiates_legacy_discovers_and_calls_a_tool() {
                 name: "echo".into(),
                 expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
                 arguments: serde_json::json!({"message": "hello from Aworkit"}),
+                resume: None,
             },
         )
         .expect("real STDIO tool call");
@@ -145,6 +147,7 @@ fn real_stdio_peer_negotiates_legacy_discovers_and_calls_a_tool() {
         name: "echo".into(),
         expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
         arguments: serde_json::json!({"message": "__hold__"}),
+        resume: None,
     };
     let (finished, result) = std::sync::mpsc::channel();
     let worker = {
@@ -278,6 +281,7 @@ fn real_streamable_http_peer_discovers_and_calls_a_stateless_modern_server() {
                 name: "echo".into(),
                 expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
                 arguments: serde_json::json!({"message": "hello over HTTP"}),
+                resume: None,
             },
         )
         .expect("modern HTTP tool call");
@@ -306,6 +310,441 @@ fn real_streamable_http_peer_discovers_and_calls_a_stateless_modern_server() {
         server.join().expect("fixture server"),
         ["server/discover", "tools/list", "tools/call"]
     );
+}
+
+/// Discovers a modern server over stateless HTTP with one bearer credential
+/// staged, so an MRTR test can focus on the round trip itself.
+fn staged_http_peer(server_id: &str, address: std::net::SocketAddr) -> Arc<ProductionMcpPeer> {
+    let config = McpPeerTransportConfigV1 {
+        server_id: stable_id(server_id),
+        binding_hash: BINDING_HASH.into(),
+        endpoint: McpTransportEndpointV1::StreamableHttp(McpStreamableHttpTransportConfigV1 {
+            endpoint: format!("http://{address}/mcp"),
+            allow_stateless: true,
+            maximum_sse_event_bytes: 1024 * 1024,
+            bearer_token_secret_slot: Some("token".into()),
+        }),
+    };
+    let peer = Arc::new(ProductionMcpPeer::new(vec![config]).expect("production MCP peer"));
+    let materialization = SecretMaterializer::new(FixtureLeaseClient)
+        .materialize(&SecretMaterializationPlanV1 {
+            decision_id: stable_id("decision.http-fixture"),
+            invocation_id: stable_id("invocation.http-connect"),
+            host_generation: ProcessGeneration(17),
+            lease: SecretLeaseHandleV1 {
+                lease_id: stable_id("lease.http-fixture"),
+            },
+            fields: vec![SecretFieldPlanV1 {
+                field: "token".into(),
+                target: InjectionTargetV1::Header("Authorization".into()),
+            }],
+        })
+        .expect("materialized HTTP credential");
+    peer.stage_materialized_secrets(&stable_id(server_id), materialization)
+        .expect("stage HTTP credential");
+    peer
+}
+
+fn modern_discover_result() -> serde_json::Value {
+    serde_json::json!({
+        "resultType": "complete",
+        "supportedVersions": ["2026-07-28"],
+        "capabilities": {"tools": {}},
+        "ttlMs": 0,
+        "cacheScope": "private"
+    })
+}
+
+fn modern_tools_list(tool: &str) -> serde_json::Value {
+    serde_json::json!({
+        "resultType": "complete",
+        "tools": [{
+            "name": tool,
+            "description": "Fixture tool",
+            "inputSchema": {"type": "object", "properties": {}}
+        }],
+        "ttlMs": 0,
+        "cacheScope": "private"
+    })
+}
+
+/// SEP-2322: a stateless server answers `tools/call` with `input_required` and
+/// an opaque `requestState`; the client fulfils `roots/list` from the attested
+/// workspace roots and retries the *same* call with the responses echoed back.
+#[test]
+fn mrtr_roots_round_trip_resumes_the_same_tool_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("fixture listener");
+    let address = listener.local_addr().expect("fixture address");
+    let server = thread::spawn(move || {
+        let mut rounds = Vec::new();
+        for index in 0..4 {
+            let (mut stream, _) = listener.accept().expect("fixture request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("fixture timeout");
+            let (request, _headers) = read_http_json(&mut stream);
+            let method = request["method"]
+                .as_str()
+                .expect("JSON-RPC method")
+                .to_owned();
+            let id = request["id"].clone();
+            let result = match (index, method.as_str()) {
+                (0, "server/discover") => modern_discover_result(),
+                (1, "tools/list") => modern_tools_list("needs_roots"),
+                (2, "tools/call") => {
+                    assert!(
+                        request["params"].get("inputResponses").is_none(),
+                        "the first round carries no responses"
+                    );
+                    rounds.push(request["params"].clone());
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {"workspace": {"method": "roots/list"}},
+                        "requestState": "opaque-state-1"
+                    })
+                }
+                (3, "tools/call") => {
+                    assert_eq!(
+                        request["params"]["requestState"],
+                        serde_json::json!("opaque-state-1"),
+                        "the opaque request state is echoed verbatim"
+                    );
+                    assert_eq!(
+                        request["params"]["inputResponses"]["workspace"]["roots"][0]["uri"],
+                        serde_json::json!("file:///home/agent/project"),
+                        "the attested workspace root becomes a file URI"
+                    );
+                    rounds.push(request["params"].clone());
+                    serde_json::json!({
+                        "resultType": "complete",
+                        "content": [{"type": "text", "text": "round trip complete"}],
+                        "structuredContent": {"rounds": 2},
+                        "isError": false
+                    })
+                }
+                (index, method) => panic!("unexpected fixture request {index}: {method}"),
+            };
+            write_http_json(
+                &mut stream,
+                &serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            );
+        }
+        rounds
+    });
+
+    let peer = staged_http_peer("mcp.mrtr-roots", address);
+    let manager = McpSessionManager::new(ProcessGeneration(17), peer);
+    let mut http_manifest = manifest(
+        "mcp.mrtr-roots",
+        McpTransportKindV1::StreamableHttp,
+        MCP_PROTOCOL_2026_07_28,
+    );
+    http_manifest.secret_slots = vec!["token".into()];
+    http_manifest.workspace_roots = vec!["/home/agent/project".into()];
+    let snapshot = manager.open(http_manifest).expect("modern discovery");
+
+    let outcome = manager
+        .invoke(
+            &stable_id("mcp.mrtr-roots"),
+            &McpCallV1 {
+                invocation_id: stable_id("invocation.mrtr-roots"),
+                kind: McpCallKindV1::Tool,
+                name: "needs_roots".into(),
+                expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
+                arguments: serde_json::json!({}),
+                resume: None,
+            },
+        )
+        .expect("MRTR tool call settles");
+    assert!(
+        outcome.pending_input.is_none(),
+        "a fulfilled round trip leaves nothing pending"
+    );
+    assert_eq!(
+        outcome
+            .result
+            .as_ref()
+            .and_then(|result| result.get("structuredContent"))
+            .and_then(|value| value.get("rounds"))
+            .and_then(serde_json::Value::as_u64),
+        Some(2)
+    );
+    manager.close(&stable_id("mcp.mrtr-roots")).expect("close");
+    let rounds = server.join().expect("fixture server");
+    assert_eq!(rounds.len(), 2, "exactly one retry round");
+    assert!(
+        rounds[1].get("inputResponses").is_some(),
+        "the retry carries the fulfilled responses"
+    );
+}
+
+/// SEP-2322: elicitation needs an interactive decision this host has no surface
+/// for. The exchange must end with a typed pending input, not a generic failure.
+#[test]
+fn mrtr_elicitation_is_reported_as_pending_input() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("fixture listener");
+    let address = listener.local_addr().expect("fixture address");
+    let server = thread::spawn(move || {
+        for index in 0..3 {
+            let (mut stream, _) = listener.accept().expect("fixture request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("fixture timeout");
+            let (request, _headers) = read_http_json(&mut stream);
+            let method = request["method"]
+                .as_str()
+                .expect("JSON-RPC method")
+                .to_owned();
+            let id = request["id"].clone();
+            let result = match (index, method.as_str()) {
+                (0, "server/discover") => modern_discover_result(),
+                (1, "tools/list") => modern_tools_list("needs_choice"),
+                (2, "tools/call") => serde_json::json!({
+                    "resultType": "input_required",
+                    "inputRequests": {"confirm": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "message": "Pick a target workspace before publishing",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "workspace": {
+                                        "type": "string",
+                                        "title": "Workspace",
+                                        "enum": ["stable", "beta"]
+                                    }
+                                },
+                                "required": ["workspace"]
+                            }
+                        }
+                    }},
+                    "requestState": "opaque-state-2"
+                }),
+                (index, method) => panic!("unexpected fixture request {index}: {method}"),
+            };
+            write_http_json(
+                &mut stream,
+                &serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            );
+        }
+    });
+
+    let peer = staged_http_peer("mcp.mrtr-elicitation", address);
+    let manager = McpSessionManager::new(ProcessGeneration(17), peer);
+    let mut http_manifest = manifest(
+        "mcp.mrtr-elicitation",
+        McpTransportKindV1::StreamableHttp,
+        MCP_PROTOCOL_2026_07_28,
+    );
+    http_manifest.secret_slots = vec!["token".into()];
+    let snapshot = manager.open(http_manifest).expect("modern discovery");
+
+    let outcome = manager
+        .invoke(
+            &stable_id("mcp.mrtr-elicitation"),
+            &McpCallV1 {
+                invocation_id: stable_id("invocation.mrtr-elicitation"),
+                kind: McpCallKindV1::Tool,
+                name: "needs_choice".into(),
+                expected_schema_hash: Some(snapshot.catalog.tools[0].input_schema_hash.clone()),
+                arguments: serde_json::json!({}),
+                resume: None,
+            },
+        )
+        .expect("settled outcome");
+    assert!(outcome.result.is_none(), "no server result was produced");
+    let pending = outcome
+        .pending_input
+        .expect("the server's own request is surfaced");
+    assert_eq!(pending.requests.len(), 1);
+    assert_eq!(pending.requests[0].kind, McpInputKindV1::Elicitation);
+    assert_eq!(
+        pending.requests[0].field.as_deref(),
+        Some("workspace"),
+        "the projected request names the schema field the answer fills"
+    );
+    assert_eq!(
+        pending.requests[0].choices,
+        vec![
+            aworkit_capability_host::McpInputOptionV1 {
+                value: "stable".into(),
+                label: "stable".into(),
+            },
+            aworkit_capability_host::McpInputOptionV1 {
+                value: "beta".into(),
+                label: "beta".into(),
+            },
+        ],
+        "a single enum property becomes labelled choices"
+    );
+    assert_eq!(
+        pending.request_state.as_deref(),
+        Some("opaque-state-2"),
+        "the continuation handle travels with the request so an answer can finish the call"
+    );
+    assert!(
+        pending.message.contains("Pick a target workspace"),
+        "the server's prompt reaches the caller: {}",
+        pending.message
+    );
+    assert!(
+        pending.message.starts_with("MCP server requires input"),
+        "the message explains why the call did not complete: {}",
+        pending.message
+    );
+    manager
+        .close(&stable_id("mcp.mrtr-elicitation"))
+        .expect("close");
+    server.join().expect("fixture server");
+}
+
+/// SEP-2322 continuation: the suspended call is settled as awaiting input, and
+/// an explicit resume carrying the user's answer finishes the *same* server call
+/// with the peer's own `requestState`.
+#[test]
+fn mrtr_elicitation_continuation_completes_the_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("fixture listener");
+    let address = listener.local_addr().expect("fixture address");
+    let server = thread::spawn(move || {
+        for index in 0..4 {
+            let (mut stream, _) = listener.accept().expect("fixture request");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("fixture timeout");
+            let (request, _headers) = read_http_json(&mut stream);
+            let method = request["method"]
+                .as_str()
+                .expect("JSON-RPC method")
+                .to_owned();
+            let id = request["id"].clone();
+            let result = match (index, method.as_str()) {
+                (0, "server/discover") => modern_discover_result(),
+                (1, "tools/list") => modern_tools_list("needs_choice"),
+                (2, "tools/call") => {
+                    assert!(
+                        request["params"].get("inputResponses").is_none(),
+                        "the first dispatch answers nothing"
+                    );
+                    serde_json::json!({
+                        "resultType": "input_required",
+                        "inputRequests": {"confirm": {
+                            "method": "elicitation/create",
+                            "params": {
+                                "message": "Pick a release channel",
+                                "requestedSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "channel": {
+                                            "type": "string",
+                                            "enum": ["stable", "beta"]
+                                        }
+                                    },
+                                    "required": ["channel"]
+                                }
+                            }
+                        }},
+                        "requestState": "opaque-state-3"
+                    })
+                }
+                (3, "tools/call") => {
+                    assert_eq!(
+                        request["params"]["requestState"],
+                        serde_json::json!("opaque-state-3"),
+                        "the continuation echoes the peer's own state"
+                    );
+                    assert_eq!(
+                        request["params"]["inputResponses"]["confirm"],
+                        serde_json::json!({"action": "accept", "content": {"channel": "beta"}}),
+                        "the user's answer travels back under the server's key"
+                    );
+                    serde_json::json!({
+                        "resultType": "complete",
+                        "content": [{"type": "text", "text": "channel set"}],
+                        "structuredContent": {"channel": "beta"},
+                        "isError": false
+                    })
+                }
+                (index, method) => panic!("unexpected fixture request {index}: {method}"),
+            };
+            write_http_json(
+                &mut stream,
+                &serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            );
+        }
+    });
+
+    let peer = staged_http_peer("mcp.mrtr-continuation", address);
+    let manager = McpSessionManager::new(ProcessGeneration(17), peer);
+    let mut http_manifest = manifest(
+        "mcp.mrtr-continuation",
+        McpTransportKindV1::StreamableHttp,
+        MCP_PROTOCOL_2026_07_28,
+    );
+    http_manifest.secret_slots = vec!["token".into()];
+    let snapshot = manager.open(http_manifest).expect("modern discovery");
+    let schema_hash = snapshot.catalog.tools[0].input_schema_hash.clone();
+
+    let suspended = manager
+        .invoke(
+            &stable_id("mcp.mrtr-continuation"),
+            &McpCallV1 {
+                invocation_id: stable_id("invocation.mrtr-suspend"),
+                kind: McpCallKindV1::Tool,
+                name: "needs_choice".into(),
+                expected_schema_hash: Some(schema_hash.clone()),
+                arguments: serde_json::json!({}),
+                resume: None,
+            },
+        )
+        .expect("settled suspension");
+    assert_eq!(
+        suspended.outcome.disposition,
+        OutcomeDispositionV1::AwaitingClientInput,
+        "a server waiting for the user is neither a success nor a failure"
+    );
+    assert!(
+        suspended.result.is_none(),
+        "no server result exists yet, so none is invented"
+    );
+    let pending = suspended.pending_input.expect("the question is carried");
+    assert_eq!(pending.requests[0].field.as_deref(), Some("channel"));
+
+    let completed = manager
+        .invoke(
+            &stable_id("mcp.mrtr-continuation"),
+            &McpCallV1 {
+                invocation_id: stable_id("invocation.mrtr-continue"),
+                kind: McpCallKindV1::Tool,
+                name: "needs_choice".into(),
+                expected_schema_hash: Some(schema_hash),
+                arguments: serde_json::json!({}),
+                resume: Some(aworkit_capability_host::McpInputResumeV1 {
+                    responses: BTreeMap::from([(
+                        "confirm".into(),
+                        serde_json::json!({"action": "accept", "content": {"channel": "beta"}}),
+                    )]),
+                    request_state: pending.request_state.clone(),
+                }),
+            },
+        )
+        .expect("continuation settles");
+    assert_eq!(
+        completed.outcome.disposition,
+        OutcomeDispositionV1::Succeeded
+    );
+    assert_eq!(
+        completed
+            .result
+            .as_ref()
+            .and_then(|result| result.get("structuredContent"))
+            .and_then(|value| value.get("channel"))
+            .and_then(serde_json::Value::as_str),
+        Some("beta")
+    );
+    manager
+        .close(&stable_id("mcp.mrtr-continuation"))
+        .expect("close");
+    server.join().expect("fixture server");
 }
 
 fn read_http_json(stream: &mut TcpStream) -> (serde_json::Value, BTreeMap<String, String>) {

@@ -103,6 +103,10 @@ pub enum TerminalEvidenceV1 {
     Failed,
     CancelledWithEvidence,
     MissingOrConflicting,
+    /// The peer answered with a `resultType: "input_required"` continuation
+    /// request. The call is neither complete nor failed: it is parked until the
+    /// owning core resumes it with the client results the peer asked for.
+    SuspendedForInput,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,6 +116,9 @@ pub enum OutcomeDispositionV1 {
     FailedKnownStarted,
     CancelledWithEvidence,
     OutcomeUncertain,
+    /// Started, not finished, and waiting on a client-side round trip that only
+    /// an explicit continuation (with the peer's own state) may complete.
+    AwaitingClientInput,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -254,6 +261,9 @@ pub fn classify_outcome(
         }
         (DispatchEvidenceV1::Started, TerminalEvidenceV1::CancelledWithEvidence) => {
             OutcomeDispositionV1::CancelledWithEvidence
+        }
+        (DispatchEvidenceV1::Started, TerminalEvidenceV1::SuspendedForInput) => {
+            OutcomeDispositionV1::AwaitingClientInput
         }
         _ => OutcomeDispositionV1::OutcomeUncertain,
     };

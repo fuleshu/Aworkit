@@ -6,8 +6,8 @@
     },
     "resource_id": "aworkit.capability_host.mcp_sessions",
     "resource_kind": "design.element",
-    "updated_at": "2026-09-28 08:11:14",
-    "version": 2
+    "updated_at": "2026-12-05 14:44:04",
+    "version": 3
   },
   "deleted": false,
   "identity": "64c626ff-84bf-8754-99fd-71e5eb2eab46",

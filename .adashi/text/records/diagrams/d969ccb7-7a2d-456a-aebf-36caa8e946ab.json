@@ -1,0 +1,46 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.capability_host.mcp_sessions",
+    "created_at": "2026-12-05 14:44:15",
+    "diagram_type": "sequence",
+    "id": 253499208,
+    "key": "mcp.mrtr.continuation",
+    "kind": "mermaid",
+    "sort_order": 53,
+    "source": {
+      "lines": [
+        "sequenceDiagram\n",
+        "    participant B as Invocation Broker\n",
+        "    participant H as MCP Session\n",
+        "    participant S as MCP Server\n",
+        "    participant P as Agent Pass\n",
+        "    participant U as User\n",
+        "\n",
+        "    B->>H: dispatch tools/call (invocation A)\n",
+        "    H->>S: tools/call\n",
+        "    S-->>H: input_required { inputRequests, requestState }\n",
+        "    Note over H: answer roots inline and retry,<br/>bounded to four rounds\n",
+        "    H-->>B: settled outcome AwaitingClientInput + McpPendingInputV1\n",
+        "    B-->>P: tool call awaiting client input\n",
+        "    P->>U: question (labelled choices or free text)\n",
+        "    U-->>P: answer recorded durably\n",
+        "    P->>B: propose continuation (continuationOf = A)\n",
+        "    Note over B: authorize the continuation on its own.<br/>A per-invocation approval is asked again\n",
+        "    B->>H: dispatch tools/call with inputResponses + requestState (invocation B)\n",
+        "    H->>S: tools/call (continuation)\n",
+        "    S-->>H: result\n",
+        "    H-->>B: settled outcome Succeeded\n",
+        "    B-->>P: tool result"
+      ]
+    },
+    "title": "MCP input-required continuation (SEP-2322)",
+    "updated_at": "2026-12-05 14:44:15",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "d969ccb7-7a2d-456a-aebf-36caa8e946ab",
+  "schemaVersion": 1
+}
