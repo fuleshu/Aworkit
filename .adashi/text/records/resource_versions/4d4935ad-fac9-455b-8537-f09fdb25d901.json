@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.trusted_core.resident_http_source|file|desktop/src-tauri/src/runtime/resident/sources/http/tests.rs",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 12:01:00",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "4d4935ad-fac9-455b-8537-f09fdb25d901",
+  "schemaVersion": 1
+}

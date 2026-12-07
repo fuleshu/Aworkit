@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-06 10:49:54",
+    "design_external_id": "aworkit.residents.failure-policy-alignment",
+    "id": 68492278056,
+    "sort_order": 1,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "71ba6db0-ad6b-4729-bf56-7ce19c06ec87"
+    }
+  },
+  "deleted": false,
+  "identity": "8dae8a1e-0abd-44c1-8370-fe1950e19d61",
+  "schemaVersion": 1
+}

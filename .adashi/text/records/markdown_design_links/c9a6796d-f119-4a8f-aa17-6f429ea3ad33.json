@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.desktop_ui.app_shell",
+    "document_id": {
+      "ref": "2f456a79-892c-4ae4-98f3-5d791883f763"
+    },
+    "id": 48171368096,
+    "sort_order": 5,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "c9a6796d-f119-4a8f-aa17-6f429ea3ad33",
+  "schemaVersion": 1
+}

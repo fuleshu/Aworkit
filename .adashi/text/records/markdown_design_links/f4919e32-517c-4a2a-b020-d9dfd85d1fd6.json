@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.desktop_ui.chat_workspace",
+    "document_id": {
+      "ref": "2f456a79-892c-4ae4-98f3-5d791883f763"
+    },
+    "id": 48171368094,
+    "sort_order": 3,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "f4919e32-517c-4a2a-b020-d9dfd85d1fd6",
+  "schemaVersion": 1
+}

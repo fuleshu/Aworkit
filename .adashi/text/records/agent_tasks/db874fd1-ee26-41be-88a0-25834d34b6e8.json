@@ -1,0 +1,70 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-local-store/src/residents/queue.rs\",\"crates/aworkit-local-store/src/ledger.rs\",\"crates/aworkit-local-store/src/residents/tests.rs\",\"desktop/skills/aworkit-chat-storage/SKILL.md\"]",
+    "completed_at": "2026-12-06 13:11:50",
+    "completion_memo": {
+      "lines": [
+        "Audit fixes complete; every suite green.\n",
+        "\n",
+        "1) Claim timestamp: `ResidentStore::claim_next` now writes `last_pass_started_at_epoch_ms` (and `updated_at_epoch_ms`) from the caller's timestamp in the same BEGIN IMMEDIATE transaction that moves the queue item and the Resident to running. No `record_pass_started` call was added anywhere. Test `claim_records_the_pass_start_timestamp_on_the_resident` covers the initial claim, the idle->running transition, and a second pass after settlement.\n",
+        "\n",
+        "2) Credential guard restored in `LocalHistoryStore::commit` via `validate_batch`: any event payload with a `credentials` key at any depth (case-insensitive) is refused with the typed `StoreError::CredentialPayloadRejected { event_kind, key }`, whose message names the kind and key and never echoes the value. `opaqueBindings` and `credentialRef` remain valid; a refused commit writes nothing and leaves the head unchanged. Store test `ledger::tests::rejects_a_payload_that_carries_credentials` covers top-level, nested and the valid opaque shape; the pre-existing desktop test `runtime::service::tool_plugins::tests::frozen_mcp_transport_keeps_only_referenced_metadata_and_passes_history_guard` now passes. Grep of committed payload types confirmed no legitimate payload serializes a `credentials` key (the legacy serde `alias` only affects deserialization; serialization uses `opaqueBindings`).\n",
+        "\n",
+        "3) Stream mode: `set_stream_mode` and `stream_mode` already validated `chat`|`resident`; no rejection test existed, so `refuses_a_stream_mode_outside_the_chat_and_resident_vocabulary` now asserts the refusal message, that a refused write leaves the stored value unchanged, and that `chat` stays valid. `stream_mode` is the only read path in the store/desktop.\n",
+        "\n",
+        "4) Chat-storage skill: `references/schema.md` already listed the three v5 `residents` columns in real order, verified against PRAGMA via the bundled-skills test; `SKILL.md` prose now names `usage_cursor_sequence`, `budget_warning_day` and `unpriced_usage` as part of the resident row.\n",
+        "\n",
+        "Verification (all after the final edits):\n",
+        "- desktop/src-tauri `cargo check --all-targets`: finished, no warnings.\n",
+        "- desktop/src-tauri `cargo test --lib`: 838 passed, 0 failed, 1 ignored.\n",
+        "- `cargo test -p aworkit-local-store`: 96 passed, 0 failed (incl. the 3 new tests).\n",
+        "- `npx tsc --noEmit`: clean.\n",
+        "- `npx vitest run`: 108 files, 808 tests, all passed.\n",
+        "- `npm run build` (tsc + vite build, no Tauri bundle): built in 2.38s with only the pre-existing chunk-size and dynamic-import warnings.\n",
+        "- Known flake `runtime::resident::tests::a_stop_does_not_leak_into_the_next_queued_pass`: passed in the parallel full run and again in isolation (1 passed), so it is a parallelism flake, not a product failure; it did not reproduce here.\n",
+        "\n",
+        "Design: `aworkit.local_store.resident_store` updated (claim timestamp in Dequeue and settlement; new Commit credential guard paragraph; mode rejection noted) and read back at version 6336723705892380."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 13:06:49",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Close the remaining completeness gaps found in the audit, and leave the repository suites green for the Resident feature.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.specification` and `aworkit.residents.specification-amendments`.\n",
+        "- `crates/aworkit-local-store/src/residents/queue.rs::claim_next`, `resident.rs::set_stream_mode`.\n",
+        "- `desktop/src-tauri/src/runtime/service/tool_plugins.rs` test `frozen_mcp_transport_keeps_only_referenced_metadata_and_passes_history_guard` (fails because `LocalHistoryStore::commit` accepts a payload with a `credentials` key).\n",
+        "- `desktop/skills/aworkit-chat-storage/references/schema.md` and `SKILL.md` (schema v5 added three `residents` columns after the skill was last updated).\n",
+        "\n",
+        "SCOPE\n",
+        "1. `last_pass_started_at_epoch_ms` is never written for queued passes: `claim_next` moves the item and the Resident to running but does not set the timestamp, so the UI's \"last pass started\" stays empty. Set it in the same transaction as the claim, with the caller's timestamp, and add a test. Do not call `record_pass_started` from the supervisor.\n",
+        "2. Restore the store's credential guard. `LocalHistoryStore::commit` must reject an event payload that contains a `credentials` key (top level is enough for the failing test; if a recursive check is cheap, do that). Use a typed error naming the event kind and the offending key; never echo the value. Check that no legitimate committed payload currently uses a `credentials` key, and keep `opaqueBindings` valid. Add a store-level unit test plus make the existing desktop test pass.\n",
+        "3. Verify `chat_streams.mode` accepts only `chat` and `resident` in `set_stream_mode` and in every read path; add a rejection test if missing.\n",
+        "4. Update the shipped chat-storage skill source under `desktop/skills/aworkit-chat-storage/`: the `residents` row in `references/schema.md` must list the v5 columns (`usage_cursor_sequence`, `budget_warning_day`, `unpriced_usage`) in the real order, and the prose may mention that the usage cursor is part of the resident row. Keep the table parser contract (backticked names, comma-separated column cell).\n",
+        "5. Run the full verification and report every remaining failure with its cause: `cargo check --all-targets` in desktop/src-tauri, `cargo test --lib` for the desktop package, `cargo test -p aworkit-local-store`, `npx tsc --noEmit`, the full Vitest suite and the desktop build script. Do not create a release bundle. Distinguish product failures from the known parallel-suite flake; rerun a flaky test in isolation to classify it.\n",
+        "\n",
+        "No unrelated refactors. If a failure is genuinely pre-existing and outside the Resident feature, report it precisely rather than changing unrelated code — except the credential guard in item 2, which is a real security contract the suite already expects.\n",
+        "\n",
+        "DESIGN\n",
+        "- No new components; update `aworkit.local_store.resident_store` with the claim timestamp and the credential guard binding if that file changes, and read back.\n",
+        "\n",
+        "DONE WHEN the claim timestamp is recorded, the credential guard is restored, the mode is validated, the chat-storage skill matches schema v5, and every suite result is reported with product failures fixed."
+      ]
+    },
+    "id": 161794986269,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 10a: audit fixes, credential guard and schema-v5 skill",
+    "updated_at": "2026-12-06 13:11:50"
+  },
+  "deleted": false,
+  "identity": "db874fd1-ee26-41be-88a0-25834d34b6e8",
+  "schemaVersion": 1
+}

@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-06 11:26:18",
+    "design_external_id": "aworkit.residents.specification",
+    "id": 79800361049,
+    "sort_order": 0,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "9c9a0bc0-6f16-405a-ac19-660005b04db7"
+    }
+  },
+  "deleted": false,
+  "identity": "74cc7191-abf4-4669-9e64-68e1e5f03a0c",
+  "schemaVersion": 1
+}

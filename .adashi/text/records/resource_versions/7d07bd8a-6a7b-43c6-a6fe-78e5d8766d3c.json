@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.desktop_ui.resident_surface|file|desktop/src/chat/useNextRunCountdown.ts",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 15:00:07",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "7d07bd8a-6a7b-43c6-a6fe-78e5d8766d3c",
+  "schemaVersion": 1
+}

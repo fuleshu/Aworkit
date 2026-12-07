@@ -1,0 +1,52 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_controller",
+    "created_at": "2026-12-07 08:40:52",
+    "diagram_type": "flow",
+    "id": 24180802455,
+    "key": "uml.trusted_core.resident_controller_restart",
+    "kind": "mermaid",
+    "sort_order": 66,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    A[resident_restart command] --> B{Target is a Resident?}\n",
+        "    B -- no --> R1[refuse: ordinary Chat]\n",
+        "    B -- yes --> C{State superseded?}\n",
+        "    C -- yes and successor recorded --> R2[refuse: already restarted as Run X]\n",
+        "    C -- yes without successor --> R3[refuse: already restarted]\n",
+        "    C -- no --> V{\"Stored workflow still exists, is executable, has no approval node, and the project is saved?\"}\n",
+        "    V -- no --> R5[refuse naming the workflow, node or project and what to fix; state, sources and queue untouched]\n",
+        "    V -- yes --> D{Live pass: running row or active command?}\n",
+        "    D -- yes --> E[signal stop through the cancellation controller]\n",
+        "    D -- no --> F[derive new chat identity and source ids from the command id]\n",
+        "    E --> F\n",
+        "    F --> G[restart_resident: one BEGIN IMMEDIATE transaction]\n",
+        "    G --> G1[new chat_streams: mode resident, head 0]\n",
+        "    G --> G2[new residents row: config, prompt, budgets, warning day, unpriced]\n",
+        "    G --> G3[copy sources with fresh ids and NULL cursors]\n",
+        "    G --> G4[copy today's resident_usage]\n",
+        "    G --> G5[old row superseded, sources disabled, pending queue dropped]\n",
+        "    G1 --> H[old stream: state-changed superseded + resident-restarted]\n",
+        "    G2 --> H\n",
+        "    G3 --> H\n",
+        "    G4 --> H\n",
+        "    G5 --> H\n",
+        "    H --> I[new stream: resident-created + one source-changed per copy]\n",
+        "    I --> J[create and select the navigation entry]\n",
+        "    J --> K[return the navigation receipt: the UI selects the new Run]\n",
+        "    G -. incomplete or duplicate source mapping .-> R4[nothing written]\n",
+        "    G -. old Run already superseded .-> R4"
+      ]
+    },
+    "title": "Resident Restart: validate, cancel, copy in one transaction, audit both Runs",
+    "updated_at": "2026-12-07 09:00:15",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "3bbccff1-77e6-4240-8d28-3b7a125a582e",
+  "schemaVersion": 1
+}

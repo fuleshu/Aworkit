@@ -1,0 +1,39 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Responsibilities: Turns the Resident supervisor tick into a scheduled timer per Resident. There is no timer thread and no second scheduler: every tick of aworkit.trusted_core.resident_supervisor evaluates each enabled interval source of a Resident whose state is idle or running (never paused or completed) and admits at most one queue tick through ResidentStore::admit.\n",
+        "\n",
+        "Schedule model (v2): An interval source's stored config is either {schedule:{kind:\"every\",value,unit}, jitterSeconds?} with unit seconds|minutes|hours|days totalling 30 s..30 days, or {schedule:{kind:\"daily\",at:\"HH:MM\"}, jitterSeconds?} naming a local wall time of day. The legacy {intervalSeconds: 30..604800} still reads as `every n seconds`, so a row written before v2 keeps firing; every write through the command surface is normalized into the `schedule` shape, expressed in the largest unit that divides the period, so one shape is what the store and the UI read back. One parser - the interval schedule model inside aworkit.local_store.resident_store - is shared by structural validation and by this evaluator, so the store and the timer can never disagree about what a stored row means: a config carrying both shapes, an unknown kind or unit, an out-of-range period and a malformed HH:MM are all refused with the JSON path of the faulty field.\n",
+        "\n",
+        "Cursor rules: a source without next_due_at_epoch_ms is armed to the next boundary after now - one period for `every`, the next local occurrence for `daily` - and admits nothing, so enabling a timer never runs immediately. When now reaches the cursor, the cursor advances until it is strictly in the future, the number of boundaries passed is counted, and exactly one tick is admitted. `every` advances by whole periods from the previous due, so its phase never drifts; `daily` advances one local calendar day at a time, so the occurrence keeps its time of day. The cursor is always derived from its own previous value, never from the completion time of a pass: a long absence, a slow pass or a burst of ticks cannot shift a daily check's wall time. The count is the number of boundaries that were due, starting with the one being fired, so a multi-day absence is exactly one catch-up tick whose missedIntervals is honest.\n",
+        "\n",
+        "DST: a daily wall time is resolved against the host's local offset for that instant, refined once for the offset that actually applies there. Around a transition the occurrence therefore moves by the offset change - a skipped 02:30 happens at 03:30, a repeated 01:30 fires once. v1 reads the host offset only, exactly like the budget day key and the rendered prompt time, and models no timezone database; that shift is accepted deliberately.\n",
+        "\n",
+        "Admission: origin interval, the source id, no prompt id, group key tick:<source_id>, created_at at the firing time, and payload {kind:\"interval\", sourceId, dueAtEpochMs, firedAtEpochMs, catchUp, missedIntervals}; catchUp is true when more than one boundary was missed. The advanced cursor is persisted before the admission and last_fired_at_epoch_ms after it, so a crash between the two writes loses one tick and never repeats one. A refused admission (AdmitError::QueueFull) leaves the cursor advanced: that tick is stale, is logged, and is never retried in a loop. Each admitted tick appends chat.resident-trigger-accepted with the coalesced item ids; a lost audit append never stops the pass it announced.\n",
+        "\n",
+        "Prompt: the shared prompt-resolution helper (sources/prompt) renders every tick. An explicit source template wins; otherwise the Resident's standing prompt; otherwise the deterministic default naming the Resident title and the scheduled boundary. {source} expands to the Resident title and {time} to the boundary as RFC 3339 local time; a placeholder this trigger has no value for stays literal, exactly like an unknown one, and the rendered text is bounded to 8 KiB after substitution. This component supplies the boundary value and the default, not a second renderer: the watch burst and a Run-now pass call the same helper with the same order and bound.\n",
+        "\n",
+        "Pause, resume, editing and startup: pausing suspends evaluation without touching the cursor, and every resume - the explicit command, a manual message and a Run-now click - re-arms each interval source to its next boundary after now for both kinds, so a pause can never produce a catch-up burst. Editing a source keeps its cursor while the schedule is unchanged, so rewriting a prompt never moves the phase; changing the schedule is a new phase and is armed from now, because a daily anchor cannot inherit a fixed-rate cursor. A deterministic per-Resident startup jitter of 0..5 s derived from the chat id, bounded by the source's jitterSeconds, delays only the first evaluation after startup and never shifts the stored phase.\n",
+        "\n",
+        "Concurrency: the rules read and write through a cloned ResidentStore handle; the supervisor holds the runtime lock only to take that handle and to append the audit fact, so rendering and admission never block navigation or another Chat.\n",
+        "\n",
+        "Non-responsibilities: does not dispatch passes, own a scheduler thread, re-arm cursors on pause, start watchers or the HTTP API, evaluate budgets, or render UI. Those belong to the supervisor, the command surface and the other Resident iterations."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.resident_interval_source",
+    "id": 12166581653,
+    "name": "Resident Interval Trigger Source",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "Component,Trusted Core,Residents,Trigger Source,Interval",
+    "technology": "Rust module over aworkit_local_store::ResidentStore, evaluated by the supervisor tick",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "0b8c2412-b768-4fd6-9725-906fe5de845f",
+  "schemaVersion": 1
+}

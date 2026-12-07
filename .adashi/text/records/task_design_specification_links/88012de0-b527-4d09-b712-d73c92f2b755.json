@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-06 14:47:59",
+    "design_external_id": "aworkit.residents.schedule-and-panel-v2",
+    "id": 108959480734,
+    "sort_order": 0,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "b5459652-487c-44d2-839d-7f4567cff535"
+    }
+  },
+  "deleted": false,
+  "identity": "88012de0-b527-4d09-b712-d73c92f2b755",
+  "schemaVersion": 1
+}

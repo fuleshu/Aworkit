@@ -1,0 +1,62 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src/chat/types.ts\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/workspace.ts\",\"desktop/src/chat/useChatRuntime.ts\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/shell/NavigationPane.tsx\",\"desktop/src/App.tsx\",\"desktop/src/styles.css\"]",
+    "completed_at": "2026-12-06 11:25:59",
+    "completion_memo": {
+      "lines": [
+        "Residents 4a implemented. Protocol: `ChatMode`, `ResidentChatSummary`, `ResidentSnapshot` and every nested view mirrored from the Rust camelCase DTOs in `chat/resident.ts`, validated by zod; `ChatProjection.mode` and `ChatHistoryEntry.mode/.resident` default to `chat`; `residentSnapshot(chatId)` added to `ChatCorePort` (Tauri invoke `desktop_resident_snapshot`, honest empty Preview model) with no Rust change. New intents `new_resident`, `resident_pause`, `resident_resume`, `resident_stop_pass`, `resident_stop_all`, `resident_clear_queue` are projected by the existing gateway; deletion reuses `delete_chat`. `new_resident` now replaces the selected stream (the core selects the created Resident), so `useChatRuntime` treats it as a replacing intent while still requiring a fresh projection, and the optimistic `select_chat` shell carries the row's `mode`.\n",
+        "\n",
+        "Navigation: Chats and Residents are separate groups; a Resident row shows title, one badge and one hint (queue depth / next run / pause reason); the group header carries New Resident and Stop all (confirmed, no Residents -> disabled); an empty group says so instead of an inert row; pinned/project grouping stays with ordinary Chats. New Resident dialog: title, workflow, optional project, optional USD/day budget, retry limit (10), one optional interval source + prompt; validates store bounds before dispatch; tooltip on every input. Resident header: badge, pause reason/detail, source summary, next run, queue depth, today cost with `— (unpriced)`, failure streak only when non-zero, confirmed Delete. Control strip above the existing composer: Pause/Resume, Stop pass (running only), Clear queue (queue>0, confirmation says pending prompts drop and a running pass continues). One badge mapping function for every state. Resident snapshot is read only for a selected Resident whose workspace is visible, polled at 2 s, re-read after every Resident command, stopped on unmount.\n",
+        "\n",
+        "Verification (real output): `npx tsc --noEmit` clean; focused Vitest `resident.test.ts`, `NewResidentDialog.test.tsx`, `ResidentControls.test.tsx`, `NavigationPane.test.tsx`, `useResidentSnapshot.test.tsx` = 5 files / 43 tests passed; `npx vite build` built in 2.35 s (no release bundle). Full suite: 741 passed, 1 failed — `src/app.integration.test.tsx:151`, pre-existing and unrelated (the New Chat button's accessible name is \"＋New Chat\"; reproduced at HEAD in a clean worktree). `pnpm` is not installed on this host, so the same binaries were run through `npx`.\n",
+        "\n",
+        "Adashi: component `aworkit.desktop_ui.resident_surface` under `aworkit.desktop_ui`, 9 file bindings, flow UML `uml.desktop_ui.resident_selection_and_control`, wireframe mockup `mockup.desktop_ui.resident_surface` (900x440, every primitive has a stable data-adashi-id), and markdown note `aworkit.resident_surface.design` linking the specification, the component, the Chat Workspace and the App Shell; read back confirmed.\n",
+        "\n",
+        "Not met / deliberate: the trigger-source editor panel, watch and HTTP source controls and the API address are out of scope and unrendered; the specification matrix (badge, header, strip) lives in the strip rather than duplicating the same three buttons in the header; the specification document body itself was not rewritten (a note links it instead) so its canonical text is untouched. Known observation: a Resident's composer before its first pass still shows the ordinary workflow/project selectors, so a manual first message could start a different workflow than the Resident's stored one; locking that belongs to the composer/pass-driver boundary, not this task."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 11:14:46",
+    "created_files": "[\"desktop/src/chat/resident.ts\",\"desktop/src/chat/resident.css\",\"desktop/src/chat/NewResidentDialog.tsx\",\"desktop/src/chat/ResidentControls.tsx\",\"desktop/src/chat/useResidentSnapshot.ts\",\"desktop/src/chat/resident.test.ts\",\"desktop/src/chat/NewResidentDialog.test.tsx\",\"desktop/src/chat/ResidentControls.test.tsx\",\"desktop/src/chat/useResidentSnapshot.test.tsx\",\"desktop/src/shell/NavigationPane.test.tsx\",\"desktop/src/test/fixtures/resident.ts\"]",
+    "description": {
+      "lines": [
+        "Give Residents a first-class desktop surface: a Residents group in navigation, a New Resident dialog, and a Resident header with lifecycle controls in the existing Chat Workspace. Interval sources only in this iteration; the source editor panel and watch/API fields come later.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §12, §13.\n",
+        "- `desktop/src/shell/NavigationPane.tsx`, `desktop/src/App.tsx`, `desktop/src/chat/ChatWorkspaceScreen.tsx`, `desktop/src/chat/ChatComposer.tsx`, `desktop/src/chat/corePort.ts`, `desktop/src/adapters/defaultAdapters.ts`, `desktop/src/protocol/schema.ts`, `desktop/src/styles.css`.\n",
+        "- Backend: `desktop_resident_snapshot` command and `ResidentSnapshotDto` (`desktop/src-tauri/src/desktop_snapshot.rs`, `runtime/resident/types.rs`, `runtime/dto.rs` `ChatProjectionDto.mode` and `.resident`).\n",
+        "\n",
+        "SCOPE\n",
+        "- Protocol: extend the zod schema and TypeScript types with `ChatMode`, `ResidentChatSummary` (state, pauseReason, queueDepth, nextDueAtEpochMs), `ResidentSnapshot` (resident, sources, queue, usageToday, apiAddress, unpriced) exactly matching the Rust camelCase DTOs. Add a `residentSnapshot(chatId)` port method and adapter.\n",
+        "- Navigation: split history into `Chats` and `Residents`. A Resident row shows the title, a compact state badge and a hint (queue depth when queued, next run when idle, the pause reason when paused). Ordinary Chats keep today's rows. The Residents group header carries `New Resident` and `Stop all` (with confirmation). Empty Residents group shows a short empty state, not a disabled row.\n",
+        "- New Resident dialog: title, workflow select (from the existing workflow list), project select (optional, same source as New Chat), daily budget in USD (optional), provider retry limit (default 10), and one optional interval source (seconds, prompt template). Validates before dispatch, tooltips on every field, and dispatches `new_resident` through the existing command gateway with a fresh command id. On success select the new Resident.\n",
+        "- Resident header in the Chat Workspace (only when the selected chat is a Resident): state badge, pause reason and detail (when paused), a one-line source summary (e.g. \"every 15 min\"), next run time, queue depth, today's cost (show `—` and an \"unpriced\" note when `unpriced`), and a provider-failure streak only when non-zero. Controls: Pause/Resume, Stop pass (disabled unless running), Clear queue (disabled when depth is 0, confirmation states that running work continues), Delete (confirmation).\n",
+        "- State semantics: `idle` grey, `running` blue, `queued` (idle with queueDepth > 0) blue outline, `paused` neutral for `user`, amber for `budget`, red for `provider_failure`/`configuration`/`dependency`/`interrupted`, `completed` green. A single mapping function, not per-component branching.\n",
+        "- Composer: ordinary Send already routes through the existing command path; show a compact Resident control strip above the composer with Pause/Resume, Stop pass and Clear queue. Do not add a second composer.\n",
+        "- Refresh: fetch `residentSnapshot` when a Resident is selected and after every resident command; poll at a modest interval (2 s) only while the workspace is visible and a Resident is selected, and stop on unmount. Do not poll for ordinary Chats.\n",
+        "- Accessibility and house style: WCAG 2.2 AA, keyboard operable, visible focus, reduced motion, 200% zoom, tooltips on inputs, no redundant labels, Aworkit/Mantine primitives only.\n",
+        "- Tests (Vitest/RTL): badge mapping for every state, dialog validation and dispatch payload, control enable/disable rules and confirmations, navigation grouping for mixed chat/resident rows, polling stops on unmount.\n",
+        "- `pnpm -C desktop test` for the focused files and `pnpm -C desktop build` (or the repo's typecheck script) must pass. No release build.\n",
+        "\n",
+        "DESIGN DELIVERABLE (Adashi)\n",
+        "- Add Component `aworkit.desktop_ui.resident_surface` under `aworkit.desktop_ui`, bind the new/changed files, attach a `flow` UML for Resident selection and control, and link `aworkit.residents.specification`.\n",
+        "- Add a `wireframe` mockup of the Residents navigation row, the Resident header and the control strip (one screen, stable data-adashi-id attributes, light state). Keep it simple and readable.\n",
+        "\n",
+        "DONE WHEN a user can create a Resident from the UI, see it grouped under Residents with its state, open it, read the header facts and pause/resume/stop/clear/delete it through the UI, with tests and design stored."
+      ]
+    },
+    "id": 142416114827,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 4a: navigation, creation and lifecycle controls",
+    "updated_at": "2026-12-06 11:25:59"
+  },
+  "deleted": false,
+  "identity": "ac4bca8c-d1d5-47a3-896d-df2f5f611d7e",
+  "schemaVersion": 1
+}

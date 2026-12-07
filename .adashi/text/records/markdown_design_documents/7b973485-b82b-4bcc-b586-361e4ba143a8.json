@@ -1,0 +1,44 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Resident surface: navigation, creation and lifecycle controls\n",
+        "\n",
+        "Status: implementation note for iteration 4a of `aworkit.residents.specification`. The specification's §12 (command and event surface) and §13 (UI) are the contract; this note records how the desktop surface realises them and what is deliberately absent.\n",
+        "\n",
+        "## Surface\n",
+        "\n",
+        "- **Residents group.** The left navigation lists ordinary Chats and Residents as separate groups. A Resident row carries the title, one compact state badge and one hint (queue depth when queued, next run when idle, pause reason when paused). The group header carries New Resident and Stop all; Stop all is confirmed and disabled when no Resident exists. An empty group states that instead of offering an inert row, matching the working-surfaces-only navigation rule.\n",
+        "- **New Resident dialog.** Title, workflow, optional project, optional daily budget, provider retry limit and one optional interval source. Validation uses the same bounds the store enforces before anything is dispatched; every input carries a tooltip. The core selects the created stream, so the workspace follows the new Resident without a second selection command.\n",
+        "- **Resident header.** State badge, pause reason and durable detail, one-line source summary, next run, queue depth, today's cost (with `— (unpriced)` when a pass could not be priced), and the provider-failure streak only when non-zero. Delete confirms and reuses `delete_chat`.\n",
+        "- **Control strip.** Compact row above the existing composer with Pause/Resume, Stop pass (only while running) and Clear queue (only with pending work; the confirmation states that pending prompts are dropped and a running pass continues). No second composer is added.\n",
+        "\n",
+        "## State semantics\n",
+        "\n",
+        "One mapping function derives every badge: idle grey, running blue, queued (idle with pending work) blue outline, paused neutral for `user`, amber for `budget`, red for `provider_failure`, `configuration`, `dependency` and `interrupted`, completed green. Colour is paired with text, and every disabled control states its reason.\n",
+        "\n",
+        "## Refresh and failure\n",
+        "\n",
+        "The Resident read model is operational, not canonical timeline. It is fetched when a Resident is selected and its workspace is visible, polled at 2 s, re-read after every Resident command, and stopped on unmount; an ordinary Chat issues no Resident read. A stale projection blocks Resident commands; a refused command shows the core's reason; a failed read reports itself without clearing the last known facts.\n",
+        "\n",
+        "## Delivered by iteration 4b\n",
+        "\n",
+        "This iteration added the source kinds it had not built yet: watch and API sources, the trigger-source editor panel with all three kinds, the settings and health panel, compact pass markers in the timeline, the composer gate and the transition notification. See `aworkit.resident_panel.design`.\n",
+        "\n",
+        "## Verification\n",
+        "\n",
+        "Focused Vitest files cover badge mapping for every state, dialog validation and dispatch payload, control enable/disable rules and confirmations, navigation grouping for mixed Chat/Resident rows, and polling that stops on unmount. `tsc --noEmit` and the desktop Vite build pass.\n"
+      ]
+    },
+    "external_id": "aworkit.resident_surface.design",
+    "id": 24805760264,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Resident surface: navigation, creation and lifecycle controls"
+  },
+  "deleted": false,
+  "identity": "7b973485-b82b-4bcc-b586-361e4ba143a8",
+  "schemaVersion": 1
+}

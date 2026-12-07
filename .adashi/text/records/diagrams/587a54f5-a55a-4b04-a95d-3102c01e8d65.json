@@ -1,0 +1,40 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_watch_source",
+    "created_at": "2026-12-06 11:49:27",
+    "diagram_type": "flow",
+    "id": 9703202208,
+    "key": "uml.trusted_core.resident_watch_source_flow",
+    "kind": "mermaid",
+    "sort_order": 61,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    FS[Filesystem change under the configured root] --> W[notify watcher, one per enabled source]\n",
+        "    W -->|WatchInput Event| CH[Per-source channel]\n",
+        "    W -->|WatchInput Error| FAIL[Watcher failure]\n",
+        "    CH --> AGG[Aggregator drops ignored paths, de-duplicates, sorts]\n",
+        "    AGG -->|no event for settleMs| BATCH[Settled batch: paths and events]\n",
+        "    BATCH --> PROMPT[Render prompt: template or default, bounded to 8 KiB]\n",
+        "    PROMPT --> ADMIT[ResidentStore admit, origin watch, group watch source]\n",
+        "    ADMIT -->|accepted| ITEM[One pending queue item]\n",
+        "    ADMIT -->|queue full| DROP[Drop the batch and log it, never retry]\n",
+        "    ITEM --> CLAIM[Supervisor tick claims it as one pass]\n",
+        "    FAIL --> PAUSE[Pause Resident with dependency]\n",
+        "    PAUSE --> FACT[Append chat.resident-state-changed, cause watch error]\n",
+        "    PAUSE --> STOP[Stop that watcher, no retry loop]\n",
+        "    TICK[Supervisor tick] --> W\n",
+        "    TICK --> AGG"
+      ]
+    },
+    "title": "Watch source: from a filesystem change to one queued pass",
+    "updated_at": "2026-12-06 11:49:27",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "587a54f5-a55a-4b04-a95d-3102c01e8d65",
+  "schemaVersion": 1
+}

@@ -1,0 +1,63 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/main.rs\"]",
+    "completed_at": "2026-12-06 13:20:33",
+    "completion_memo": {
+      "lines": [
+        "Both stop/pause races are closed.\n",
+        "\n",
+        "1. Stop all reaches manual passes. `stop_all` now intersects `ResidentStore::list_residents` with `ChatCommands::active_ids()`: a Resident is signalled when its row is `running` **or** its Chat owns an active command (a manual composer pass leaves the row `idle`). `signal_stop` gained an `active_command` flag: a targeted `request_stop_for_pass` for a running queue item, an untargeted `request_stop` for a manual pass (which the pipeline consumes when it registers), and the marker is only discarded when neither the row is still running nor the Chat still owns an active command. `running_resident_chat_ids` became `stop_all_resident_chat_ids` and returns the same union, so the Tauri host pre-signals the manual pass before the command waits for the runtime lock. `resident_stop_pass` keeps its previous scope (active_command = false).\n",
+        "\n",
+        "2. Pre-dispatch authorization. `gate_manual_input` no longer treats the pass namespace as exempt: a command whose id starts with `resident.` is authorized only while its Resident is `running` (the state the supervisor's claim set) and is otherwise refused with a `Resident pass refused: ...` message before fingerprint, staging or freeze. It sits where the manual gate already sat (command_fenced), so an in-flight pass that already passed it is never re-authorized. `pass::run` recognises the refusal via `commands::is_pass_refusal`, settles the claimed item `cancelled` with no sequence range and no error, and leaves the Resident's state untouched — no second pause, no provider-streak increment, no failed item.\n",
+        "\n",
+        "Lock ordering unchanged: the gate runs under the command's own worker runtime, the registry read takes only the ChatCommands mutex, and no runtime lock is held across a lease or a pass.\n",
+        "\n",
+        "Tests (all in `runtime/resident/tests.rs`, hermetic pipeline seam): `stop_all_cancels_a_manual_pass_on_an_idle_resident` (verified failing without the Stop-all change), `a_pause_during_the_claim_wait_settles_the_pass_cancelled` (verified failing without the gate; holds the Chat lease so the pause lands inside the dispatch window), `a_pause_does_not_abort_a_pass_that_already_entered_the_command_path`, plus the existing quiet-Resident and normal-queued-pass tests.\n",
+        "\n",
+        "Verification: `cargo check --all-targets` clean in `desktop/src-tauri` and in the root workspace; full desktop lib suite 841 passed / 0 failed / 1 ignored; focused resident suite 125 passed / 0 failed.\n",
+        "\n",
+        "Design: `aworkit.trusted_core.resident_supervisor` gained a \"Pre-dispatch authorization\" paragraph and a note that the refusal is never classified as a failure; `aworkit.trusted_core.resident_controller` gained a \"Stop all and the active command\" paragraph and a \"Pre-dispatch authorization of a synthesized pass\" paragraph replacing the old \"never re-gated\" sentence; the attached dispatch sequence diagram and command-surface flow diagram were updated and read back. No new files, so no new bindings."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 13:12:20",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Close two stop/pause races that the audit found, so \"Stop pass\" and \"Stop all\" keep their promise.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.specification` §3, §8; the amendments note.\n",
+        "- `runtime/resident/commands.rs::stop_all` and `signal_stop`; `runtime/resident/pass.rs::run` / `dispatch`; `runtime/concurrency.rs` (`ChatCommands::active_ids`, `dispatch_chat_command` and its lease wait); `runtime/service.rs::command_fenced`.\n",
+        "\n",
+        "FINDINGS\n",
+        "1. `resident_stop_all` only signals Residents whose durable state is `running`. A manual composer pass on a Resident leaves the state `idle`, so Stop all does not cancel it even though work is in flight. The Chat command registry knows the active commands.\n",
+        "2. A queued Resident pass is claimed (state becomes `running`) and then waits behind an active manual pass on the chat lease. If the user pauses or Stop-alls during that wait, the queued pass still dispatches after the lease frees, because the pause was never re-checked. The same window exists between claim and thread spawn.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Stop all: signal every Resident chat that currently has an active Chat command (intersect `ChatCommands::active_ids()` with the resident list), not only those in `running` state. A Resident with no active command gets no cancellation marker — only the pause. Keep the existing pause of every dispatchable Resident with reason `user`. A manual pass is then cancelled through the same controller as a Chat Stop.\n",
+        "2. Pre-dispatch authorization: a supervisor-synthesized pass (command id in the Resident pass namespace) is only legal while its Resident is `running`. Add a gate in `command_fenced` (or an equivalent pre-freeze point) that refuses the command with a clear message when the Resident is now `paused` or `completed`, so a pass that was claimed before a Pause/Stop-all is settled as cancelled instead of running. The synthesized command's settlement path must treat that refusal as cancellation, not as a failure that pauses.\n",
+        "3. Make sure the gate cannot block the legitimate sequence: supervisor claim sets `running` before dispatch; a pause arriving after dispatch has begun must not abort the in-flight pass (pause is between passes). Only a pass that has not yet entered the command path is refused.\n",
+        "4. Tests: Stop all cancels a manual pass on an idle Resident; Stop all leaves a quiet Resident paused with no cancellation marker; pause during the claim/lease wait causes the queued pass to settle cancelled and the Resident to stay paused; a normal queued pass is unaffected by the new gate.\n",
+        "5. `cargo check --all-targets`, full desktop lib suite, focused resident tests. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.trusted_core.resident_supervisor` and `resident_controller` descriptions with the pre-dispatch authorization rule and the active-command Stop-all rule; bind any new files; read back.\n",
+        "\n",
+        "DONE WHEN no pass can start after a Pause or Stop all, and Stop all reaches manual passes too."
+      ]
+    },
+    "id": 164267542573,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 10b: stop/pause races and pre-dispatch authorization",
+    "updated_at": "2026-12-06 13:20:33"
+  },
+  "deleted": false,
+  "identity": "2db7dd3a-f02e-4212-a8d3-5fac87c43802",
+  "schemaVersion": 1
+}

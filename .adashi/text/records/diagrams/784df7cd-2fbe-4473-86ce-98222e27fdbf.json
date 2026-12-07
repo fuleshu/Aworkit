@@ -1,0 +1,58 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.desktop_ui.resident_surface",
+    "created_at": "2026-12-06 11:23:40",
+    "diagram_type": "flow",
+    "id": 7891922478,
+    "key": "uml.desktop_ui.resident_selection_and_control",
+    "kind": "mermaid",
+    "sort_order": 60,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "  A[Select a row in the Residents group] --> B{mode of the selected stream}\n",
+        "  B -->|chat| C[Ordinary Chat workspace unchanged]\n",
+        "  B -->|resident| D[Read residentSnapshot chatId]\n",
+        "  D --> E[Header: badge, pause reason, sources, next run, queue, today cost]\n",
+        "  D --> F{lifecycle state}\n",
+        "  F -->|idle| G[Pause enabled; Stop pass disabled]\n",
+        "  F -->|running| H[Pause and Stop pass enabled]\n",
+        "  F -->|paused| I[Resume enabled; reason and detail shown]\n",
+        "  F -->|completed| J[Dispatch controls disabled]\n",
+        "  F --> Q{queue depth > 0}\n",
+        "  Q -->|yes| K[Clear queue enabled]\n",
+        "  Q -->|no| L[Clear queue disabled]\n",
+        "  G --> M[Resident command through the projection gateway]\n",
+        "  H --> M\n",
+        "  I --> M\n",
+        "  K --> N{Clear queue confirmed}\n",
+        "  N -->|decline| O[Nothing dispatched]\n",
+        "  N -->|accept| M\n",
+        "  M --> P[Re-read snapshot after the committed receipt]\n",
+        "  D --> R[Poll every 2 s while visible]\n",
+        "  R --> S[Workspace hidden or unmounted]\n",
+        "  S --> T[Polling stops]\n",
+        "  U[New Resident in the group header] --> V[Dialog validates title, workflow, budget, retry limit, interval 30..604800]\n",
+        "  V -->|invalid| U\n",
+        "  V -->|valid| W[Dispatch new_resident]\n",
+        "  W -->|refused| U\n",
+        "  W -->|accepted| X[Core creates and selects the stream; workspace loads it]\n",
+        "  Y[Delete in the header] --> Z{Confirmed}\n",
+        "  Z -->|decline| O\n",
+        "  Z -->|accept| AA[Dispatch delete_chat]\n",
+        "  AB[Stop all in the group header] --> AC{Confirmed}\n",
+        "  AC -->|decline| O\n",
+        "  AC -->|accept| AD[Dispatch resident_stop_all]"
+      ]
+    },
+    "title": "Resident selection, creation and lifecycle control",
+    "updated_at": "2026-12-06 11:23:40",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "784df7cd-2fbe-4473-86ce-98222e27fdbf",
+  "schemaVersion": 1
+}

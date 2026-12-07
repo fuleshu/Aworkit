@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.trusted_core.resident_watch_source",
+    "document_id": {
+      "ref": "979cce40-ed0c-4f6d-a800-8d5ac69fe6d3"
+    },
+    "id": 36628266927,
+    "sort_order": 2,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "a586bed2-e437-49fa-8c7e-420df15a531d",
+  "schemaVersion": 1
+}

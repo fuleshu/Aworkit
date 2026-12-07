@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.trusted_core.resident_budget",
+    "document_id": {
+      "ref": "5f2a5f14-6ca2-4f17-8af2-8d164e4b65ae"
+    },
+    "id": 42627933421,
+    "sort_order": 2,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "665e02ca-3f23-486f-82ec-8c04fa1581c2",
+  "schemaVersion": 1
+}

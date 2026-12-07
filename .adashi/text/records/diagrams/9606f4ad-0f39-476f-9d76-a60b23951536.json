@@ -1,0 +1,38 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_supervisor",
+    "created_at": "2026-12-06 11:03:15",
+    "diagram_type": "state",
+    "id": 5832006669,
+    "key": "uml.trusted_core.resident_supervisor_item_lifecycle",
+    "kind": "mermaid",
+    "sort_order": 58,
+    "source": {
+      "lines": [
+        "stateDiagram-v2\n",
+        "    [*] --> pending: admit\n",
+        "    pending --> running: claim_next (Resident idle -> running)\n",
+        "    pending --> superseded: newer item in the same group\n",
+        "    pending --> dropped: clear queue or Resident completed\n",
+        "    running --> completed: pass settled with assistant output or wait node\n",
+        "    running --> cancelled: pass committed chat.turn_stopped\n",
+        "    running --> failed: execution.failed or dispatch error\n",
+        "    running --> failed: startup recovery (error interrupted, Resident paused)\n",
+        "    completed --> [*]\n",
+        "    cancelled --> [*]\n",
+        "    failed --> [*]\n",
+        "    superseded --> [*]\n",
+        "    dropped --> [*]"
+      ]
+    },
+    "title": "Queue item lifetime under the supervisor",
+    "updated_at": "2026-12-06 11:03:15",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "9606f4ad-0f39-476f-9d76-a60b23951536",
+  "schemaVersion": 1
+}

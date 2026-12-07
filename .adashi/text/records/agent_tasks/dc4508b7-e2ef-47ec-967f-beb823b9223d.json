@@ -1,0 +1,68 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src/chat/types.ts\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/workspace.ts\",\"desktop/src/chat/useChatRuntime.ts\",\"desktop/src/chat/resident.ts\",\"desktop/src/chat/ResidentControls.tsx\",\"desktop/src/chat/ResidentPanel.tsx\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/chat/activityProjection.ts\",\"desktop/src/chat/resident.css\",\"desktop/src/chat/resident.test.ts\",\"desktop/src/chat/ResidentControls.test.tsx\",\"desktop/src/chat/ResidentPanel.test.tsx\",\"desktop/src/chat/residentWorkspace.test.tsx\",\"desktop/src/chat/residentTimeline.test.ts\",\"desktop/src/chat/chat.test.ts\",\"desktop/src/shell/NavigationPane.test.tsx\"]",
+    "completed_at": "2026-12-07 08:54:13",
+    "completion_memo": {
+      "lines": [
+        "Implemented Restart and the superseded presentation in the desktop Resident surface; no Rust/DTO change was needed (backend 238 already exposes resident_restart, the superseded state and chat.resident-restarted with newChatId).\n",
+        "\n",
+        "Protocol: ResidentState and its zod enum gained `superseded`; ChatIntent gained a target-only `resident_restart`; chatIntentPayload maps it to `{}` through the payload-less set; useChatRuntime's replacing-intent handling now includes it so the workspace re-reads the host's selected Chat and never navigates or refreshes a second time.\n",
+        "\n",
+        "UI: Restart sits between Resident panel and Delete in the header and between Start now and Close in the panel header; both call one workspace handler that confirms with \"Stop the current pass, start a fresh Run with the current workflow and tools, and keep the previous conversation as restarted history.\" and dispatches resident_restart. It is enabled from idle/running/paused/completed, disabled while a command settles, and disabled with \"This run was restarted; use the new run\" when superseded. The grey Restarted badge, \"history\" nav hint, composer gate (\"This run was restarted; continue in the new Run.\"), disabled Pause/Resume/Stop pass/Clear queue, disabled Start now, panel read-only notice and disabled title/prompt/budget/retry/Save/Add source/source switch/Edit/Delete source all derive from resident.ts helpers (residentBadge, residentRowHint, residentComposerGate, residentControlAvailability, residentStartNowAvailability, residentRestartAvailability, residentRunCue, RESIDENT_SUPERSEDED_REASON). Facts, Health and Delete remain. When chat.resident-restarted is in the loaded window, \"Open the current Run\" dispatches select_chat for newChatId; without the event the link is omitted. The timeline renders chat.resident-restarted as a compact \"Resident restarted\" row instead of the unknown fallback.\n",
+        "\n",
+        "Design: aworkit.desktop_ui.resident_surface description updated; aworkit.residents.restart and aworkit.residents.panel-v2-final updated and cross-linked; repository revision 8772227136155560, read back successfully.\n",
+        "\n",
+        "Verification (run after the final edits): `npx tsc --noEmit` clean; full Vitest 109 files / 879 tests passed; `npm run build` succeeded (only the pre-existing dynamic-import and >500 kB chunk warnings). No release build."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-07 08:43:29",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Expose Restart in the Resident surface and handle the superseded state in the UI.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.restart`, `aworkit.residents.panel-v2-final`.\n",
+        "- `desktop/src/chat/{types,workspace,corePort,resident,ResidentControls,ResidentPanel,ChatWorkspaceScreen}.tsx/ts`, `shell/NavigationPane.tsx`, `test/fixtures/resident.ts`.\n",
+        "- Backend now supports `resident_restart` (no payload) and returns the receipt that selects the new chat; `residents.state` can be `superseded`.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Protocol/types.\n",
+        "   - Add `\"superseded\"` to the Resident state union and zod schema.\n",
+        "   - Add `resident_restart` to `ChatIntent`, `chatIntentPayload` (target only), and the workspace controller's replacing-intent handling so the selected chat follows the new Run.\n",
+        "   - Add `resident_restart` to the core port intent map.\n",
+        "2. Restart button.\n",
+        "   - Resident header: `Restart` next to Resident panel and Delete, confirmed: “Stop the current pass, start a fresh Run with the current workflow and tools, and keep the previous conversation as restarted history.” On accept dispatch `resident_restart`; the core selects the new chat. Do not implement a second refresh path.\n",
+        "   - Resident panel header: the same Restart action, same confirmation.\n",
+        "   - Disabled with a reason while a command is pending; allowed from idle, running, paused and completed; hidden or disabled on a superseded run with “This run was restarted; use the new run”.\n",
+        "3. Superseded presentation.\n",
+        "   - Badge: `Restarted`, grey/neutral. Health panel shows it as a terminal state; no countdown, no Start now.\n",
+        "   - Composer: `residentComposerGate` returns a clear reason for superseded (“This run was restarted; continue in the new Run”), Send disabled.\n",
+        "   - Controls: Pause/Resume/Stop pass/Clear queue disabled for superseded with that reason; Delete remains.\n",
+        "   - Panel: show a compact notice in the configuration column that the run is restarted and its settings/sources are read-only; disable Save, Add source, Edit, Delete source and the fields (or submit and surface the core refusal — prefer disabled fields with the reason). Do not hide the facts.\n",
+        "   - Navigation row for a superseded Resident shows the Restarted badge and “history” as the hint, not a next run.\n",
+        "4. Optional but preferred: in a superseded run, read the `chat.resident-restarted` event and offer “Open the current Run” that selects `newChatId`. If the event is not in the loaded window, omit the link rather than inventing one.\n",
+        "5. Tests: restart confirmation and dispatch; new chat selection intent; superseded badge, composer gate, disabled controls, panel read-only notice, navigation hint; Restart hidden/disabled on superseded.\n",
+        "6. `npx tsc --noEmit`, full Vitest, production build. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Update `aworkit.desktop_ui.resident_surface` (description/bindings), link `aworkit.residents.restart`, and update the panel note. Read back.\n",
+        "\n",
+        "DONE WHEN Restart is one confirmed action from the Resident header and the panel, the workspace lands on the new Run, and the old Run is clearly labelled Restarted, read-only and undriveable."
+      ]
+    },
+    "id": 179811308651,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 16: Restart action and superseded UI",
+    "updated_at": "2026-12-07 08:54:13"
+  },
+  "deleted": false,
+  "identity": "dc4508b7-e2ef-47ec-967f-beb823b9223d",
+  "schemaVersion": 1
+}

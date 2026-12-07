@@ -1,0 +1,70 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src/chat/resident.ts\",\"desktop/src/chat/ResidentPanel.tsx\",\"desktop/src/chat/NewResidentDialog.tsx\",\"desktop/src/chat/resident.css\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/resident.test.ts\",\"desktop/src/chat/ResidentPanel.test.tsx\",\"desktop/src/chat/NewResidentDialog.test.tsx\",\"desktop/src/test/fixtures/resident.ts\"]",
+    "completed_at": "2026-12-06 16:26:10",
+    "completion_memo": {
+      "lines": [
+        "The Resident prompt is now a first-class input in the panel.\n",
+        "\n",
+        "Protocol (resident.ts): ResidentView gained `prompt: string | null`, mirroring ResidentViewDto. ResidentSettingsPayload always carries `prompt` (null clears), ResidentSettingsDraft carries it, dirty detection includes it, and an empty field serializes as null. Both the settings form and the creation dialog bound the value to 8192 UTF-8 bytes via MAX_RESIDENT_PROMPT_BYTES/residentPromptError and show an inline field error instead of truncating. The creation draft's single `prompt` split into `residentPrompt` (new_resident's top-level `prompt`, already accepted by the Rust DTO) and `sourcePrompt` (the timer source's override).\n",
+        "\n",
+        "Panel (ResidentPanel.tsx, resident.css): the single \"Daily limit and retries\" card became one settings form holding two bordered `.resident-section` groups. \"Resident prompt\" comes first: a full-width `.resident-prompt` textarea (8 rows, vertical resize, accent-bordered section) with the required placeholder and a helper naming {source}, {time} and {paths}; it is visible on open, no source editor needed. \"Daily limit and retries\" follows with title, budget and retry limit. One sticky footer \"Save settings\" submits both sections and keeps the existing status line.\n",
+        "\n",
+        "Source editor: the per-source prompt is relabelled \"Prompt override\" with the helper \"Empty uses the Resident prompt.\"; a card whose source carries an override shows a small \"Override\" marker.\n",
+        "\n",
+        "New Resident dialog: added an optional \"Resident prompt\" textarea (before the budget/retry pair) and relabelled the timer prompt to \"Prompt override\"; the payload includes `prompt` when supplied.\n",
+        "\n",
+        "Tests: prompt renders from the snapshot and saves an edit; clearing it sends null; over-8 KiB shows an inline error and dispatches nothing; the source editor label/helper and the Override marker; the New Resident prompt payload and its bound; validation-level cases in resident.test.ts. Fixture gained a `prompt` option; the browser-preview core port returns prompt: null.\n",
+        "\n",
+        "Verification: `npx tsc --noEmit` clean; full Vitest 109 files / 858 tests passed (focused trio 101 tests); `npm run build` (tsc + vite build) succeeded. No release build.\n",
+        "\n",
+        "Design: `aworkit.desktop_ui.resident_surface` description now covers iteration 14 (protocol prompt, creation prompt, configuration-column prompt section, 1080x860/340px geometry, dialog-container focus); bindings verified for every panel file and `desktop/src/chat/corePort.ts` added. Notes `aworkit.residents.schedule-and-panel-v2` (§4 rewritten, new §6 records the difference from the 1040x760 mockup instead of a refresh), `aworkit.residents.panel-v2-final` and `aworkit.resident_panel.design` updated; UML `uml.desktop_ui.resident_source_editing` relabelled. All read back.\n",
+        "\n",
+        "Not met: no visual/mockup refresh was performed (the accepted mockup still shows the old right-column settings and no prompt section); the difference is recorded in §6 of the v2 note. No Rust change: `new_resident` and `resident_settings_update` already accepted `prompt`."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 16:20:45",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Surface the Resident-level prompt in the panel as a first-class input.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.schedule-and-panel-v2`, `aworkit.residents.panel-v2-final`.\n",
+        "- `desktop/src/chat/resident.ts` (Resident view type/zod, settings draft/validation/payload), `ResidentPanel.tsx`, `resident.css`, `NewResidentDialog.tsx`, `ResidentControls.tsx` if a summary is shown.\n",
+        "- Backend now returns `resident.prompt` and accepts `prompt` in `resident_settings_update` (omitted keeps, null/blank clears).\n",
+        "\n",
+        "SCOPE\n",
+        "1. Protocol/types: add `prompt: string | null` to the Resident view type and zod schema exactly as the Rust DTO exposes it. Settings draft carries the prompt; dirty detection includes it; validation bounds it to 8 KiB (show a field error rather than silently truncating); the settings payload sends `prompt` on save, with an empty field serialized as `null` to clear it.\n",
+        "2. Panel layout:\n",
+        "   - Replace the single \"Daily limit and retries\" card with a settings form that has two clearly separated sections in the configuration column:\n",
+        "     - **Resident prompt** — a full-width textarea, 8 rows, resizable, placeholder “What every trigger asks for unless the source overrides it.” and helper text naming `{source}`, `{time}`, `{paths}`. This is the first thing a user sees when configuring a Resident.\n",
+        "     - **Daily limit and retries** — title, daily budget, retry limit as today.\n",
+        "   - Keep one sticky footer `Save settings` that submits both sections and the existing status line.\n",
+        "   - The prompt field must be visible without opening a source editor.\n",
+        "3. Source editor clarity: relabel the per-source prompt to “Prompt override” with helper “Empty uses the Resident prompt.” Keep it optional and unchanged functionally. If the source has an override, show a small “Override” marker on its card.\n",
+        "4. New Resident dialog: if it does not already carry a Resident prompt, add an optional “Resident prompt” textarea so a new Resident starts with one; keep the per-source prompt as an override. Do not duplicate confusingly.\n",
+        "5. Tests: prompt renders from the snapshot; editing it marks settings dirty and Save sends the prompt (and null when cleared); an over-8 KiB value shows an inline error and does not dispatch; the source editor label change and override marker; New Resident payload includes the prompt when supplied.\n",
+        "6. `npx tsc --noEmit`, full Vitest, production build. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Update `aworkit.desktop_ui.resident_surface` (description and bindings) and the panel note; link `aworkit.residents.schedule-and-panel-v2`; read back. A mockup refresh is optional; if the layout differs from the existing mockup, record the difference in the note rather than leaving it stale.\n",
+        "\n",
+        "DONE WHEN a Resident's prompt is editable in the panel without opening a trigger, saved with the other settings, and used by every trigger unless a source overrides it."
+      ]
+    },
+    "id": 174928191109,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 14: Resident prompt input in the panel",
+    "updated_at": "2026-12-06 16:26:10"
+  },
+  "deleted": false,
+  "identity": "5886184b-5529-4ae3-8f6b-24ac6d1e4e4a",
+  "schemaVersion": 1
+}

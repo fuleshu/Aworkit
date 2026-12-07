@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 12:40:36",
+    "design_external_id": "aworkit.trusted_core.resident_capability_guard",
+    "id": 30436766172,
+    "target": "desktop/src-tauri/src/runtime/resident/capabilities.rs",
+    "target_type": "file",
+    "updated_at": "2026-12-06 12:40:36",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "690cf1a6-56ce-419c-b087-6787b2024298",
+  "schemaVersion": 1
+}

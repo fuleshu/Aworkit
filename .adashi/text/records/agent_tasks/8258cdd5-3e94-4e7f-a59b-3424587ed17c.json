@@ -1,0 +1,68 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime/service/workflow_tools.rs\",\"desktop/src-tauri/src/runtime/service/current_configuration.rs\",\"desktop/src-tauri/src/runtime/service/mcp_selection/tests.rs\",\"desktop/src-tauri/src/runtime/service/tests/validation_failure_policy.rs\",\"desktop/src-tauri/src/runtime/pipeline.rs\",\"desktop/src-tauri/src/runtime/pipeline/tests/question.rs\",\"desktop/src-tauri/src/runtime/tool_loop.rs\",\"desktop/src-tauri/src/runtime/tool_loop/subagent.rs\",\"desktop/src-tauri/src/runtime/tool_loop/subagent/worker.rs\",\"desktop/src-tauri/src/runtime/compaction/surface.rs\",\"desktop/src-tauri/src/runtime/compaction/runtime.rs\",\"desktop/src-tauri/src/runtime/compaction/tests.rs\"]",
+    "completed_at": "2026-12-06 12:43:05",
+    "completion_memo": {
+      "lines": [
+        "Implemented exactly as scoped; all three behaviours are in and tested.\n",
+        "\n",
+        "1. Approval nodes at first pass. `reject_approval_nodes` moved to the new resident capability module and is applied on the pass path: `prepare_workflow_context` (first pass) and `resolve_current_pass` (later passes) refuse a Resident whose saved workflow now contains an approval node, before anything freezes, naming the label and id. The refusal is a dispatch error, so the Supervisor classifier pauses dispatch with reason `configuration`; a Chat with the same document still starts. Test: `resident::tests::a_resident_refuses_an_approval_node_added_after_it_was_created` (real runtime: Resident created on an approval-free workflow, workflow edited to add an approval node, next pass fails naming \"Review the plan\"/\"approval.1\", pauses with Configuration, pipeline never reached; the same edited document then starts an ordinary Chat which does reach the pipeline).\n",
+        "\n",
+        "2. `ask_user` unavailable to Residents. `runtime/resident/capabilities.rs` holds the rule: `is_forbidden` = the question capabilities (`tool.ask_user`, `tool.browse` — both settle through the suspension contract and browse opens a native dialog), `retain_allowed` drops them from a Resident's frozen tool set at both freeze points (`freeze_graph_bindings`, `freeze_current_tools`) with one bounded warning, before `retain_available` trims the document, and `refusal` is the model-visible message. Chats keep exactly the set they froze. Runtime guard: the tool authority carries a `resident` flag (from `chat_streams.mode`, via `WorkflowExecutionRequestV1` → prepared record, JSON-absent for Chats so existing Chat records are unchanged) and `invoke_v1_with_delivery` returns a model-visible refusal before the broker proposes, so no question/approval challenge exists; the loop reports it as a tool error and the pass continues. Tests: `resident::tests::a_resident_is_offered_no_question_tool_while_a_chat_still_is` (offered `request.tools` excludes tool.ask_user, keeps tool.todo; a Chat on the same workflow still receives it) and `pipeline::tests::question::a_resident_question_is_a_reported_tool_error_and_the_pass_continues` (offered list still names the tool, call settles as a reported error naming the Resident restriction, no suspension, status Succeeded, two provider turns).\n",
+        "\n",
+        "3. Pass-aligned compaction. `compaction::surface::resident_pass_boundary` extends the `select_prefix` cut back to the ordinary user message that opened the pass containing it, so the tail never starts mid-pass or between a tool call and its result (exchanges are already atomic units; starting at a user message makes the pass atomic too). If the pass containing the cut is the first pass, or the whole pass exceeds the window budget (`W - F`), the pass is dropped whole — no cut, no compaction this attempt — instead of split. `BoundFileToolAuthorityV1::retained_cut` applies this for Residents only and feeds both the summary cut and the pruning gate (they must agree on the tail). Chat policy, pinned-user and head budgets are untouched. Tests in `compaction::tests`: boundary chosen at the user message, chosen unit always a user message, over-budget pass dropped whole, single-pass history has no boundary, and a Chat keeps the raw `select_prefix` cut on the same surface.\n",
+        "\n",
+        "4. Chats unchanged: every new branch is gated on the stream mode / the pass's `resident` flag; the existing Chat freeze, resolution and compaction paths are the ones that run when the flag is false.\n",
+        "\n",
+        "Verification: `cargo check --all-targets` in `desktop/src-tauri` (the desktop crate is excluded from the root workspace) — clean, no warnings; root `cargo check --all-targets` also clean. Focused tests: resident:: 117 passed, tool_loop:: 193 passed, compaction:: 23 passed, pipeline::tests::question 5 passed. No release build.\n",
+        "\n",
+        "Not met / notes: `tool.browse` was included in the forbidden set because it suspends for a user decision in a native dialog (spec §11 \"any tool declaring interactive input\"); approval-requiring tools such as `tool.subagent` were left alone, since they suspend through the approval path rather than asking the user a question, and the task did not scope them. The compaction rule is recorded in the new linked note `aworkit.residents.capability-guard-implementation` (linked to `aworkit.workflow_worker.context_compaction_budget`) rather than rewritten into that large canonical document. One unrelated pre-existing failure exists in the working tree: `service::tool_plugins::tests::frozen_mcp_transport_keeps_only_referenced_metadata_and_passes_history_guard` fails deterministically (the local-store commit guard accepts a payload with a \"credentials\" key); it is in `aworkit-local-store`, untouched by this task. `resident::tests::a_stop_does_not_leak_into_the_next_queued_pass` failed once in a whole-suite run that took 10x longer than normal (load-induced timing flake); it passed 20/20 repeats and the resident suite passed 117/117 three times afterwards."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 12:28:41",
+    "created_files": "[\"desktop/src-tauri/src/runtime/resident/capabilities.rs\"]",
+    "description": {
+      "lines": [
+        "Make unattended Resident passes structurally incapable of blocking on a human, and make context compaction respect pass boundaries.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §11, §9, §4; `aworkit.residents.failure-policy-alignment`.\n",
+        "- `runtime/resident/commands.rs` (`bind_start_to_resident`, approval-node check at creation), `runtime/service.rs` (`prepare_workflow_context`, `resolve_current_pass`), `runtime/tool_loop.rs` (`ASK_USER_CAPABILITY_ID = \"tool.ask_user\"`, the `ask_user` dispatch at the match around line 1462), `runtime/tool_registry.rs`, `runtime/pipeline/frozen_tools.rs`.\n",
+        "- `runtime/compaction/runtime.rs` (the summary tail: `let tail = &surface[cut..]` around line 948, and the unit/surface model it slices).\n",
+        "\n",
+        "SCOPE\n",
+        "1. Approval nodes at first pass.\n",
+        "   - Creation already rejects a workflow with an `approval` node. Add the same check on the first-pass path: a Resident whose stored workflow now contains an `approval` node (edited after creation) must refuse the pass with a `configuration` error naming the node, before anything freezes. Do not refuse a Chat using the same workflow.\n",
+        "   - Test: a Resident created with an approval-free workflow, then the workflow edited to add an approval node, refuses its first pass with a message naming the node and pauses with `configuration`; an ordinary Chat using that workflow still starts.\n",
+        "2. `ask_user` is unavailable to Residents.\n",
+        "   - Remove `tool.ask_user` (and any other tool whose implementation suspends for a user decision) from the tool set offered to a Resident pass, while leaving Chats unchanged.\n",
+        "   - Add a runtime guard: if a Resident's model nonetheless calls it (stale frozen tool list, delegation), the tool returns a model-visible error naming the Resident restriction instead of suspending the Run. This must be a reported tool result, never a fatal error, and must not end the pass.\n",
+        "   - Tests: a Resident's offered tool set excludes the tool; a forced call on a Resident returns the model-visible error and the pass continues.\n",
+        "3. Compaction respects Resident pass boundaries.\n",
+        "   - In a Resident chat, a summary compaction tail must start at a pass boundary (the user message that began a pass), never in the middle of a pass or between an assistant tool call and its result. Find the compaction unit/surface model and extend the retained-tail cut backwards to that boundary. If extending the tail would exceed the window budget, drop the whole partial pass instead of splitting it; keep the pinned/head budget rules unchanged for Chats.\n",
+        "   - Tests: the tail selector starts at a `message.user` pass boundary for a Resident history; a cut candidate inside a tool exchange is never chosen; an over-budget pass is dropped whole; a Chat history keeps today's behaviour.\n",
+        "4. Do not change ordinary Chat capability resolution or compaction policy for non-Resident histories.\n",
+        "\n",
+        "Verify with `cargo check --all-targets` and focused tests for resident, tool loop, compaction. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.trusted_core.resident_controller` (or add `aworkit.trusted_core.resident_capability_guard`) with the forbidden-capability rules, bind the changed files, and record the compaction boundary rule in `aworkit.workflow_worker.context_compaction_budget` or a linked note. Link the specification and read back.\n",
+        "\n",
+        "DONE WHEN a Resident cannot suspend for a human decision by node or by tool, a stale approval workflow is refused with a clear configuration error, and a Resident's compaction never splits a pass."
+      ]
+    },
+    "id": 152174718645,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 9: forbidden human-in-the-loop capabilities and pass-aligned compaction",
+    "updated_at": "2026-12-06 12:43:05"
+  },
+  "deleted": false,
+  "identity": "8258cdd5-3e94-4e7f-a59b-3424587ed17c",
+  "schemaVersion": 1
+}

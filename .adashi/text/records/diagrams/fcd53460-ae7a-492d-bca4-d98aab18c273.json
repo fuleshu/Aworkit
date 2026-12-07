@@ -1,0 +1,44 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_budget",
+    "created_at": "2026-12-06 12:25:08",
+    "diagram_type": "flow",
+    "id": 13604752611,
+    "key": "uml.trusted_core.resident_budget_accrual",
+    "kind": "mermaid",
+    "sort_order": 63,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "  A[\"Supervisor tick: reconcile watchers, intervals and the local API\"] --> B[\"For each non-completed Resident\"]\n",
+        "  B --> C[\"Scan committed span.usage and message.user strictly after usage_cursor_sequence\"]\n",
+        "  C --> D{\"Any evidence in the bounded window?\"}\n",
+        "  D -- \"No\" --> K[\"Budget verdict on today's accrued total\"]\n",
+        "  D -- \"Yes\" --> E[\"Look up each committed modelId in Settings\"]\n",
+        "  E --> F{\"Complete finite non-negative price pair?\"}\n",
+        "  F -- \"No\" --> G[\"Contribute no money and mark the day unpriced\"]\n",
+        "  F -- \"Yes\" --> H[\"tokens x USD per million = micro-dollars\"]\n",
+        "  G --> I[\"One transaction: add to resident_usage, set flags, advance the cursor\"]\n",
+        "  H --> I\n",
+        "  I --> K\n",
+        "  K --> L{\"Budget set and spent at or above the ceiling?\"}\n",
+        "  L -- \"Yes\" --> M[\"Pause with reason budget; keep the queue; append state-changed with spent and ceiling\"]\n",
+        "  L -- \"No\" --> N{\"At or above 80 percent and this local day not warned?\"}\n",
+        "  N -- \"Yes\" --> O[\"Claim the local day and append resident-budget-warning\"]\n",
+        "  N -- \"No\" --> P[\"Dispatch: claim only idle Residents under the ceiling\"]\n",
+        "  M --> P\n",
+        "  O --> P\n",
+        "  P --> Q[\"In-flight passes always finish; a later tick prices them\"]"
+      ]
+    },
+    "title": "Resident daily budget accrual and dispatch gate",
+    "updated_at": "2026-12-06 12:25:08",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "fcd53460-ae7a-492d-bca4-d98aab18c273",
+  "schemaVersion": 1
+}

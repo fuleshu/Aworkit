@@ -1,0 +1,33 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Responsibilities: Prices and accrues Resident model usage from committed evidence and enforces the optional daily cost ceiling. It owns the meaning of the accounting cursor (the highest committed sequence already priced), the per-model price lookup, the once-per-local-day 80% warning marker and the unpriced flag. It owns no second counter and no second history: the canonical stream stays the only source of usage.\n",
+        "\n",
+        "Pricing: Prices come from saved Settings alone. A model may declare inputUsdPerMillion and outputUsdPerMillion; only a complete, finite, non-negative pair prices it, and an absent price is never defaulted. A usage row naming an unknown model, half a pair, or no model at all contributes zero money and marks the day unpriced, so the snapshot never reports unpriced cost as free and the ceiling never pretends to account for it. Cached input tokens are counted at the input rate: providers report inputTokens as the whole prompt, cached and uncached together, and v1 Settings has no separate cached-token price, so inventing a discount would understate the ceiling. The arithmetic is exact because a price in US dollars per million tokens times a token count is already micro-dollars.\n",
+        "\n",
+        "Accrual: Every supervisor tick, before any dispatch, each non-completed Resident scans its canonical stream strictly after usage_cursor_sequence for span.usage and message.user evidence, prices each span.usage row by its committed modelId, counts accepted passes from message.user - so a manual composer pass counts exactly like a queued pass - and writes today's resident_usage totals and the new cursor in one BEGIN IMMEDIATE transaction. That transaction is guarded by the cursor the scan started from: a restart, a crash between the read and the write, or a racing caller finds the cursor moved and writes nothing, so no model call is ever priced twice. Scans are bounded at 500 events and at most eight per tick, so a backlog drains over consecutive ticks instead of decoding unbounded history at once. A local-day change starts a new usage row and clears the previous day's budget_warning_day and unpriced_usage.\n",
+        "\n",
+        "Enforcement: A Resident with a budget whose accrued total - model plus tool micro-dollars - has reached it is paused with reason budget before any queued pass is claimed. The queue is left intact, chat.resident-state-changed carries spentMicros, budgetMicros, queueDepth and a human-readable detail, and an in-flight pass always finishes and is accounted on a later tick. At or above 80% and below the ceiling the component claims the local day exactly once and appends chat.resident-budget-warning with spent, ceiling and percent; later ticks in the same day append nothing. Resume compares the same real accrued total, so raising the budget or the local day rolling over lifts a budget pause and nothing else does.\n",
+        "\n",
+        "Failure policy: A ceiling pauses dispatch. It never cancels, rewrites or replays a pass, never drops the queue and never ends a pass. One Resident's accounting failure is reported and never blocks another Resident's dispatch.\n",
+        "\n",
+        "Non-responsibilities: no ownership of the stream, queue or Resident row, no dispatch, no model-call execution, no in-memory counters, no price guessed from a provider catalogue, and no UI."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.resident_budget",
+    "id": 17919378315,
+    "name": "Resident Daily Budget & Usage Accounting",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "Component,Trusted Core,Residents,Budget,Pricing,Accounting",
+    "technology": "Rust accounting module over aworkit_local_store::ResidentStore, committed span.usage evidence and SettingsConfigurationV2 model prices",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "09ac6eab-cf96-4e8a-9775-d1eab02369c1",
+  "schemaVersion": 1
+}

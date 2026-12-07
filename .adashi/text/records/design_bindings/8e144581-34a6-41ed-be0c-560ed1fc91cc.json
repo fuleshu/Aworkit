@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 11:23:40",
+    "design_external_id": "aworkit.desktop_ui.resident_surface",
+    "id": 19484886423,
+    "target": "desktop/src/chat/resident.ts",
+    "target_type": "file",
+    "updated_at": "2026-12-06 11:23:40",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "8e144581-34a6-41ed-be0c-560ed1fc91cc",
+  "schemaVersion": 1
+}

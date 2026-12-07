@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.workflow_worker.failure_policy",
+    "document_id": {
+      "ref": "f061ac6c-37e8-476b-893c-1b4f103701af"
+    },
+    "id": 23410805175,
+    "sort_order": 1,
+    "target_type": "markdown"
+  },
+  "deleted": false,
+  "identity": "450a2cd1-bde3-4774-8b7c-00e45b3a0a9d",
+  "schemaVersion": 1
+}

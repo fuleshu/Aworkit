@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.desktop_ui.resident_surface|file|desktop/src/chat/ResidentPanel.tsx",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 13:04:56",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "c020d5d6-4e35-42ac-8a47-75f7e424b967",
+  "schemaVersion": 1
+}

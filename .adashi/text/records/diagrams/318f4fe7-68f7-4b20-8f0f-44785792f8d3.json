@@ -1,0 +1,53 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_http_source",
+    "created_at": "2026-12-06 12:01:00",
+    "diagram_type": "sequence",
+    "id": 12059401512,
+    "key": "resident-http-source-sequence",
+    "kind": "mermaid",
+    "sort_order": 62,
+    "source": {
+      "lines": [
+        "sequenceDiagram\n",
+        "    participant App as External app\n",
+        "    participant Api as Local HTTP API\n",
+        "    participant Store as Resident store\n",
+        "    participant Sup as Supervisor tick\n",
+        "    participant Pass as Pass driver\n",
+        "    participant Cb as Callback worker\n",
+        "\n",
+        "    App->>Api: POST v1 residents id prompts\n",
+        "    Api->>Api: validate route method identifier and body bound\n",
+        "    Api->>Store: load_resident then admit with origin api\n",
+        "    Store-->>Api: AdmitOutcome with promptId and superseded item ids\n",
+        "    Api->>Store: prune_terminal keeps 200 or 7 days\n",
+        "    Api-->>App: 202 with promptId status and queueDepth\n",
+        "\n",
+        "    Sup->>Store: claim_next oldest pending item\n",
+        "    Sup->>Pass: spawn pass thread through dispatch_chat_command\n",
+        "    Pass->>Store: finish_item completed with result and range\n",
+        "    Pass->>Store: prune_terminal\n",
+        "\n",
+        "    Sup->>Store: terminal_with_callback\n",
+        "    Store-->>Sup: settled prompts that carry a callback URL\n",
+        "    Sup->>Cb: enqueue one report per settled prompt\n",
+        "    Cb->>App: POST callbackUrl with promptId and status\n",
+        "    App-->>Cb: 2xx ends delivery and 4xx is final\n",
+        "\n",
+        "    App->>Api: GET v1 residents id prompts promptId\n",
+        "    Api->>Store: get_prompt\n",
+        "    Api-->>App: 200 with status result and error"
+      ]
+    },
+    "title": "Resident API prompt, pass and callback",
+    "updated_at": "2026-12-06 12:01:00",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "318f4fe7-68f7-4b20-8f0f-44785792f8d3",
+  "schemaVersion": 1
+}

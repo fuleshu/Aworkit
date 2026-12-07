@@ -1,0 +1,48 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Restart: a fresh Run for the same Resident\n",
+        "\n",
+        "Normative addition to `aworkit.residents.specification`. A Resident's first pass freezes its workflow, tool bindings and authority. Editing those documents reaches later passes only within what the frozen run permits; when the graph or tools changed materially, the reliable way to pick them up is a new Run. Restart provides it.\n",
+        "\n",
+        "## Semantics\n",
+        "\n",
+        "- Restart creates a **new Chat/Run** (`chat_id`) from the Resident's current configuration. It does not mutate the old stream or re-freeze it.\n",
+        "- Carried to the new run: title, workflow, project, Resident prompt, daily budget, provider retry limit, every source (kind, config, prompt override, enabled flag) with a fresh source id, and today's usage (model/tool micros, passes, unpriced flag, budget warning day) so the ceiling is not reset by restarting.\n",
+        "- Reset: conversation, frozen context, queue, provider failure streak, pass timestamps. Interval sources are re-armed to `now + interval` (or the next daily occurrence) so a restart does not fire a catch-up burst; watch and API sources start fresh with no replay.\n",
+        "- The old run becomes **superseded**: terminal, sources disabled, pending queue dropped, history and evidence kept and still inspectable, but it accepts no trigger and no manual input. Its title is unchanged; the UI labels it Restarted.\n",
+        "- If a pass is active when Restart is requested, it is cancelled first through the normal cancellation controller. Start now, manual input, source edits and settings edits are refused on a superseded run.\n",
+        "- Restart is allowed from `idle`, `running`, `paused` and `completed`. It is the only way back from `completed`.\n",
+        "\n",
+        "## Persistence\n",
+        "\n",
+        "No new column: the existing `residents.state` text is code-validated, so `superseded` is added to the state vocabulary and treated like `completed` for queue dropping and source disabling. The new run's row is copied inside one store transaction together with the source copies, the usage copy and the old row's transition.\n",
+        "\n",
+        "## Events\n",
+        "\n",
+        "- New stream: `chat.resident-created` (same shape as creation) and one `chat.resident-source-changed` per copied source.\n",
+        "- Old stream: `chat.resident-state-changed` with `state: \"superseded\"` and `chat.resident-restarted` carrying `{residentId, newChatId, at}`.\n",
+        "- The new chat is created and selected in the navigation index like any new Resident.\n",
+        "\n",
+        "## UI\n",
+        "\n",
+        "- A `Restart` button in the Resident header next to Resident panel and Delete, and in the panel header. Confirmation states: the current pass is stopped, a fresh Run starts with the current workflow and tools, and the previous conversation is kept and marked Restarted.\n",
+        "- On success the workspace selects the new Chat. The command carries only its target and is a replacing intent: the workspace re-reads the host's selected stream and never navigates or refreshes a second time.\n",
+        "- A superseded run shows the grey Restarted badge, a read-only composer reason (\"This run was restarted; continue in the new Run.\"), no Start now, a disabled Restart, and a disabled Pause/Resume/Stop pass/Clear queue. Its navigation row says `history`, not a next run.\n",
+        "- The panel states the run is restarted and its settings and sources are read-only; the title, prompt, budget, retry limit, Save, Add source, Edit, Delete source and the source switches are disabled with the same reason, while the facts and Delete remain.\n",
+        "- When the old stream's loaded window carries `chat.resident-restarted`, the header and panel offer `Open the current Run` for `newChatId`; without the event the link is omitted.\n"
+      ]
+    },
+    "external_id": "aworkit.residents.restart",
+    "id": 35122937039,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Resident Restart: fresh Run, old Run superseded"
+  },
+  "deleted": false,
+  "identity": "ab23c0a9-9f9c-4405-ac47-40134a33cc04",
+  "schemaVersion": 1
+}

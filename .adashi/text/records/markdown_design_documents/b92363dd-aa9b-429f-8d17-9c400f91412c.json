@@ -1,0 +1,53 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Residents specification: amendments after implementation\n",
+        "\n",
+        "Normative corrections to `aworkit.residents.specification`. Where this note and the specification disagree, this note wins; the specification's structure and all other rules stand.\n",
+        "\n",
+        "## A1. `catchUp` means \"more than one boundary was missed\" (§5)\n",
+        "\n",
+        "The interval tick payload carries `catchUp: true` only when the cursor advanced past more than one interval boundary, with `missedIntervals` counting them. An on-time tick is not a catch-up and carries `catchUp: false`. A single missed boundary after an absence is still reported through `missedIntervals`.\n",
+        "\n",
+        "## A2. A Resident's durable purpose belongs in the Agent node's instructions (§4, §10)\n",
+        "\n",
+        "Compaction rewrites conversation, never node `instructions`. A Resident's purpose, invariants and standing rules therefore belong in the `agent` (or `model_call`) node's `instructions`, which are re-resolved from the workflow document every pass and never summarised away. Chat history is working memory; workspace files or a memory artifact are for findings that must outlive the retained tail. Resident workflows with an empty `instructions` field are legal but lose their purpose to compaction, and the user is expected to fill it; no separate memory node is introduced in v1.\n",
+        "\n",
+        "## A3. `chat.resident-trigger-dropped` is withdrawn (§12)\n",
+        "\n",
+        "No separate dropped event is committed. A superseded prompt is recorded by `chat.resident-trigger-accepted` on the replacing item (which lists the coalesced item ids and points at them through `superseded_by`), and a queue clear is recorded by `chat.resident-queue-cleared` with its count and origin. The queue row keeps the terminal status. Consumers must not wait for a trigger-dropped event.\n",
+        "\n",
+        "## A4. Manual input and the pause gate (§8)\n",
+        "\n",
+        "Manual composer input is gated by the Resident state: `paused(user)` resumes the Resident and then runs the pass; `paused` for any other reason refuses with that reason and detail; `completed` refuses. A manual pass is an ordinary pass of the same Run, serialised with supervisor passes by the Chat command lease.\n",
+        "\n",
+        "## A5. The API listener is fixed at loopback 8765 in v1 (§7)\n",
+        "\n",
+        "There is no settings seam for the port or LAN in this version. The single listener binds `127.0.0.1:8765` whenever at least one enabled `api` source exists. A bind failure is latched (no per-tick retry) and pauses the owning Residents with `dependency`; Resume, or editing/adding an API source, clears the latch and retries once. LAN binding remains a future opt-in setting and is never silently enabled.\n",
+        "\n",
+        "## A6. The synthesized pass command uses protocol-safe identifiers (§8)\n",
+        "\n",
+        "The pass command id is `resident.<itemId>` rather than `resident:<itemId>`, and the prompt travels in the composer's `input` payload key rather than `text`. `StableId` rejects `:` and the command contract already names the user input `input`; the behaviour is otherwise exactly as specified.\n",
+        "\n",
+        "## A7. The history schema reached v5 (§2)\n",
+        "\n",
+        "The Resident tables are as specified, with three additional `residents` columns added by the budget iteration: `usage_cursor_sequence`, `budget_warning_day` and `unpriced_usage`. The v4→v5 migration backfills the usage cursor to the stream head so pre-existing history is never double-counted.\n",
+        "\n",
+        "## A8. Callback URLs are `http://` only in v1 (§7)\n",
+        "\n",
+        "The callback client has no TLS stack, so `POST …/prompts` rejects `https://` and every other scheme with 400 at admission instead of accepting a callback that could never be delivered. The queue column remains scheme-agnostic; this is an admission rule.\n"
+      ]
+    },
+    "external_id": "aworkit.residents.specification-amendments",
+    "id": 32161218378,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Residents specification: amendments after implementation"
+  },
+  "deleted": false,
+  "identity": "b92363dd-aa9b-429f-8d17-9c400f91412c",
+  "schemaVersion": 1
+}

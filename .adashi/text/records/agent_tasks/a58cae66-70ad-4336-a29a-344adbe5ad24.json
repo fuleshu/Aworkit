@@ -1,0 +1,66 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-local-store/src/database.rs\",\"crates/aworkit-local-store/src/residents/model.rs\",\"crates/aworkit-local-store/src/residents/resident.rs\",\"crates/aworkit-local-store/src/residents/tests.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/snapshot.rs\",\"desktop/src-tauri/src/runtime/resident/types.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/resident/sources/mod.rs\",\"desktop/src-tauri/src/runtime/resident/sources/interval.rs\",\"desktop/src-tauri/src/runtime/resident/sources/watch.rs\"]",
+    "completed_at": "2026-12-06 16:20:26",
+    "completion_memo": {
+      "lines": [
+        "Residents can now store one standing prompt that every trigger uses unless it carries its own template.\n",
+        "\n",
+        "Store (schema v6): HISTORY_SCHEMA_VERSION = 6; residents.prompt TEXT added idempotently with add_column_if_missing (and in the CREATE TABLE for new databases), existing rows stay NULL. ResidentRecord.prompt and RESIDENT_COLUMNS/ResidentRow carry it; CreateResidentRequest/create_resident and update_resident_settings accept it, all through one normalize_resident_prompt (trim, blank/whitespace -> NULL, NUL refused, 8 KiB bound inclusive, refused before any write).\n",
+        "\n",
+        "Resolution: new shared helper desktop/src-tauri/src/runtime/resident/sources/prompt.rs states the order once - explicit source template, else Resident prompt, else the trigger's deterministic default - and expands {source}, {time} and {paths} in one pass with the 8 KiB bound after substitution. interval.rs and watch.rs lost their duplicate renderers. Interval passes the scheduled boundary; watch passes the path listing and reads the Resident prompt from the store at admission time (so an edit made while a burst settles reaches the next pass); Run now uses payload prompt -> Resident prompt -> \"Run now: <title>.\" and no longer borrows an interval source template (intentional, per the task: a source never speaks for a manual click). HTTP API unchanged.\n",
+        "\n",
+        "Command/read model: resident_settings_update accepts prompt with presence semantics (omitted keeps, null/blank clears, non-string refused), resolves fields before one store transaction, and the settings chat.resident-state-changed (cause settings) now carries the prompt beside budget/retry plus changed field names. new_resident accepts an optional prompt. ResidentViewDto and resident_snapshot expose prompt.\n",
+        "\n",
+        "Verification: cargo check --all-targets clean in both the root workspace and desktop/src-tauri; cargo test -p aworkit-local-store 107 passed; cargo test --lib runtime::resident 149 passed. Store tests add v5->v6 upgrade, create/update/clear/restart round trip, 8 KiB/NUL refusals; resident tests cover interval/watch standing-prompt use and source override, Run-now precedence, settings presence semantics and snapshot exposure. One existing cancellation test flaked once under full parallelism (known task 147 residue), passed alone and in the full rerun.\n",
+        "\n",
+        "Design: updated aworkit.local_store.resident_store, aworkit.trusted_core.resident_controller, aworkit.trusted_core.resident_interval_source and aworkit.trusted_core.resident_watch_source; corrected the now-stale Run-now sentence on aworkit.desktop_ui.resident_surface; added flow UML uml.resident-prompt-resolution attached to the interval source; bound the new sources/prompt.rs. Task links aworkit.residents.schedule-and-panel-v2 (and the specification) already."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 16:12:11",
+    "created_files": "[\"desktop/src-tauri/src/runtime/resident/sources/prompt.rs\"]",
+    "description": {
+      "lines": [
+        "Add a Resident-level standing prompt, used by every trigger that does not override it.\n",
+        "\n",
+        "PROBLEM\n",
+        "The panel has no place to enter what a wake-up should ask. The only prompt input is inside each trigger source's editor, so a Resident with a timer has no visible prompt and Run now falls back to a generic sentence. The user asked for \"the resident prompt\" as a first-class input.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Persistence (history schema v6, idempotent from v5):\n",
+        "   - `residents.prompt TEXT` nullable. Bump `HISTORY_SCHEMA_VERSION` to 6 and add the column with `add_column_if_missing`.\n",
+        "   - `ResidentRecord.prompt: Option<String>`; include it in `RESIDENT_COLUMNS` and the row mapping; `CreateResidentRequest`/create_resident and `update_resident_settings` accept it. Bound it to 8 KiB and reject NUL; empty/whitespace normalizes to NULL.\n",
+        "2. Resolution order for a trigger prompt (one helper, used everywhere):\n",
+        "   - explicit source `prompt` template wins;\n",
+        "   - else the Resident `prompt`;\n",
+        "   - else the existing deterministic default.\n",
+        "   - Placeholders (`{source}`, `{time}`, `{paths}`) render identically in both cases; the 8 KiB bound applies after rendering.\n",
+        "   - Apply it in the interval source, the watch source, and `resident_run_now` (Run now: payload prompt wins, then Resident prompt, then default). The HTTP API prompt is caller-supplied and unchanged.\n",
+        "3. Snapshot/DTO: expose `prompt` on the Resident view so the panel can edit it.\n",
+        "4. Command surface: `resident_settings_update` accepts `prompt` with presence semantics: omitted keeps, explicit null/empty clears; validate length; append the existing `chat.resident-state-changed`? No — settings updates do not change state. Keep the current audit behaviour for settings edits; if there is an event for settings, include the prompt.\n",
+        "5. Tests: schema v5→v6 upgrade; create/update/clear round trip; interval and watch use the Resident prompt when the source has none; a source prompt still overrides; Run now prefers: payload → Resident → default; placeholder rendering and the 8 KiB bound; snapshot includes it.\n",
+        "6. Frontend is a separate task. Do not change React here.\n",
+        "\n",
+        "Verify with `cargo check --all-targets`, the store suite and focused resident tests. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.local_store.resident_store` (prompt column) and `aworkit.trusted_core.resident_controller` plus the three source components with the resolution order. Bind changed files, attach a small flow UML for prompt resolution to the interval source or a shared component, link `aworkit.residents.schedule-and-panel-v2`, read back.\n",
+        "\n",
+        "DONE WHEN a Resident stores one standing prompt, every timer/watch/Run now uses it unless its source overrides it, and the value survives restart and appears in the snapshot."
+      ]
+    },
+    "id": 171926502750,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 13: resident-level prompt with source overrides",
+    "updated_at": "2026-12-06 16:20:26"
+  },
+  "deleted": false,
+  "identity": "a58cae66-70ad-4336-a29a-344adbe5ad24",
+  "schemaVersion": 1
+}

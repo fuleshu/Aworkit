@@ -1,0 +1,79 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src/chat/ResidentPanel.tsx\",\"desktop/src/chat/ResidentPanel.test.tsx\",\"desktop/src/chat/ResidentControls.tsx\",\"desktop/src/chat/ResidentControls.test.tsx\",\"desktop/src/chat/resident.ts\",\"desktop/src/chat/resident.test.ts\",\"desktop/src/chat/resident.css\",\"desktop/src/chat/types.ts\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/workspace.ts\",\"desktop/src/chat/chat.test.ts\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/chat/residentWorkspace.test.tsx\",\"desktop/src/chat/NewResidentDialog.test.tsx\"]",
+    "completed_at": "2026-12-06 15:03:05",
+    "completion_memo": {
+      "lines": [
+        "Implemented Residents 12: the Resident panel is now the v2 modal workspace, the schedule editor writes the v2 schedule shape, Start now is wired through the typed intent layer, and the header shows a live next-run countdown.\n",
+        "\n",
+        "Panel: centered 1040x760 max modal (92vw/88vh) with backdrop, sticky header/footer, two-column body (minmax(0,1fr) 320px, one column below 860 px, independently scrolling). Header: RESIDENT eyebrow, title, state badge, Start now (primary), Close. Left: trigger source cards (kind, human schedule, watching root/scope/settle, loopback listener), immediate enabled switch, Edit/Delete, three-card Add source picker, and the inline editor with Every/Daily at segmented control, value+unit (seconds..days), type=time, Advanced jitter, 8-row resizable prompt with {source}/{time}/{paths} helper, sticky Cancel/Save. Right: Health (state/detail, last pass, live next run, provider failures, watching-since, today, unpriced note, budget bar), Daily limit and retries (title, nullable budget, retry 1..50; saved from the footer), Danger zone (Delete Resident). Every input has a tooltip; validation is per field and keeps values on refusal; focus is trapped, initial focus lands on the first field, Escape confirms when a draft is unsaved and focus returns to the opener; the page behind is locked.\n",
+        "\n",
+        "Schedule: resident.ts now models {schedule:{kind:\"every\",value,unit}} and {kind:\"daily\",at}, still reads legacy intervalSeconds, and displays a legacy 900 s row as \"Every 15 minutes\"; writes always use the schedule shape (New Resident creation included). Source draft conversion normalises every periods into the largest dividing unit.\n",
+        "\n",
+        "Run now: new typed resident_run_now intent (optional prompt) in types.ts, workspace.ts, corePort.chatIntentPayload and ChatWorkspaceScreen; dispatched from the Resident header and the panel header, disabled with a visible reason for completed and non-user pauses, acknowledged inline with \"Queued for the next tick\", and followed by resident.refresh().\n",
+        "\n",
+        "Countdown: new useNextRunCountdown hook derives the earliest enabled interval nextDueAtEpochMs, ticks 1 s only while the workspace and document are visible, stops on unmount, and formats 2 d 4 h / 3 h 12 min / 14 min / 42 s / due now with the absolute time in the title. Header/Health read \"Running now\", \"Paused\", \"Completed\" or \"Manual\" when a timer cannot run.\n",
+        "\n",
+        "Design: saved mockup.desktop_ui.resident_panel_v2 (accepted revision 1, 1040x760, high-fidelity, 114 stable data-adashi-id nodes) attached to aworkit.desktop_ui.resident_surface; updated that component description, the useNextRunCountdown file binding, the source-editing flow UML and aworkit.resident_panel.design (now linked to aworkit.residents.schedule-and-panel-v2). Read back verified.\n",
+        "\n",
+        "Verification: npx tsc --noEmit clean; full Vitest 109 files / 846 tests passed; npm run build succeeded (Vite, pre-existing chunk-size and dynamic-import warnings only). No release build.\n",
+        "\n",
+        "Notes: section labels/body/helpers use the app type-scale tokens (--aw-font-caption 12 px, --aw-font-ui 13 px) because a repo-wide test forbids fixed px font sizes; Start now sits in the Resident header actions row (one row above the Pause/Resume strip) and in the panel header; settings save from the sticky footer rather than a section button."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 14:47:59",
+    "created_files": "[\"desktop/src/chat/useNextRunCountdown.ts\",\"desktop/src/chat/useNextRunCountdown.test.tsx\"]",
+    "description": {
+      "lines": [
+        "Redesign the Resident panel as a professional modal workspace, add the advanced schedule editor, the Start now action and a live next-run countdown.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.schedule-and-panel-v2` §1-§4 (schedule schema, Run now, countdown, panel layout).\n",
+        "- `desktop/src/chat/ResidentPanel.tsx`, `resident.ts`, `ResidentControls.tsx`, `resident.css`, `ChatWorkspaceScreen.tsx`, `ChatComposer.tsx`, `chat/corePort.ts`, `adapters/defaultAdapters.ts`.\n",
+        "- Backend now supports `schedule:{kind:\"every\",value,unit}` and `schedule:{kind:\"daily\",at:\"HH:MM\"}` plus `resident_run_now`.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Panel shell and information architecture.\n",
+        "   - A centered modal with backdrop: width `min(1040px, 92vw)`, height `min(760px, 88vh)`, sticky header and footer, 24 px gutters, 8 px spacing scale, 13 px body / 11 px uppercase section labels / 12 px helpers.\n",
+        "   - Two columns `minmax(0,1fr) 320px`; single column below 860 px; body scrolls independently; the page behind does not scroll.\n",
+        "   - Left: Trigger sources (source cards + inline editor + add-trigger picker). Right: Health, Daily limit and retries, Danger zone.\n",
+        "   - Header: `RESIDENT` eyebrow, editable title shown as text, state badge, `Start now` primary, `Close`.\n",
+        "   - Keyboard: Escape closes unless a form has unsaved input (then confirm), focus trapped, initial focus on the first field, focus returns to the panel button.\n",
+        "2. Source cards and editor.\n",
+        "   - Each card: kind label, human summary (`Every 15 minutes`, `Daily at 15:30`, `Watching src/api`, `HTTP API`), enabled switch, Edit and Delete. Disabled sources are visibly inert but editable.\n",
+        "   - Editor (inline, expanded card): segmented control `Every` | `Daily at`; for Every a number input plus unit select `seconds | minutes | hours | days`; for Daily a `type=time` input; Advanced disclosure with jitter seconds; a full-width prompt textarea with 8 rows, resize handled, helper text naming `{source}`, `{time}`, `{paths}`; Save/Cancel sticky at the editor bottom.\n",
+        "   - Validation: required and bounded inline, per field; refuse a total below 30 seconds or above 30 days; keep values on refusal; show the core's refusal text in the form.\n",
+        "   - Add trigger: three cards (Timer, Folder watch, HTTP API); existing watch and API fields keep their current validation but adopt the new card layout.\n",
+        "   - Persist via `resident_source_upsert` with the v2 `schedule` shape and `resident_source_delete`; toggling enabled also saves.\n",
+        "3. Start now.\n",
+        "   - Add a `resident_run_now` intent (optional prompt, no prompt from the UI by default) to the core port, types and adapter.\n",
+        "   - Primary button on the Resident header on the main page and in the panel header; disabled with a visible reason for completed and non-user pauses; for paused(user) it resumes and runs (core does this).\n",
+        "   - After dispatch, refresh the snapshot; show a short inline acknowledgement (\"Queued for the next tick\"), not a modal.\n",
+        "4. Countdown.\n",
+        "   - A `useNextRunCountdown` hook derived from the earliest enabled interval `nextDueAtEpochMs`, ticking once per second only while the workspace is visible, cleaned up on unmount.\n",
+        "   - Format: `>= 1 day` `2 d 4 h`; `>= 1 h` `3 h 12 min`; `>= 1 min` `14 min`; `< 1 min` `42 s`; overdue `due now`. Prefix `in ` where it reads naturally. Title/tooltip carries the absolute local time.\n",
+        "   - Header fact reads `Next run: in 14 min`; while running `Running now`; paused `Paused`; no timer `Manual`.\n",
+        "5. Tests (Vitest/RTL): countdown formatting boundaries and ticking cleanup; schedule draft conversion (every units, daily time, legacy 900 s displays as Every 15 minutes); editor validation and refusal state; panel two-column structure and focus/Escape behavior; Start now dispatch and disabled states; source toggle payloads.\n",
+        "6. `npx tsc --noEmit`, full Vitest, desktop build. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Save a high-fidelity `mockup.desktop_ui.resident_panel_v2` in Adashi (1040×760, light) showing the redesigned panel with a timer card and the editor open; keep stable `data-adashi-id` attributes and attach it to `aworkit.desktop_ui.resident_surface`. Update the component description and bindings, update the existing source-editing flow UML, link `aworkit.residents.schedule-and-panel-v2`, and read back.\n",
+        "\n",
+        "DONE WHEN the panel reads and behaves like a deliberate workspace (not a form dump), a timer can be set per seconds/minutes/hours/days or daily at a time, Start now runs immediately, and the header shows a live human-readable countdown."
+      ]
+    },
+    "id": 170876157500,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 12: panel redesign, schedule editor and countdown",
+    "updated_at": "2026-12-06 15:03:05"
+  },
+  "deleted": false,
+  "identity": "b5459652-487c-44d2-839d-7f4567cff535",
+  "schemaVersion": 1
+}

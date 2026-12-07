@@ -1,0 +1,48 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.local_store.resident_store",
+    "created_at": "2026-12-06 10:28:07",
+    "diagram_type": "state",
+    "id": 3700559200,
+    "key": "uml.local_store.resident_store_lifecycle",
+    "kind": "mermaid",
+    "sort_order": 55,
+    "source": {
+      "lines": [
+        "stateDiagram-v2\n",
+        "    [*] --> ResidentIdle: create_resident\n",
+        "    ResidentIdle --> ResidentRunning: claim_next\n",
+        "    ResidentRunning --> ResidentIdle: record_pass_finished\n",
+        "    ResidentIdle --> ResidentPaused: pause\n",
+        "    ResidentRunning --> ResidentPaused: pause after pass\n",
+        "    ResidentPaused --> ResidentIdle: resume\n",
+        "    ResidentIdle --> ResidentCompleted: completion node\n",
+        "    ResidentRunning --> ResidentCompleted: completion node\n",
+        "    ResidentCompleted --> [*]\n",
+        "\n",
+        "    [*] --> QueuePending: admit\n",
+        "    QueuePending --> QueueSuperseded: same group key admitted\n",
+        "    QueuePending --> QueueRunning: claim_next\n",
+        "    QueueRunning --> QueueCompleted: pass result\n",
+        "    QueueRunning --> QueueFailed: classified error\n",
+        "    QueueRunning --> QueueCancelled: stop pass\n",
+        "    QueueRunning --> QueueFailed: recover_interrupted\n",
+        "    QueuePending --> QueueDropped: clear_pending or completed Resident\n",
+        "    QueueCompleted --> [*]\n",
+        "    QueueFailed --> [*]\n",
+        "    QueueSuperseded --> [*]\n",
+        "    QueueDropped --> [*]\n",
+        "    QueueCancelled --> [*]"
+      ]
+    },
+    "title": "Resident lifecycle and queue item transitions",
+    "updated_at": "2026-12-06 10:28:07",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "cd251073-9e7e-45f9-bcb6-0d533ad4b0f0",
+  "schemaVersion": 1
+}

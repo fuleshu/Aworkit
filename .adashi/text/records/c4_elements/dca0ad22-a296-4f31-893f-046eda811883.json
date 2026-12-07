@@ -1,0 +1,41 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Responsibilities: Turns the local HTTP API into a Resident trigger source without becoming a second executor. One synchronous listener serves every Resident; the supervisor tick binds it whenever at least one enabled api source exists, whatever the owning Resident's state, and stops it when none does, when the runtime is dropped, or when the bind fails. It never binds two. A paused Resident therefore keeps the API fully available — it still lists, still answers health, and refuses a prompt with 409 and its state — and a completed Resident stops wanting it because completion disables its sources. Editing a source never rebinds a bound socket: the binding is global, so an edit cannot change it.\n",
+        "\n",
+        "Bind failure and latch: a failed bind pauses every dispatchable Resident that owns an enabled api source with reason dependency and a readable detail, appends chat.resident-state-changed with cause api_bind_failed, and latches the registry, so no later tick retries the occupied port and apiAddress stays null. The latch is cleared once by a user action that can plausibly fix the conflict — resuming a Resident, or creating, editing or deleting an api source — and by losing the last enabled api source, so later ticks try again only after that action.\n",
+        "\n",
+        "Binding: 127.0.0.1:8765 and nothing else. The specification makes LAN binding opt-in and no opt-in setting exists, so v1 is loopback-only, and there is no port seam either — the port is a constant, not a preference. Tests bind port 0 and read the actual address.\n",
+        "\n",
+        "Protocol: JSON only, camelCase, Content-Type application/json required for a body, request body at most 256 KiB, no CORS headers, no authentication in v1. Routes: GET /v1/health returns ok, version and the Resident count; GET /v1/residents returns id, title, state, pauseReason, queueDepth and nextWakeAt; POST /v1/residents/{id}/prompts accepts prompt, groupKey, callbackUrl, idempotencyKey and metadata and answers 202 with promptId, status and queueDepth, 404 for an unknown Resident, 409 for a paused or completed one with its state, 429 when the queue is full, and a replayed idempotencyKey returns the original prompt with duplicate true and its original status; GET /v1/residents/{id}/prompts/{promptId} returns status, result, error, supersededBy, startedAt and finishedAt; GET /v1/residents/{id}/queue returns depth, the running item and the pending items; DELETE /v1/residents/{id}/queue?origin=api|interval|watch drops pending rows of that origin and never a running pass.\n",
+        "\n",
+        "Admission: every prompt goes through ResidentStore::admit with origin api, group key api:<caller key> when supplied, a generated opaque prompt_id and item_id, the caller's idempotency key, callback URL and payload {kind:api, metadata}. The prompt text is the pass input and the supervisor claims the row like any other trigger. An accepted prompt appends chat.resident-trigger-accepted; an API queue clear appends chat.resident-queue-cleared. Results are the terminal row's result_text and error.\n",
+        "\n",
+        "Callback URL: admission accepts only http:// targets. https://, any other scheme, an empty host and an over-long URL are refused with 400 naming the v1 limitation, because the delivery path is a plain HTTP/1.1 POST with no TLS stack and accepting a target that can never receive the report would leave the caller waiting forever. The store column keeps its looser validation; this is an admission rule.\n",
+        "\n",
+        "Retention: at most the 200 most recent terminal prompts per Resident or seven days, whichever ends first, pruned on admission and on completion by ResidentStore::prune_terminal. Pruning removes operational rows only, never semantic events.\n",
+        "\n",
+        "Callbacks: the tick scans settled rows and hands each prompt that carries a callback URL to one worker thread, so settlement never waits on the network. Every terminal status is reported — completed, failed, cancelled, superseded and dropped — as promptId, residentId, status, result, error, startedAt and finishedAt, retried at 1 s, 5 s, 30 s, 2 min and 10 min with a short per-attempt timeout; a 4xx is final and a delivery failure never changes the prompt status. One settled prompt is reported once per process.\n",
+        "\n",
+        "Security: identifiers are validated as opaque tokens before any store call, so a path segment is never a filesystem path; an unknown path is 404, a wrong method 405, an oversized body 413, a non-JSON body 415, and no response contains a credential or an absolute host path. No request can name a tool, a provider or a path: the listener can only admit a prompt.\n",
+        "\n",
+        "Read model: resident_snapshot reports apiAddress from an in-memory registry on DesktopRuntime while the listener is bound and null otherwise. Nothing about the listener is durable, and dropping the runtime stops the listener, unblocks its socket and joins its thread and the callback worker, so no thread outlives the runtime, including in tests."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.resident_http_source",
+    "id": 16528977606,
+    "name": "Resident Local HTTP Trigger Source",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "Component,Trusted Core,Residents,Trigger Source,HTTP,API",
+    "technology": "Rust module with a tiny_http listener, DTO routes, a callback worker and ResidentStore admission, reconciled by the supervisor tick",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "dca0ad22-a296-4f31-893f-046eda811883",
+  "schemaVersion": 1
+}

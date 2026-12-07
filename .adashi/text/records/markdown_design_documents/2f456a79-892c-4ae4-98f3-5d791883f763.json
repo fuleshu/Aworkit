@@ -1,0 +1,59 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Resident panel, pass markers, composer gate and notification\n",
+        "\n",
+        "Status: implementation note for the desktop Resident surface. It started as iteration 4b of `aworkit.residents.specification` §6, §7 and §13; the panel section now follows the v2 workspace in `aworkit.residents.schedule-and-panel-v2` §1-§4 and the delivered layout in `aworkit.residents.panel-v2-final`, which win where they are more specific.\n",
+        "\n",
+        "## Panel\n",
+        "\n",
+        "- **Where it lives.** The workspace header opens a modal Resident panel. Every write is a typed command on the ordinary gateway (`resident_source_upsert`, `resident_source_delete`, `resident_settings_update`, `resident_run_now`); the panel owns no Resident state.\n",
+        "- **Layout.** A centered modal over a backdrop at `min(1080px, 94vw)` by `min(860px, 94vh)`, with fixed header and footer chrome and a two-column body (`minmax(0, 1fr) 340px`) that scrolls independently and collapses to one column below 860 px; the status rail is sticky beside the scrolling configuration column. Sections are bordered groups on a 24 px gutter; section labels are 11-12 px uppercase, body text 13 px and helpers 12 px from the application type scale.\n",
+        "- **Header.** `RESIDENT` eyebrow, the Resident title as text, the state badge, `Start now` (primary) and `Close`. An accepted start acknowledges `Queued for the next tick` inline.\n",
+        "- **Trigger sources (left).** Cards state kind, a human schedule (`Every 15 minutes`, `Daily at 15:30`), a watch root with scope and settle window, or the shared loopback listener. A card carries an enabled switch that saves immediately, Edit and Delete, a visibly inert treatment while disabled, and an `Override` marker whenever that source carries its own prompt. Add source opens a three-card kind picker. The inline editor serves create and edit: segmented `Every` / `Daily at`, number plus unit for every, `type=time` for daily, an Advanced disclosure for jitter, and a full-width prompt textarea (8 rows, resize hint) labelled `Prompt override` whose helper reads \"Empty uses the Resident prompt.\" and also names `{source}`, `{time}` and `{paths}`; Save and Cancel sit sticky at the editor bottom. A watch editor keeps the absolute root with the native folder picker, recursion, the ignore-glob list with its documented default and a 100..10000 ms settle window; an API source's enabled flag is its only field beside the bound address, one copy action and the loopback-only statement.\n",
+        "- **Settings form (left, below the sources).** One draft, submitted by the sticky footer `Save settings`. Its first section is **Resident prompt**: a full-width 8-row resizable textarea holding the stored `resident.prompt`, placeholder `What every trigger asks for unless the source overrides it.`, helper naming `{source}`, `{time}` and `{paths}`, an inline error instead of truncation above 8 KiB in UTF-8 bytes, an empty field serialized as `null` on save, and dirty detection that includes it. The second section is **Daily limit and retries**: title, optional budget whose empty field clears the ceiling with an explicit `null`, and provider retry limit 1..50. The prompt is editable without opening any source editor.\n",
+        "- **Health and danger zone (right rail).** Health (state with pause reason and detail, last pass, the live next-run countdown, provider failures against the retry limit, watching-since windows, today's cost, the unpriced warning, and a native progress bar only when a ceiling exists) and a Danger zone that deletes the Resident after confirmation.\n",
+        "- **Validation and keyboard.** Every control carries a tooltip, validation repeats the store's bounds per field, a save crosses the gateway and re-reads the snapshot, and a refused or failed save keeps every typed value and states the core's reason. The dialog traps focus, focuses the dialog container rather than a text field, confirms Escape when a draft is unsaved, restores focus to the panel button and locks the page behind it.\n",
+        "\n",
+        "## Schedule model\n",
+        "\n",
+        "An interval source stores either `{schedule:{kind:\"every\",value,unit}}` with unit `seconds|minutes|hours|days` totalling 30 s..30 days, or `{schedule:{kind:\"daily\",at:\"HH:MM\"}}` on the host's local wall clock. The legacy `{intervalSeconds}` row still reads and is displayed in the largest unit that divides it (900 s as `Every 15 minutes`); every write uses the schedule shape.\n",
+        "\n",
+        "## Run now\n",
+        "\n",
+        "`resident_run_now` is a typed intent with an optional prompt, projected as `{}` or `{prompt}`; the UI sends no prompt by default and the core renders the Resident's standing prompt, else the first enabled interval template, else its deterministic default. It admits one manual queue item through the same target gate, budget ceiling and ordering as every other trigger, and a committed start is re-read from the snapshot rather than assumed.\n",
+        "\n",
+        "## Countdown\n",
+        "\n",
+        "`useNextRunCountdown` derives the earliest enabled interval source's `nextDueAtEpochMs`, ticks once per second only while the workspace is selected and the document is visible, and stops on unmount or when the boundary disappears. It formats `>= 1 day` as `2 d 4 h`, `>= 1 h` as `3 h 12 min`, `>= 1 min` as `14 min`, `< 1 min` as `42 s` and an elapsed boundary as `due now`; `Next run: ` prefixes the fact and the absolute local time lives in the tooltip. While a pass runs the header says `Running now`; a paused Resident says `Paused`, a completed one `Completed`, and an idle Resident with no armed timer `Manual`.\n",
+        "\n",
+        "## Pass markers\n",
+        "\n",
+        "`chat.resident-*` facts are normalized by the one reducer `ConversationTimeline` already uses. A pass start is a compact divider (`Pass started by <origin>`), a pass finish is a compact outcome row with the duration paired from the same queue item, the exact error for a failure and a `Show result` link to the activity range the result occupies. Accepted triggers, queue clears, state changes, completion and budget warnings are compact system rows. All of them are ordered by committed sequence, selectable for Run details, and never restate the pass prompt or the assistant answer. Creation, source edits and dropped triggers stay in the panel rather than the transcript; a resident kind this build does not know degrades to the existing unknown-item renderer.\n",
+        "\n",
+        "## Composer gate\n",
+        "\n",
+        "Send is disabled with a visible reason for a completed Resident and for every pause the user did not ask for, naming the reason and its detail. `paused(user)` stays sendable, and the UI performs no second resume: the ordinary message is what the core uses to lift that pause. The core keeps the final word and refuses the same cases.\n",
+        "\n",
+        "## Notification\n",
+        "\n",
+        "One notification crosses the native presentation adapter when the selected Resident transitions into `paused` with a failure or budget reason, or into `completed`. The decision compares state and pause reason with the previous read, so the 2 s poll cannot repeat it, the first read of a Resident is not a transition, a user pause stays silent, and switching Residents starts a new comparison. Delivery to the OS remains the adapter's decision (an unfocused window), never a raw invoke from a component.\n",
+        "\n",
+        "## Verification\n",
+        "\n",
+        "Vitest covers schedule draft conversion (every units, daily time, legacy 900 s as Every 15 minutes), editor validation and refusal state for every kind, source toggle payloads, the Resident prompt rendered from the snapshot plus its dirty, save, clear-to-null and over-8 KiB cases, the source \"Prompt override\" label and the card's Override marker, the New Resident payload's optional prompt, settings bounds, the two-column panel structure, initial focus, the Tab trap and Escape confirmation, the live countdown boundaries and tick cleanup, Start now dispatch and its disabled reasons, plus the existing pass markers, composer gate and notification. `tsc --noEmit`, the full Vitest suite (109 files, 858 tests) and the desktop production build pass; no release build was run. The accepted panel mockup is `mockup.desktop_ui.resident_panel_v2` (1040x760); its geometry predates the 1080x860 fix and it has no Resident prompt section, which `aworkit.residents.schedule-and-panel-v2` §6 records.\n"
+      ]
+    },
+    "external_id": "aworkit.resident_panel.design",
+    "id": 31596185367,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Resident panel, pass markers, composer gate and notification"
+  },
+  "deleted": false,
+  "identity": "2f456a79-892c-4ae4-98f3-5d791883f763",
+  "schemaVersion": 1
+}

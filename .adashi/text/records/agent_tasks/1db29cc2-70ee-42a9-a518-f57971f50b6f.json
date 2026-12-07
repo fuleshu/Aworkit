@@ -1,0 +1,55 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\"]",
+    "completed_at": "2026-12-07 09:07:22",
+    "completion_memo": {
+      "lines": [
+        "resident_restart now validates the stored configuration before it cancels anything or touches the store, reusing the exact creation checks. Added `validate_restart_target` in runtime/resident/commands.rs and call it after the superseded/idempotent replay block, immediately before `signal_stop`/`restart_resident`. It refuses a workflow that no longer exists (\"workflow 'X' no longer exists in the workflow library; fix it or choose another workflow before restarting Resident 'T'\"), a non-executable workflow (same `require_executable_workflow` wording as new_resident plus the fix hint), an approval node (via `reject_approval_nodes`, so the node label and id are named exactly as at creation) and a project that is no longer saved (\"project 'P' is not saved; recreate it or choose another project before restarting Resident 'T'\"). A refusal returns before any cancellation or store write, so the old Resident keeps its state, sources and queue. The superseded replay path stays first so a retry of an already-committed restart can still finish its facts.\n",
+        "\n",
+        "Tests (runtime/resident/tests.rs): new `seated_resident`, `rewrite_workflow`, `add_project` and `assert_restart_changed_nothing` helpers plus five tests — deleted workflow, non-executable workflow (unknown node type preserved by the editor), approval node added after creation, deleted project, and a refused restart over a live manual pass that asserts the pass still settles with no `chat.turn_stopped`. Each refusal asserts the exact message, the old row still idle, its one enabled source, its one pending queue item, no new Run and no new facts.\n",
+        "\n",
+        "Verification: `cargo check --all-targets` clean; resident module 70/70 green (3 consecutive runs); focused restart set 7/7; the new live-pass test 1/1; aworkit-local-store residents 29/29; rustfmt (edition 2024) clean on both files. Note: the suite has a pre-existing intermittent 20 s timeout in manual-pass cancellation tests (`restart_cancels_a_running_manual_pass_first`, `stop_all_cancels_a_manual_pass_on_an_idle_resident`, `a_pause_during_the_claim_wait_settles_the_pass_cancelled`) under parallel execution — reproduced with the validation call removed (1 failure in 12 focused runs) and with the task's tests skipped, so it is unrelated to this change.\n",
+        "\n",
+        "Design: extended aworkit.trusted_core.resident_controller's Restart paragraph with the pre-restart validation rule and the either-fully-succeeds-or-changes-nothing guarantee; updated flow diagram uml.trusted_core.resident_controller_restart (new validation decision node and refusal edge, retitled \"validate, cancel, copy in one transaction, audit both Runs\"); read back both, and confirmed the markdown design aworkit.residents.restart still links the element and the element links back through its designLinks. No UI change."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-07 08:54:34",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Validate the current configuration before a Restart supersedes the old Run.\n",
+        "\n",
+        "PROBLEM\n",
+        "`resident_restart` currently cancels a live pass, copies the Resident and supersedes the old row before anything checks that the updated workflow still runs. If the user edited the workflow into an invalid state (missing, not executable, contains an approval node) or deleted its project, the restart produces a fresh Run that immediately pauses with `configuration`, and the previously working Run is already terminal. The restart must fail atomically and leave the old Run untouched.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Before any cancellation or store write in `resident_restart`:\n",
+        "   - resolve the Resident's stored `workflow_id` from the current documents; refuse when it is missing, not executable, or contains an `approval` node, naming the workflow and node exactly as `new_resident` does;\n",
+        "   - when the Resident has a `project_id`, refuse when it is no longer a saved project;\n",
+        "   - keep the messages actionable (e.g. “workflow 'X' no longer exists; fix it before restarting”).\n",
+        "2. Ordering: validate → cancel an active pass → the atomic store restart. A validation refusal must not cancel the pass and must not change the old Resident, its sources or its queue.\n",
+        "3. Tests: missing workflow, non-executable workflow, approval node and deleted project each refuse with the named reason and leave the old Resident `idle`/`paused` as it was, with its sources and queue intact; a valid restart still cancels and supersedes.\n",
+        "4. No UI change; the existing command error surfaces in the workspace.\n",
+        "5. `cargo check --all-targets` and focused resident tests. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.trusted_core.resident_controller` with the pre-restart validation rule; link `aworkit.residents.restart`; read back.\n",
+        "\n",
+        "DONE WHEN a broken workflow or project never costs the user their working Run, and Restart either fully succeeds or changes nothing."
+      ]
+    },
+    "id": 181903406148,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 17: validate before Restart supersedes a Run",
+    "updated_at": "2026-12-07 09:07:22"
+  },
+  "deleted": false,
+  "identity": "1db29cc2-70ee-42a9-a518-f57971f50b6f",
+  "schemaVersion": 1
+}

@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 11:30:59",
+    "design_external_id": "aworkit.desktop_ui.resident_surface",
+    "id": 23582809387,
+    "target": "desktop/src/chat/ChatComposer.tsx",
+    "target_type": "file",
+    "updated_at": "2026-12-06 11:30:59",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "94c19ece-cefd-46ed-83a3-df606465bca1",
+  "schemaVersion": 1
+}

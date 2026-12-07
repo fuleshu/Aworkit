@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.trusted_core.resident_capability_guard",
+    "resource_kind": "design.element",
+    "updated_at": "2026-12-06 12:40:47",
+    "version": 2
+  },
+  "deleted": false,
+  "identity": "7ad87fb0-8e6e-4d52-84e4-c2579014bc69",
+  "schemaVersion": 1
+}

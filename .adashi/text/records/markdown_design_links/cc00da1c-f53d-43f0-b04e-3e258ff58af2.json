@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.trusted_core.resident_supervisor",
+    "document_id": {
+      "ref": "5f2a5f14-6ca2-4f17-8af2-8d164e4b65ae"
+    },
+    "id": 42627933422,
+    "sort_order": 3,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "cc00da1c-f53d-43f0-b04e-3e258ff58af2",
+  "schemaVersion": 1
+}

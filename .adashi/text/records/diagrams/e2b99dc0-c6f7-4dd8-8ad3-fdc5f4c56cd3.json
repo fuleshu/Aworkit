@@ -1,0 +1,38 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_interval_source",
+    "created_at": "2026-12-06 16:19:57",
+    "diagram_type": "flow",
+    "id": 20037702640,
+    "key": "uml.resident-prompt-resolution",
+    "kind": "mermaid",
+    "sort_order": 65,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    Wake[Interval tick, settled watch burst or Run now click] --> Source{Trigger source carries a prompt template}\n",
+        "    Source -- yes --> Render[Render the source template]\n",
+        "    Source -- no --> Standing{Resident standing prompt stored}\n",
+        "    Standing -- yes --> RenderStanding[Render the standing prompt]\n",
+        "    Standing -- no --> Default[Build this trigger's deterministic default]\n",
+        "    Render --> Values[Substitute source, time and paths values this trigger knows]\n",
+        "    RenderStanding --> Values\n",
+        "    Values --> Bound{Rendered text longer than 8 KiB}\n",
+        "    Bound -- yes --> Truncate[Truncate on a character boundary]\n",
+        "    Bound -- no --> Keep[Keep the rendered text]\n",
+        "    Truncate --> Admit[Admit or queue the prompt]\n",
+        "    Keep --> Admit\n",
+        "    Default --> Admit"
+      ]
+    },
+    "title": "Prompt resolution for one Resident wake-up: source template, standing prompt, default",
+    "updated_at": "2026-12-06 16:19:57",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "e2b99dc0-c6f7-4dd8-8ad3-fdc5f4c56cd3",
+  "schemaVersion": 1
+}

@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 10:28:07",
+    "design_external_id": "aworkit.local_store.resident_store",
+    "id": 6154959125,
+    "target": "crates/aworkit-local-store/src/residents/queue.rs",
+    "target_type": "file",
+    "updated_at": "2026-12-06 10:28:07",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "7e512b51-4725-4a7a-9e50-c0d00529587c",
+  "schemaVersion": 1
+}

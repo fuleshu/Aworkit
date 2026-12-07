@@ -1,0 +1,57 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_interval_source",
+    "created_at": "2026-12-06 11:13:24",
+    "diagram_type": "flow",
+    "id": 5924856274,
+    "key": "uml.resident-interval-catch-up",
+    "kind": "mermaid",
+    "sort_order": 59,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    Tick[Supervisor tick] --> State{Resident idle or running}\n",
+        "    State -- no --> Skip[Skip this source]\n",
+        "    State -- yes --> Enabled{Interval source enabled}\n",
+        "    Enabled -- no --> Skip\n",
+        "    Enabled -- yes --> Jitter{First evaluation after startup and still inside the jitter window}\n",
+        "    Jitter -- yes --> Skip\n",
+        "    Jitter -- no --> Parse{Read the stored config with the shared schedule model}\n",
+        "    Parse -- unreadable --> Ignore[Log and ignore this source]\n",
+        "    Parse -- every value unit --> Kind{Schedule kind}\n",
+        "    Parse -- daily HH MM --> Kind\n",
+        "    Cursor{Stored next due cursor exists}\n",
+        "    Kind -- every --> Cursor\n",
+        "    Kind -- daily --> Cursor\n",
+        "    Cursor -- no --> Arm[Arm the next boundary after now: one period, or the next local occurrence]\n",
+        "    Arm --> NoAdmit[Admit nothing]\n",
+        "    Cursor -- yes --> Due{Cursor reached}\n",
+        "    Due -- no --> NoAdmit\n",
+        "    Due -- yes --> Advance{Every or daily}\n",
+        "    Advance -- every --> Period[Advance by whole periods until strictly in the future]\n",
+        "    Advance -- daily --> Day[Advance one local calendar day at a time until strictly in the future]\n",
+        "    Period --> Count[Count the boundaries passed and set catch up when more than one]\n",
+        "    Day --> Count\n",
+        "    Count --> Render[Render the template or the deterministic default within eight KiB]\n",
+        "    Render --> Persist[Persist the advanced cursor]\n",
+        "    Persist --> Admit{Admit one tick with group key tick source}\n",
+        "    Admit -- accepted --> Record[Mark the source fired and append the accepted trigger]\n",
+        "    Admit -- refused because the queue is full --> Stale[Keep the advanced cursor and log the stale tick]\n",
+        "    Record --> End[Done]\n",
+        "    Stale --> End\n",
+        "    NoAdmit --> End\n",
+        "    Ignore --> End\n",
+        "    Skip --> End"
+      ]
+    },
+    "title": "Interval schedule catch-up: every unit and daily wall time",
+    "updated_at": "2026-12-06 14:46:07",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "dbd85d37-9788-4408-8c5c-b7f5d5cf89db",
+  "schemaVersion": 1
+}

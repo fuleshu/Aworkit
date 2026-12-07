@@ -1,0 +1,71 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/cancellation.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime.rs\",\"desktop/src-tauri/src/desktop_bootstrap.rs\",\"crates/aworkit-local-store/src/residents/queue.rs\"]",
+    "completed_at": "2026-12-06 11:08:17",
+    "completion_memo": {
+      "lines": [
+        "Review fixes applied on top of the delivered supervisor (task reopened, fixed, re-verified). No other behaviour changed.\n",
+        "\n",
+        "1. Failure class now comes from committed evidence. outcome::settle_pass reads the `status` of the committed execution.failed fact (the value service.rs writes through execution_status_name): outcome_uncertain -> Provider, failed_definitely_not_started -> Configuration, anything else -> Other. chat.turn_stopped is still checked first. classify_dispatch_error now applies only to a dispatch refusal with no committed failure, and its broad markers were removed (\"must \", \"invalid\", \"unknown\", \"requires a\", \"cannot be\", \"50\"); it keeps the command path's actual refusals plus provider/transport words. Tests: a_committed_provider_failure_stays_a_provider_failure_despite_its_wording (body contains \"invalid\", class stays Provider), a_committed_configuration_failure_is_read_from_the_status, a_provider_message_with_general_wording_is_not_a_configuration_refusal, and the e2e a_committed_provider_failure_pauses_at_the_bound_despite_its_wording (limit 1, pauses with provider_failure).\n",
+        "\n",
+        "2. The provider failure streak is reset by a successful pass. settle_store (completed and cancelled passes only) calls bump_provider_failure_streak(reset=true). Test: a_completed_pass_resets_the_provider_failure_streak drives fail -> succeed -> fail with limit 2 on a live runtime; the third pass stays idle with streak 1 instead of pausing.\n",
+        "\n",
+        "3. Startup recovery facts get a unique identity. recovery_command_id now digests chat id, recovery time and the failed item ids, so a later interruption of the same Resident commits its own fact in the global deduplication ledger. Test: two_interruptions_of_one_resident_commit_two_recovery_facts (resume, second claim, second recovery -> two chat.resident-state-changed facts with their own failedItemIds).\n",
+        "\n",
+        "4. A refused pass-thread spawn no longer strands the claimed item. spawn_pass calls pass::settle_spawn_failure: the item is failed with the spawn error, record_pass_finished records failed, the Resident pauses with dependency, and chat.resident-pass-finished plus chat.resident-state-changed (cause pass_spawn_failed) are appended. Test: a_pass_thread_that_cannot_start_settles_the_item_and_pauses_the_resident exercises the settlement helper on a really claimed item. The spawn call itself cannot be forced to fail deterministically from a test (it needs the OS to refuse a thread), so the failure branch of spawn_pass is covered by calling the exact settlement function it invokes, not by faking the OS.\n",
+        "\n",
+        "Verification (real output):\n",
+        "- cargo check --all-targets: Finished dev profile; only the pre-existing src/runtime/model_parameters.rs:11 unused-import warning.\n",
+        "- cargo test --lib -- resident:: cancellation::: test result: ok. 43 passed; 0 failed; 0 ignored; finished in 0.67s.\n",
+        "- Design updated: aworkit.trusted_core.resident_supervisor description and aworkit.residents.supervisor-implementation now state the committed-status classification, the streak reset, the per-recovery identity and the spawn-failure settlement."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 10:49:54",
+    "created_files": "[\"desktop/src-tauri/src/runtime/resident/supervisor.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/outcome.rs\"]",
+    "description": {
+      "lines": [
+        "Implement the Resident supervisor and pass driver: queued items become real workflow passes through the existing command path. No trigger sources yet (tasks enqueue items directly in tests), no HTTP, no UI.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §3, §4, §8, §9, §12 and `aworkit.residents.failure-policy-alignment`.\n",
+        "- The store API in `crates/aworkit-local-store/src/residents/` (claim_next, finish_item, record_pass_finished, recover_interrupted, queue_snapshot).\n",
+        "- `desktop/src-tauri/src/runtime/concurrency.rs` (`dispatch_chat_command`, ChatCommands lease, wait_for_predecessor), `runtime/resident/commands.rs`, `runtime/service.rs` (`command_fenced`, `prepare_chat_worker`), `runtime/cancellation.rs` (registration and pending stop markers), `main.rs` (runtime construction and app lifecycle), and how a pass commits `message.assistant` / `span.*` evidence.\n",
+        "\n",
+        "SCOPE\n",
+        "- New focused modules under `desktop/src-tauri/src/runtime/resident/`: `supervisor.rs` (tick loop, startup recovery, claim/dispatch policy), `pass.rs` (one pass execution and settlement), `outcome.rs` (result capture, completion detection, error classification). Wire them from `runtime/resident/mod.rs` and `runtime.rs`; no catch-all files.\n",
+        "- `ResidentSupervisor`: owns a background thread started once at app startup with the shared `Arc<Mutex<DesktopRuntime>>` and the `WorkflowCancellationController`. Tick at most every 250 ms (this iteration has no timers yet, so the tick is the dispatch pump). It must not hold the runtime lock while a pass runs.\n",
+        "- Startup recovery: for every Resident call `recover_interrupted`; append `chat.resident-state-changed` for any Resident it paused, with the detail from the store. Never replay a pass.\n",
+        "- Dispatch: for each Resident in `idle`, `claim_next`; when an item is claimed, append `chat.resident-pass-started` (item id, origin, source id, prompt preview, started time) and spawn one pass thread. Only one pass per Resident; different Residents may run concurrently.\n",
+        "- Pass synthesis: `command_id = \"resident:\" + item_id`; `action = \"start\"` when the stream has no conversation yet, else `\"enqueue\"`; `target_id = chat_id`; `expected_version = head at claim time`; payload `{text: item.prompt}`. For the first pass also supply `workflowId` (resident.workflow_id) and `projectId` when set, because `start` requires them. Execute through `dispatch_chat_command` only — no second executor.\n",
+        "- Cancellation: make Stop reach a queued pass. The controller's pending-stop marker is keyed by chat and the *stop* command id, so a marker left when a pass settles can cancel the next pass. Bind a pending stop to the pass it targets (extend the pending record with the pass identity, or clear a marker at registration whose target pass is no longer active) and add a regression test proving: stop a running Resident, let it settle, start the next queued pass, and that pass is not cancelled.\n",
+        "- Settlement: on `Ok` receipt, mark the item `completed`, capture the pass result and sequence range, call `record_pass_finished`, append `chat.resident-pass-finished`, and return to `idle` (or dispatch the next item). Capture the result as the last assistant output committed within the pass's sequence range, bounded to 64 KiB; if none exists store `None` and say so in the event.\n",
+        "- Completion: a pass that ends at a `completion` node makes the Resident `completed` (store `set_resident_state`), appends `chat.resident-completed`, drops pending items through the store's completion rule, and stops dispatching. Determine the terminal node from committed evidence or the existing phase reducer — investigate and use the authoritative signal, do not guess from text.\n",
+        "- Cancellation outcome: an item whose pass ends because of Stop becomes `cancelled`, the Resident returns to `idle` unless a pause was requested, and `chat.resident-pass-finished` records `cancelled`.\n",
+        "- Errors: classify only what the supervisor can see from `dispatch_chat_command`: a provider/transport failure that left no assistant answer is `provider_failure`; a validation/config refusal is `configuration`; anything else is a failed item with the error text, but the pass itself is never retried automatically. Apply the classification by pausing the Resident and stopping dispatch; never cancel or replay the pass. Keep the failure-policy rule: no limit inside the model/tool loop may be introduced here.\n",
+        "- Do not change manual composer input behaviour; the chat lease already serialises it with a supervisor pass.\n",
+        "- Tests (focused, real): command synthesis for first vs later pass, result extraction from a pass range, claim→running→finished transition, completion detection, cancellation does not leak into the next pass, startup recovery pauses interrupted Residents. Where a full pass needs a provider, use the repository's existing pipeline/provider test seams; do not hit the network.\n",
+        "- `cargo check --all-targets` and the focused resident tests must pass. No release build.\n",
+        "\n",
+        "DESIGN DELIVERABLE (Adashi)\n",
+        "- Extend `aworkit.trusted_core.resident_controller` (or add `aworkit.trusted_core.resident_supervisor` under trusted_core if the responsibility is cleaner as its own component) with the supervisor/pass-driver responsibilities.\n",
+        "- Bind the new files, attach a sequence UML for one dispatch (trigger → claim → pass → settle) and a state UML if the lifetime is not already covered, and link the specification.\n",
+        "- Update the component description to state that the supervisor is the only dispatcher and that passes run through `dispatch_chat_command`.\n",
+        "\n",
+        "DONE WHEN a queued item, admitted directly through the store, runs as a real pass on a live runtime and settles with one of completed/failed/cancelled; the next item then runs; completion and interruption are handled; tests and design are stored."
+      ]
+    },
+    "id": 137119946114,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 2a: supervisor and pass driver",
+    "updated_at": "2026-12-06 11:08:17"
+  },
+  "deleted": false,
+  "identity": "71ba6db0-ad6b-4729-bf56-7ce19c06ec87",
+  "schemaVersion": 1
+}

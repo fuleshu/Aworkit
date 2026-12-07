@@ -1,0 +1,64 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\"]",
+    "completed_at": "2026-12-06 12:50:41",
+    "completion_memo": {
+      "lines": [
+        "Manual composer input now passes the Resident dispatch gate.\n",
+        "\n",
+        "Implementation\n",
+        "- `command_fenced` (runtime/service.rs) calls `resident::gate_manual_input` for `start`/`enqueue`, after the replay/processed/pending-effect checks and `ensure_current_chat_target`, and before the action match - so `prepare_workflow_context` never freezes a refused pass, and a duplicate delivery replays its receipt instead of lifting a pause twice. Skipped for a recovery replay (`replay_fence`), which is already staged.\n",
+        "- `gate_manual_input` (runtime/resident/commands.rs) resolves the target (explicit or selected Chat), loads the Resident row, and decides: completed -> refuse naming the Resident and \"a new Resident is required\"; paused with a reason other than user -> refuse with title, reason and pause detail (nothing written); paused(user) -> resume then proceed; idle/running -> unchanged (the Chat lease still serialises with a supervisor pass). An ordinary Chat returns immediately.\n",
+        "- The paused(user) path reuses the explicit Resume transition, extracted as `resume_to_idle` (durable state -> idle, interval re-arm, bind-latch clear, `chat.resident-state-changed`): Resume calls it with cause `resume`, the gate with cause `manual_input` and reason `user`. The audit fact is appended under a derived command identity (`resident.manual-input.<digest>`) so the manual command's own id is not consumed, and the returned head becomes the command's fence - the resume write is the command's own write.\n",
+        "- `pass::is_pass_command` keeps the synthesized trigger pass (`resident.` prefix) out of the gate: its claim already required idle, and spec section 3 says a pause must not abort an in-flight pass.\n",
+        "- Refusal text names the Resident, the reason and the detail; a refusal writes no event and consumes no command id.\n",
+        "\n",
+        "Tests (runtime/resident/tests.rs, 5 new): paused(user) + enqueue resumes, audits reason=user/cause=manual_input, and the pass really runs; provider_failure/budget/configuration/dependency/interrupted all refuse with reason and detail, state stays paused, and the stream is unchanged; start and enqueue on a completed Resident refuse; a manual first start after a user pause resumes first and the frozen record's history_base_head is past the pause head (proof the resume precedes the freeze); an ordinary Chat is unaffected.\n",
+        "\n",
+        "Verification: `cargo check --all-targets` clean; `cargo test --lib runtime::resident` 122 passed / 0 failed, run twice. Two unrelated pre-existing failures in the wider suite: `runtime::service::tool_plugins::tests::frozen_mcp_transport_keeps_only_referenced_metadata_and_passes_history_guard` fails in isolation (the store has no redaction rule for a `credentials` key; no path from this change) and `a_stop_does_not_leak_into_the_next_queued_pass` flaked once in a filtered parallel run while passing alone and in both full-module runs (known parallelism issue, task 146).\n",
+        "\n",
+        "Design: `aworkit.trusted_core.resident_controller` extended with the \"Manual input and the dispatch gate\" rule, `desktop/src-tauri/src/runtime/resident/pass.rs` bound to it, and its flow diagram `uml.trusted_core.resident_controller_commands` gained the gate branches; read back at element version 7931559077548491, model revision 7776236685256653."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 12:43:33",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Enforce the Resident dispatch gate on manual composer input. Today only the supervisor respects `paused`; an `enqueue` or `start` sent to a paused Resident runs a pass anyway.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.specification` §8 (manual composer input rule), §3.\n",
+        "- `runtime/service.rs` `command_fenced` (the `start`/`enqueue` actions and the resident hook at `bind_start_to_resident`), `runtime/resident/commands.rs` (`resident_target`, `resume`).\n",
+        "\n",
+        "SCOPE\n",
+        "- When a `start` or `enqueue` command targets a Resident (explicit target or the selected Chat), gate it before any pass is staged or frozen:\n",
+        "  - `completed` → refuse with a message saying the Resident is complete and a new Resident is required.\n",
+        "  - `paused` with any reason other than `user` → refuse with the reason and the pause detail; do not silently resume. Budget, provider failure, configuration, dependency and interrupted are all explicit user decisions.\n",
+        "  - `paused(user)` → resume to `idle` first (durable state change), append `chat.resident-state-changed` with reason `user` and cause `manual_input`, then proceed with the pass.\n",
+        "  - `idle`/`running` → proceed unchanged (the chat lease still serialises with a supervisor pass).\n",
+        "- Ordinary Chats are untouched.\n",
+        "- The refusal must carry the Resident title and the reason, and must not consume the command id (a corrected retry uses a new command).\n",
+        "- Tests: enqueue on paused(user) resumes and runs; enqueue on paused(provider_failure/budget/configuration) is refused with the reason and the state stays paused; start/enqueue on completed is refused; a Chat is unaffected.\n",
+        "- `cargo check --all-targets` and the focused resident tests must pass. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.trusted_core.resident_controller` with the manual-input gate rule and bind the changed files; read back.\n",
+        "\n",
+        "DONE WHEN a paused Resident cannot be driven past its pause by typing in the composer, and the user-resume path is explicit and audited."
+      ]
+    },
+    "id": 155316745562,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 8a: manual input respects the pause gate",
+    "updated_at": "2026-12-06 12:50:41"
+  },
+  "deleted": false,
+  "identity": "7695bbf9-6681-47c8-9182-b1768d644159",
+  "schemaVersion": 1
+}

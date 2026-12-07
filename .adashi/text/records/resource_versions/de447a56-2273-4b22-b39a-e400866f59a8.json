@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.trusted_core.resident_watch_source",
+    "resource_kind": "design.element",
+    "updated_at": "2026-12-06 16:19:57",
+    "version": 2
+  },
+  "deleted": false,
+  "identity": "de447a56-2273-4b22-b39a-e400866f59a8",
+  "schemaVersion": 1
+}

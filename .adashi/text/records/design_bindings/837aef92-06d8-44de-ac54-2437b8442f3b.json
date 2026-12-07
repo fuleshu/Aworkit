@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 12:01:00",
+    "design_external_id": "aworkit.trusted_core.resident_http_source",
+    "id": 25316557430,
+    "target": "desktop/src-tauri/src/runtime/resident/sources/http/tests.rs",
+    "target_type": "file",
+    "updated_at": "2026-12-06 12:01:00",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "837aef92-06d8-44de-ac54-2437b8442f3b",
+  "schemaVersion": 1
+}

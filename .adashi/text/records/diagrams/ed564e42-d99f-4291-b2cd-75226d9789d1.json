@@ -1,0 +1,63 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.desktop_ui.resident_surface",
+    "created_at": "2026-12-06 13:04:56",
+    "diagram_type": "flow",
+    "id": 16322965640,
+    "key": "uml.desktop_ui.resident_source_editing",
+    "kind": "mermaid",
+    "sort_order": 64,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "  A[Open the Resident panel from the header] --> B{Trigger sources}\n",
+        "  B -->|Add source| C[Kind picker: Timer, Folder watch or HTTP API]\n",
+        "  B -->|Edit| D[Inline editor for that kind]\n",
+        "  C --> D\n",
+        "  D --> E{Schedule kind}\n",
+        "  E -->|Every| F[Value plus unit: 30 seconds to 30 days]\n",
+        "  E -->|Daily at| G[HH:MM on the local wall clock]\n",
+        "  F --> H{validateSourceDraft: store bounds and jitter 0..30}\n",
+        "  G --> H\n",
+        "  D --> W[Watch: absolute root, recursion, ignore globs, settle 100..10000 ms]\n",
+        "  W --> H\n",
+        "  D --> P[Prompt override: empty uses the Resident prompt]\n",
+        "  P --> H\n",
+        "  H -->|invalid| D\n",
+        "  H -->|valid| I[resident_source_upsert with the schedule shape]\n",
+        "  I -->|refused| J[Keep every typed value and show the core's reason]\n",
+        "  I -->|accepted| K[Re-read the Resident snapshot]\n",
+        "  K --> B\n",
+        "  B -->|Toggle enabled| L[resident_source_upsert: stored config, flipped enabled]\n",
+        "  L -->|accepted| K\n",
+        "  L -->|refused| J\n",
+        "  B -->|Delete| M{Confirmed}\n",
+        "  M -->|decline| B\n",
+        "  M -->|accept| N[resident_source_delete]\n",
+        "  N -->|accepted| K\n",
+        "  N -->|refused| J\n",
+        "  O[Footer Save settings: Resident prompt, title, daily budget, retry 1..50] --> Q{validateResidentSettings}\n",
+        "  Q -->|prompt above 8 KiB or another field invalid| O\n",
+        "  Q -->|valid| R[resident_settings_update with prompt, null clears it]\n",
+        "  R -->|refused| J\n",
+        "  R -->|accepted| K\n",
+        "  S[Start now] --> T{residentStartNowAvailability}\n",
+        "  T -->|completed or non-user pause| U[Disabled with the visible reason]\n",
+        "  T -->|idle, running or paused by the user| V[resident_run_now with no prompt]\n",
+        "  V -->|accepted| K\n",
+        "  V -->|refused| J\n",
+        "  K --> X[Health, live countdown and source cards render from the same read]\n",
+        "  G --> K"
+      ]
+    },
+    "title": "Resident source editing and settings",
+    "updated_at": "2026-12-06 16:25:49",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "ed564e42-d99f-4291-b2cd-75226d9789d1",
+  "schemaVersion": 1
+}

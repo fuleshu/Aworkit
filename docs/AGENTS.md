@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=2372068294073165 -->
+<!-- adashi:generated revision=1692918020579448 -->
 # Architecture — `docs` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -11,10 +11,10 @@ Also bound here:
 Desktop App Shell & Navigation, Settings & Capability Resolution, Chat/Run Lifecycle Service, …
 
 Bound here:
-- file `docs/agent-prefix-cache.md`
 
 Markdown design specifications:
 
 
-- [System One decision models: backlog design for a decision node, tool ranking and…](adashi/design-64fc5fb1786d384cbc7c50322f772af57aa659fca85631356c4305589350ca4e.md)
+- [Resident panel, pass markers, composer gate and notification](adashi/design-75d1b2a66e078abbd6ffc5076d3d5f911bf4f5f743cea0715752fc80d2d4c106.md)
+3 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

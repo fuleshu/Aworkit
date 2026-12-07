@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-06 13:04:56",
+    "design_external_id": "aworkit.desktop_ui.resident_surface",
+    "id": 35484511950,
+    "target": "desktop/src/chat/useResidentNotifications.test.tsx",
+    "target_type": "file",
+    "updated_at": "2026-12-06 13:04:56",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "b9a35248-eeee-48c9-85c2-8e0233b69368",
+  "schemaVersion": 1
+}

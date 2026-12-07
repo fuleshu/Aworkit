@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=3755313086541010 -->
+<!-- adashi:generated revision=5484513121576867 -->
 # Architecture — `desktop/scripts` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -15,5 +15,6 @@ Bound here:
 Markdown design specifications:
 
 
-- [System One decision models: backlog design for a decision node, tool ranking and…](../../docs/adashi/design-64fc5fb1786d384cbc7c50322f772af57aa659fca85631356c4305589350ca4e.md)
+- [Residents: resident Runs with instance trigger sources](../../docs/adashi/design-7b21aaccb757c8ac1447105d5e895870e617863114adb67d2eab3192e6fcd7d0.md)
+1 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

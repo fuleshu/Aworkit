@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.workflow_worker.context_compaction_budget",
+    "document_id": {
+      "ref": "fba66ddf-d9d6-4f12-ac64-94826be1bcf5"
+    },
+    "id": 44326859284,
+    "sort_order": 2,
+    "target_type": "markdown"
+  },
+  "deleted": false,
+  "identity": "589a9910-b81f-4dd6-b2bc-813aa426186e",
+  "schemaVersion": 1
+}

@@ -1,0 +1,72 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/supervisor.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\"]",
+    "completed_at": "2026-12-06 11:14:15",
+    "completion_memo": {
+      "lines": [
+        "Implemented the interval trigger source; the supervisor tick is the clock and there is no timer thread.\n",
+        "\n",
+        "WHAT CHANGED\n",
+        "- New `runtime/resident/sources/{mod,interval}.rs`. `IntervalEvaluator::evaluate(&ResidentStore, now)` walks every Resident in `idle`/`running`, every enabled `interval` source, and for each: no cursor -> arm `now + intervalSeconds` (no admission); `now < next_due` -> nothing; otherwise advance the cursor by whole intervals until strictly future, count the boundaries passed, and admit exactly one tick through `ResidentStore::admit` with `origin = interval`, `source_id`, no prompt id, `group_key = tick:<source_id>`, `created_at = now`, payload `{kind:\"interval\", sourceId, dueAtEpochMs (fired boundary), firedAtEpochMs, catchUp, missedIntervals}`. The advanced cursor is written BEFORE the admission and `mark_source_fired` after it, so a crash between the two writes loses one tick and never repeats one. `AdmitError::QueueFull` leaves the cursor advanced and logs the stale tick; nothing retries it. Each admitted tick appends `chat.resident-trigger-accepted` (spec §4.3) with the superseded item ids; a failed append is logged and never stops the pass.\n",
+        "- Prompt: the source template when present, else `Scheduled wake-up for Resident \"<title>\" at <RFC3339 local>.`. `{source}` -> Resident title, `{time}` -> the scheduled boundary in the host's local offset (RFC 3339); unknown placeholders stay literal; the rendered prompt is truncated on a char boundary to 8 KiB. These placeholder semantics were the only decisions not already in the specification and are recorded in the component description.\n",
+        "- Startup jitter: deterministic per chat id from a SHA-256 of the id, 0..=5 s, clamped to `jitterSeconds * 1000`. It only gates the first evaluation after the supervisor starts; it never touches the stored cursor, so the phase is unchanged.\n",
+        "- `supervisor.rs`: `tick()` now evaluates intervals first and then claims/dispatches, so a due tick is claimed in the same tick. The `ResidentStore` handle is cloned under a short runtime lock and all reads, rendering, arming and admission happen without it; the runtime lock is taken again only for the audit append. An interval evaluation error is logged and never blocks dispatch of already-queued work.\n",
+        "- `commands.rs`: `resident_resume` re-arms every interval source of that Resident to `now + intervalSeconds` (same `now` as the state change), so a pause can never produce a catch-up burst; pause itself does not touch the cursor. A re-arm failure is logged rather than dropping the resume's audit fact.\n",
+        "\n",
+        "TESTS (all green)\n",
+        "- `cargo check --all-targets` (desktop/src-tauri): Finished dev profile; the only warning is the pre-existing unused `serde_json::json` import in `runtime/model_parameters.rs`, which this task did not touch.\n",
+        "- `cargo test --lib resident::`: 52 passed, 0 failed (16 new: long-absence catch-up with missedIntervals 4321 and preserved phase, on-time tick not a catch-up, null cursor arms without admitting, disabled source ignored, paused/completed never evaluated, coalescing under a running pass, queue-full leaves the cursor advanced, resume re-arm, jitter determinism/gating/no phase shift, cursor arithmetic, template rendering and the 8 KiB bound, accepted-trigger fact, plus two command-surface tests: a due interval source starts exactly one real pass and keeps its phase; resume re-arms and admits nothing).\n",
+        "\n",
+        "NOTES / OBSERVATIONS\n",
+        "- `catchUp` is true only when more than one boundary was missed; the specification's §5 text says a tick is admitted with `catchUp = true`, but an ordinary on-time tick is not a catch-up, and this keeps the flag meaningful. Recorded in the component description.\n",
+        "- The task said store validation rejects unknown config keys. Observed: `validate_config` (crates/aworkit-local-store/src/residents/model.rs) validates `intervalSeconds` and optional `jitterSeconds` and their ranges but does not reject extra keys. The accepted shape was kept exact (only those two keys are read) and the store was not modified, since it is outside this task's scope.\n",
+        "- Design: Component `aworkit.trusted_core.resident_interval_source` under `aworkit.trusted_core`, both new files bound, `flow` UML `uml.resident-interval-catch-up` attached, and `aworkit.residents.specification` now links the component. Read back and verified; the specification body round-tripped byte-identically (generated projection stayed at 16153 bytes with only its fingerprint changed)."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 11:08:42",
+    "created_files": "[\"desktop/src-tauri/src/runtime/resident/sources/interval.rs\",\"desktop/src-tauri/src/runtime/resident/sources/mod.rs\"]",
+    "description": {
+      "lines": [
+        "Implement the interval trigger source. It turns the supervisor tick into a fixed-rate timer per Resident.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §4, §5, §8, §12; `aworkit.residents.failure-policy-alignment`.\n",
+        "- `desktop/src-tauri/src/runtime/resident/supervisor.rs` (tick), `pass.rs`, `commands.rs` (resume/source upsert), `crates/aworkit-local-store/src/residents/sources.rs` (`arm_interval`, `mark_source_fired`, `next_due_at_epoch_ms`).\n",
+        "- Store source config validation for `kind = interval`: `{intervalSeconds: 30..604800, jitterSeconds: 0..30}`.\n",
+        "\n",
+        "SCOPE\n",
+        "- New focused module `desktop/src-tauri/src/runtime/resident/sources/interval.rs` (with `sources/mod.rs` if needed). Called from the supervisor tick before dispatch.\n",
+        "- Evaluation, once per tick, for every enabled interval source of a Resident whose state is `idle` or `running` (never `paused` or `completed`):\n",
+        "  - no cursor → arm `next_due = now + interval` and do not admit;\n",
+        "  - `now >= next_due` → advance the cursor by whole intervals until it is strictly in the future, count how many boundaries were passed, then admit exactly one tick.\n",
+        "- Tick admission: `origin = interval`, `source_id`, no prompt id, `group_key = tick:<source_id>`, `created_at = now`. Payload `{kind:\"interval\", sourceId, dueAtEpochMs, firedAtEpochMs, catchUp: bool, missedIntervals: u64}`. The group key makes a tick admitted while a pass runs collapse into one pending tick.\n",
+        "- Prompt: the source's stored `prompt` template when present, otherwise a deterministic default that names the Resident title and the scheduled time. Support `{source}` and `{time}` placeholders (RFC 3339 local time); unknown placeholders stay literal. Bound the rendered prompt to 8 KiB.\n",
+        "- `mark_source_fired` after a successful admission. If admission is refused because the queue is full, leave the cursor advanced (the tick is stale) and log it; never spin.\n",
+        "- Startup catch-up: the same cursor rule produces exactly one tick after an absence, with `catchUp = true`. Apply the deterministic per-Resident startup jitter (0..5 s, derived from the chat id, bounded by the source's `jitterSeconds`) so several Residents do not fire on the same tick. Jitter delays only the first evaluation after startup; it never changes the stored cursor's phase.\n",
+        "- Pause and resume: pausing stops evaluation; `resident_resume` must re-arm every interval source to `now + interval` so a pause does not produce a catch-up burst. Do not change the cursor on pause itself.\n",
+        "- The supervisor must not hold the runtime lock while rendering or admitting a tick if the store call can block; keep the lock only for the store operations it needs and re-check state after.\n",
+        "- Tests: many missed intervals produce one tick with the right `missedIntervals`; fixed-rate phase is preserved across a long pass; no evaluation while paused and resume re-arms; coalescing when a tick is admitted during a running pass; disabled source ignored; null cursor arms without admitting; jitter is deterministic per chat and does not shift the stored phase; template rendering and the 8 KiB bound.\n",
+        "- `cargo check --all-targets` and the focused resident tests must pass. No release build.\n",
+        "\n",
+        "DESIGN DELIVERABLE (Adashi)\n",
+        "- Add Component `aworkit.trusted_core.resident_interval_source` under `aworkit.trusted_core` (or extend resident_supervisor if you judge that cleaner, but the interval rules deserve their own description), bind the new files, attach a `flow` UML of cursor catch-up, and link the specification.\n",
+        "- Add a short markdown implementation note only if the rules above required a decision not already in the specification.\n",
+        "\n",
+        "DONE WHEN an interval source with a 1-minute period, left unevaluated for an arbitrary gap, yields exactly one catch-up tick and then keeps its original phase; pause/resume never bursts; tests and design are stored."
+      ]
+    },
+    "id": 140956596612,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 3: interval trigger source",
+    "updated_at": "2026-12-06 11:14:15"
+  },
+  "deleted": false,
+  "identity": "ccda1adb-fd51-4e44-bbbd-c8a29695c548",
+  "schemaVersion": 1
+}

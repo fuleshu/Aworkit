@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.trusted_core.resident_capability_guard",
+    "document_id": {
+      "ref": "fba66ddf-d9d6-4f12-ac64-94826be1bcf5"
+    },
+    "id": 44326859285,
+    "sort_order": 3,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "a64663bd-58e9-4c8c-9fbe-726b94ce7243",
+  "schemaVersion": 1
+}

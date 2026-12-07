@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.local_store.resident_store",
+    "resource_kind": "design.element",
+    "updated_at": "2026-12-07 08:40:17",
+    "version": 7
+  },
+  "deleted": false,
+  "identity": "5bbdce78-c3c2-464c-bd98-4e52df28ae86",
+  "schemaVersion": 1
+}

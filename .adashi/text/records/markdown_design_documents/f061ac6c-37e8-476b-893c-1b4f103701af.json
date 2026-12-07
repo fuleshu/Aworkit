@@ -1,0 +1,51 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Residents and the failure policy\n",
+        "\n",
+        "Normative companion to `aworkit.residents.specification`. The failure policy at `aworkit.workflow_worker.failure_policy` still governs every pass; this note states how a Resident reconciles \"no hard limits\" with a supervisor that can pause.\n",
+        "\n",
+        "## What a pause is\n",
+        "\n",
+        "A Resident pause suspends **dispatch of new passes**. It never terminates the Run, never rewrites committed evidence, never drops the queue and never replays completed work. Resume is always available. The canonical stream, the frozen authority and the current pass position are untouched.\n",
+        "\n",
+        "## What still holds inside a pass\n",
+        "\n",
+        "- Provider, transport, contract, context-preparation, request-validation, tool invocation, tool-settlement and commit errors are reported to the model and the pass continues. No `return Err(...)` or `?` on a notice, budget, context-preparation or validation condition in the model/tool loop.\n",
+        "- A pass ends only when the model returns its final answer, the user cancels, or authority denies a call unrecoverably. A Supervisor pause is not one of these: it takes effect between passes.\n",
+        "- Bounds shape what the model is told; they never kill a pass.\n",
+        "\n",
+        "## When dispatch pauses\n",
+        "\n",
+        "Only where no model can act on the error:\n",
+        "\n",
+        "1. The provider is unavailable after the provider layer's own retries and the Resident's `provider_retry_limit` consecutive failed passes. Reason `provider_failure`.\n",
+        "2. Configuration cannot resolve (missing workflow, unresolvable tier, disabled tool, forbidden node). Reason `configuration`.\n",
+        "3. A watch root or the API listener cannot be established. Reason `dependency`.\n",
+        "4. The daily budget ceiling is reached. Reason `budget`.\n",
+        "5. The app stopped mid-pass. Reason `interrupted`.\n",
+        "\n",
+        "Each condition is surfaced as `chat.resident-state-changed` with a human-readable detail and a red/amber UI state, so the failure is never silent. A later notification channel consumes the same event.\n",
+        "\n",
+        "## Admission bounds\n",
+        "\n",
+        "Queue depth (100) and API rate answers (429/409) gate whether new work is accepted; they never end or alter a running pass. Budget gates admission at the next pass boundary; an in-flight pass finishes and is accounted.\n",
+        "\n",
+        "## Consequence for implementation\n",
+        "\n",
+        "Do not implement a Resident pause by returning an error from the pass or by cancelling it. Set the Resident state and stop dequeuing. Do not implement a retry bound by aborting the model/tool loop; let the pass settle with its reported outcome and decide at the supervisor boundary.\n"
+      ]
+    },
+    "external_id": "aworkit.residents.failure-policy-alignment",
+    "id": 23172167058,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Residents and the failure policy: pause dispatch, never terminate a Run"
+  },
+  "deleted": false,
+  "identity": "f061ac6c-37e8-476b-893c-1b4f103701af",
+  "schemaVersion": 1
+}

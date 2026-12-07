@@ -1,0 +1,18 @@
+{
+  "collection": "project_memory_notes",
+  "data": {
+    "body": "Residents are implemented end to end (2026-12-06); all suites green (desktop 841, store 96, Vitest 808, cargo check/tsc clean). Contract: aworkit.residents.specification + specification-amendments. Code: crates/aworkit-local-store/src/residents/ (schema v5); desktop/src-tauri/src/runtime/resident/{supervisor,pass,outcome,budget,capabilities,commands,snapshot,sources/{interval,watch,http}}.rs; UI in desktop/src/chat/resident*. One Chat with mode=resident; passes are ordinary turns; triggers are instance-level; one supervisor dispatches; durable queue with tick catch-up and watch merge; loopback HTTP 8765; budget pauses dispatch, never a pass. Limits: no mid-pass steering, no LAN/auth/https callbacks, no background service. Design components are under trusted_core/resident_*.",
+    "created_at": "2026-12-06 13:21:52",
+    "id": 68720532736,
+    "note_id": "residents-implementation-2026-12-06",
+    "operation_id": "residents-memory-003",
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "run_id": "residents-memory-003",
+    "task_id": null
+  },
+  "deleted": false,
+  "identity": "2e6c19c6-38d0-48ce-b83e-7d0372d0cfb1",
+  "schemaVersion": 1
+}

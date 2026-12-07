@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.trusted_core.resident_watch_source|file|desktop/src-tauri/src/runtime/resident/sources/watch.rs",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 11:49:27",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "ac49acd0-126f-4ef0-80f4-e61c4f59f50f",
+  "schemaVersion": 1
+}

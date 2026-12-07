@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "140956596612",
+    "resource_kind": "task",
+    "updated_at": "2026-12-06 11:14:15",
+    "version": 3
+  },
+  "deleted": false,
+  "identity": "5a90200c-997e-4dd8-b112-0538637a2b42",
+  "schemaVersion": 1
+}

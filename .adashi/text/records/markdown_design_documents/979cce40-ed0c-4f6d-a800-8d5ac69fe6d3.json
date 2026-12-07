@@ -1,0 +1,63 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Residents: the filesystem watch trigger source\n",
+        "\n",
+        "Implementation note for iteration 5 of `aworkit.residents.specification` (task 226). It states how §4 and §6 are honoured and where the implemented shape is narrower or more explicit than the specification's shorthand.\n",
+        "\n",
+        "## One watcher, started by the tick\n",
+        "\n",
+        "`aworkit.trusted_core.resident_watch_source` owns the `notify` watchers; `aworkit.trusted_core.resident_supervisor` decides when they exist. Every supervisor tick first reconciles the desired set — the enabled watch sources of every Resident in `idle` or `running` — against the running set in the in-memory `WatchRegistry` on `DesktopRuntime`:\n",
+        "\n",
+        "- a source that is paused, completed, disabled or deleted loses its watcher in that tick;\n",
+        "- `resident_pause` and `resident_stop_all` stop the watchers of the affected Residents immediately, so a paused Resident keeps observing nothing;\n",
+        "- an edit that changes `root`, `recursive`, `ignoreGlobs` or `settleMs` stops the old watcher and starts a new one, because the desired entry carries a digest of that configuration;\n",
+        "- one source never has two watchers: the registry is keyed by source id;\n",
+        "- Resume needs no watcher call at all. The row becoming `idle` re-arms every enabled watch source on the next tick, which is also how a Resume after a `dependency` pause retries a root that may still be missing.\n",
+        "\n",
+        "Starting a watcher verifies the root once: `std::fs::metadata` must succeed and report a directory. A failure is a `dependency` pause with the operating system's own message, and because the Resident is now paused no later tick retries it. Nothing scans the tree, so events missed while the application was closed are never replayed.\n",
+        "\n",
+        "## Settling outside the watcher thread\n",
+        "\n",
+        "The OS callback does no work that could block: it converts each event path to a relative path and sends `WatchInput::Event { at, kind, path }` (or `WatchInput::Error`) into a per-source channel. The supervisor tick drains that channel into the aggregator and then asks whether the burst is quiet for `settleMs`. Tests therefore inject synthetic events through the same channel, and no test depends on filesystem timing; one deliberately marked smoke test writes a real file and asserts only \"eventually\".\n",
+        "\n",
+        "The aggregator applies `ignoreGlobs` before an event can extend the quiet period, so a busy `.git` never delays a real change. Paths and event kinds are de-duplicated in sorted maps. The settled batch becomes exactly one queue row:\n",
+        "\n",
+        "- `origin = watch`, `group_key = watch:<source_id>`;\n",
+        "- payload `{kind:\"watch\", root, paths, events}` — `paths` relative to the root, without the root prefix; `events` as `{kind, path}` pairs;\n",
+        "- `created_at` is the time the quiet period completed.\n",
+        "\n",
+        "Because the group key is the store's watch group, a second burst that settles while a pass runs supersedes the earlier pending row and the store merges the two path unions into the new payload. Two bursts therefore produce one pending pass plus the running one, never two pending watch rows.\n",
+        "\n",
+        "## Prompt\n",
+        "\n",
+        "A source template is used when present; otherwise the default names the Resident and lists the paths. `{source}` is the Resident title and `{paths}` is a newline-separated list of at most 20 relative paths followed by an omitted count. Unknown placeholders stay literal, substitution happens once, and the rendered prompt is bounded to 8 KiB — the same contract the interval source uses.\n",
+        "\n",
+        "## Admission, refusal and failure\n",
+        "\n",
+        "Admission goes through `ResidentStore::admit`, so the pending-depth bound, the supersede rule and the audit event are the store's ordinary ones; the accepted trigger appends `chat.resident-trigger-accepted` with the coalesced item ids and the path count, and a lost audit append never stops the pass it announced. `AdmitError::QueueFull` drops the batch and logs it: the batch was already handed out by the aggregator, so there is nothing left to retry and no loop is possible.\n",
+        "\n",
+        "A watcher runtime error or a refused start pauses the Resident with reason `dependency`, appends `chat.resident-state-changed` with `cause = watch_error`, and removes that watcher. A Resident that is already paused or completed keeps its state, so a stale failure cannot rewrite a pause reason the operator sees.\n",
+        "\n",
+        "## Watching window in the read model\n",
+        "\n",
+        "`resident_snapshot` reports `watchingSinceEpochMs` per source from the registry, not from a stored row: a restart begins a new window, and a pause reports none. The registry lives on `DesktopRuntime`, so nothing is persisted, and dropping the runtime drops every watcher (and its thread) with it — including in tests.\n",
+        "\n",
+        "## Out of scope in this iteration\n",
+        "\n",
+        "No snapshot or backlog scan, no platform-specific watcher backend (the `notify` recommended watcher only), no per-source watch of several roots, and no UI for creating a watch source beyond the generic `resident_source_upsert` command surface.\n"
+      ]
+    },
+    "external_id": "aworkit.residents.watch-source-implementation",
+    "id": 25556896416,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Resident watch source implementation: settling, admission and pause behaviour"
+  },
+  "deleted": false,
+  "identity": "979cce40-ed0c-4f6d-a800-8d5ac69fe6d3",
+  "schemaVersion": 1
+}

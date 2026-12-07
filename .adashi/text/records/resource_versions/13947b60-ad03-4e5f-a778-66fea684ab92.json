@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.local_store.resident_store|file|crates/aworkit-local-store/src/residents/queue.rs",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 10:28:07",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "13947b60-ad03-4e5f-a778-66fea684ab92",
+  "schemaVersion": 1
+}

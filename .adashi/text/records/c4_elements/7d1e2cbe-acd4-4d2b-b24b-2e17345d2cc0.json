@@ -1,0 +1,33 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Responsibilities: Makes an unattended Resident pass structurally incapable of blocking on a person. One decision lives here and three call paths consult it: the creation of a Resident, the preparation and per-pass re-resolution of the workflow document and its tool set, and the model tool loop. The rule is the pass's, never the document's: the identical workflow and the identical frozen tool list stay valid for a Chat.\n",
+        "\n",
+        "Forbidden node: a workflow containing an `approval` node is refused with a message naming the node's label and id. It is refused twice, because a saved workflow can be edited after the Resident exists: at creation (new_resident) and again when a pass prepares its own document, before anything freezes. A dispatch refusal reaches the Supervisor's classifier and pauses dispatch with reason `configuration`; a refused pass never reaches the pipeline.\n",
+        "\n",
+        "Forbidden capabilities (2026-12-06): the capabilities whose implementation suspends the Run for a user decision — `tool.ask_user` (asks for an answer) and `tool.browse` (asks a person to choose a path in a native dialog) — are removed from a Resident's offered tool set at both freeze points (first-input freeze and the per-pass re-resolution), with one bounded warning naming the capability and the restriction. Because the drop happens before the graph's tool bindings are trimmed, the frozen evidence, the offered definitions and the document agree on one set. Chats keep exactly the set they froze.\n",
+        "\n",
+        "Runtime guard: a call that still arrives — a stale frozen list, a restored continuation, a delegation — returns a model-visible refusal naming the capability, the Resident restriction and the fact that no user is present, before the broker proposes or resolves anything. The model tool loop turns that into a reported tool result with an advisory notice and the pass continues; it is never a suspension, never a terminal error and never a pause. A delegated child keeps its own stronger rule (question tools are owner-only) and its authority is not marked resident.\n",
+        "\n",
+        "Collaborators: the Resident Command Surface & Lifecycle Controller asks whether a workflow may become a Resident's pass; the Chat/Run lifecycle pass preparation and its per-pass re-resolution ask the same question for the pass's own document and freeze the allowed tool set; the Capability Invocation Broker's worker-side tool loop asks whether a call may settle for this pass. The pass carries the answer as a `resident` flag on the execution request and the prepared record (absent from JSON for Chats, so existing Chat records and their serialized shape are unchanged) and on the frozen tool authority, and the flag is always derived from `chat_streams.mode = 'resident'`, never from a caller's belief.\n",
+        "\n",
+        "Non-responsibilities: no tool implementation, no cancellation or pause mechanics (the Resident Supervisor owns the pause), no compaction policy except the pass-boundary predicate it exposes, no UI, and no second history."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.resident_capability_guard",
+    "id": 21038540467,
+    "name": "Resident Capability Guard",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "Component,Trusted Core,Residents,Capability,Policy",
+    "technology": "Rust module over the frozen tool set, the workflow document and the Resident stream mode",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "7d1e2cbe-acd4-4d2b-b24b-2e17345d2cc0",
+  "schemaVersion": 1
+}

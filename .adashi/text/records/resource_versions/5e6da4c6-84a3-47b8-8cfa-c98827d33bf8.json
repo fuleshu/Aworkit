@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.desktop_ui.resident_surface|file|desktop/src/chat/useResidentSnapshot.test.tsx",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-06 11:23:40",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "5e6da4c6-84a3-47b8-8cfa-c98827d33bf8",
+  "schemaVersion": 1
+}

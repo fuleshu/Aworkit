@@ -1,0 +1,63 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.resident_controller",
+    "created_at": "2026-12-06 10:43:34",
+    "diagram_type": "flow",
+    "id": 3932433559,
+    "key": "uml.trusted_core.resident_controller_commands",
+    "kind": "mermaid",
+    "sort_order": 56,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "    A[\"UiCommandInput action\"] --> B{\"resident action?\"}\n",
+        "    B -- \"no\" --> X1{\"start or enqueue addressing a Resident?\"}\n",
+        "    B -- \"yes\" --> D[\"resident::dispatch\"]\n",
+        "    X1 -- \"yes, pass namespace\" --> X7{\"Resident running?\"}\n",
+        "    X7 -- \"yes\" --> X6\n",
+        "    X7 -- \"no\" --> X8[\"refuse: Resident pass refused; the pass settles cancelled and the state is untouched\"]\n",
+        "    X1 -- \"yes, manual\" --> X2{\"Resident state\"}\n",
+        "    X2 -- \"completed\" --> X3[\"refuse: a new Resident is required\"]\n",
+        "    X2 -- \"paused, not user\" --> X4[\"refuse with the reason and the pause detail\"]\n",
+        "    X2 -- \"paused user\" --> X5[\"resume: idle + state-changed cause=manual_input, reason=user\"]\n",
+        "    X5 --> X6[\"stage and freeze the pass at the advanced fence\"]\n",
+        "    X2 -- \"idle, running\" --> X6\n",
+        "    X1 -- \"no\" --> C[\"existing Chat command path; an ordinary Chat is unchanged\"]\n",
+        "    D --> E{\"new_resident?\"}\n",
+        "    E -- \"yes\" --> F[\"validate workflow, project and approval nodes\"]\n",
+        "    F --> G[\"ResidentStore::create_resident: stream mode=resident, row idle\"]\n",
+        "    G --> H[\"append chat.resident-created and one source-changed per source\"]\n",
+        "    H --> I[\"append history.chat-created + history.chat-selected\"]\n",
+        "    I --> J[\"receipt: the new Resident is selected\"]\n",
+        "    E -- \"no\" --> K[\"resolve target Chat and require a Resident row\"]\n",
+        "    K --> L[\"replay the command id from that stream\"]\n",
+        "    L --> M{\"action\"}\n",
+        "    M -- \"resident_pause\" --> N[\"paused user + chat.resident-state-changed\"]\n",
+        "    M -- \"resident_resume\" --> O[\"refuse non-resumable pause, set idle + state-changed\"]\n",
+        "    M -- \"resident_stop_pass\" --> P[\"targeted cancellation controller stop, idle + state-changed\"]\n",
+        "    M -- \"resident_stop_all\" --> Q[\"signal every live pass (running row or active Chat command) + pause every dispatchable Resident\"]\n",
+        "    M -- \"resident_clear_queue\" --> R[\"clear pending by origin + chat.resident-queue-cleared\"]\n",
+        "    M -- \"resident_source_upsert/delete\" --> S[\"write source + chat.resident-source-changed\"]\n",
+        "    M -- \"resident_settings_update\" --> T[\"title, budget, retry limit + state-changed\"]\n",
+        "    N --> U[\"canonical Chat stream\"]\n",
+        "    O --> U\n",
+        "    P --> U\n",
+        "    Q --> U\n",
+        "    R --> U\n",
+        "    S --> U\n",
+        "    T --> U\n",
+        "    U --> V[\"Chat list row: mode=resident + state, pause reason, queue depth, next due\"]\n",
+        "    U --> W[\"resident_snapshot: resident, sources, queue, usage, apiAddress null, unpriced\"]"
+      ]
+    },
+    "title": "Resident command surface and event flow",
+    "updated_at": "2026-12-06 13:16:46",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "3c9f97e4-dcdc-460c-a607-5c1ebfab47ea",
+  "schemaVersion": 1
+}

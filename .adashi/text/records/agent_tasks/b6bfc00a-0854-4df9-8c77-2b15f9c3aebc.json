@@ -1,0 +1,74 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src/chat/resident.ts\",\"desktop/src/chat/types.ts\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/activityProjection.ts\",\"desktop/src/chat/conversation.ts\",\"desktop/src/chat/ConversationTimeline.tsx\",\"desktop/src/chat/ResidentControls.tsx\",\"desktop/src/chat/ResidentControls.test.tsx\",\"desktop/src/chat/ChatComposer.tsx\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/chat/workspace.ts\",\"desktop/src/chat/resident.css\",\"desktop/src/chat/resident.test.ts\",\"desktop/src/test/fixtures/resident.ts\",\"desktop/src/App.tsx\",\"desktop/src/shell/NavigationPane.tsx\"]",
+    "completed_at": "2026-12-06 13:05:43",
+    "completion_memo": {
+      "lines": [
+        "Delivered the Resident panel, pass markers, composer gate and transition notification.\n",
+        "\n",
+        "Panel: ResidentPanel.tsx is a modal opened from the workspace header. Health renders state/pause reason and detail, last pass started/finished/outcome, provider-failure streak against the retry limit, next timer boundary, today's cost, a native progress bar only when a ceiling exists and the unpriced warning. Settings edit title, the optional daily budget (empty sends an explicit null, which is how the core clears the ceiling) and the retry limit (1..50). Trigger sources list every kind with its own summary (interval rate/jitter, watch root+recursion+settle window, shared loopback listener), enabled state and watchingSince for an armed watch; one editor serves create and edit for interval 30..604800 s with 0..30 s jitter, an absolute watch root from the native folder picker plus recursive, ignore globs (empty falls back to the store default) and settle 100..10000 ms, and an API source whose enabled flag sits beside the bound address with one copy action and a loopback-only note. Every input has a tooltip; resident.ts repeats the store bounds before dispatch; a save crosses the gateway (resident_source_upsert / resident_source_delete / resident_settings_update on the Chat core port, projected by chatIntentPayload) and re-reads the snapshot; a refusal keeps every typed value and shows the core's reason.\n",
+        "\n",
+        "Timeline: activityProjection.ts normalizes chat.resident-* inside the existing reducer. pass-started is a compact \"Pass started by <origin>\" divider, pass-finished a compact outcome row with status, a duration paired from the same queue item, the exact error for a failure and a Show result link (residentWorkspace reveals the item at resultSequenceStart in Run details). trigger-accepted (coalesced prompts, changed paths, collapsed missed boundaries), queue-cleared, state-changed, completed and budget-warning are compact system rows. All keep committed order, are selectable for Run details and never restate the prompt or the answer. created/source-changed/trigger-dropped stay in the panel; an unknown resident kind degrades to the existing unknown-item renderer. New TimelineKind \"resident\" plus a ResidentMarker renderer in ConversationTimeline.\n",
+        "\n",
+        "Composer: residentComposerGate disables Send/the Queue control with a visible reason for completed and every non-user pause, naming the reason and detail. paused(user) stays sendable and no second resume exists in the UI. ChatComposer gained the optional residentPauseGate prop.\n",
+        "\n",
+        "Notification: useResidentNotifications compares state+pauseReason with the previous read and raises one notice per transition into paused(failure/budget) or completed, through the presentation adapter notify prop wired from App (no raw invoke in components). Poll re-reads, the first read, user pauses and Resident switches stay silent. The 2 s poll is unchanged; the workspace now passes its injectable poll cadence to useResidentSnapshot so tests do not wait 2 s per read (production still defaults to 2000 ms).\n",
+        "\n",
+        "Tests: +7 files in the resident area (resident.test.ts source and settings validation, budget/health helpers, composer gate, transition notice; ResidentPanel.test.tsx health, all three source payloads, validation, refusal keeping values, delete confirm, copy address, tooltips; residentTimeline.test.ts ordering/unknown/quiet kinds; residentMarker.test.tsx compact rendering; residentWorkspace.test.tsx gate per state, notification once per transition, panel dispatch through the gateway; useResidentNotifications.test.tsx). npx tsc --noEmit clean; full Vitest 108 files / 808 tests pass; npm run build (tsc + vite) succeeds. No release build.\n",
+        "\n",
+        "Also fixed a pre-existing failure unrelated to this task: the uncommitted NavigationPane New Chat button had no accessible name once its label text was dropped in the collapsed rail, which broke app.integration's \"preserves an unsent draft\" test; it now carries aria-label=\"New Chat\".\n",
+        "\n",
+        "Design: extended aworkit.desktop_ui.resident_surface (description covering 4b, bindings for ResidentPanel, useResidentNotifications, activityProjection, ConversationTimeline and the new tests), added mockup.desktop_ui.resident_panel (wireframe, 760x620), uml.desktop_ui.resident_source_editing (flow) and markdown aworkit.resident_panel.design, updated aworkit.resident_surface.design for the delivered source kinds; saved and read back (revision 2267566491724348)."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 12:51:02",
+    "created_files": "[\"desktop/src/chat/ResidentPanel.tsx\",\"desktop/src/chat/ResidentPanel.test.tsx\",\"desktop/src/chat/useResidentNotifications.ts\",\"desktop/src/chat/useResidentNotifications.test.tsx\",\"desktop/src/chat/residentTimeline.test.ts\",\"desktop/src/chat/residentMarker.test.tsx\",\"desktop/src/chat/residentWorkspace.test.tsx\"]",
+    "description": {
+      "lines": [
+        "Complete the Resident surface: the settings/health panel for every source type, pass-boundary markers in the timeline, the composer pause gate and a failure notification.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §6, §7, §13; the delivered component `aworkit.desktop_ui.resident_surface` and its mockup.\n",
+        "- `desktop/src/chat/resident.ts`, `ResidentControls.tsx`, `NewResidentDialog.tsx`, `useResidentSnapshot.ts`, `ChatWorkspaceScreen.tsx`, `ChatComposer.tsx`, `ConversationTimeline.tsx`, `activityProjection.ts`, `chat/types.ts`, `chat/corePort.ts`, `shell/NavigationPane.tsx`.\n",
+        "- Backend `ResidentSnapshotDto` (sources with `watchingSinceEpochMs`, `apiAddress`, usage/budget), actions `resident_source_upsert`, `resident_source_delete`, `resident_settings_update`.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Resident panel (an inspector pane or an accessible dialog opened from the header; choose the pattern the workspace already uses).\n",
+        "   - Sources: list each source with kind, summary and enabled state. Create/edit/delete:\n",
+        "     - interval: intervalSeconds (30..604800), jitterSeconds (0..30), optional prompt template.\n",
+        "     - watch: root (native folder picker), recursive, ignoreGlobs (list editor), settleMs (100..10000), optional prompt template; show `watchingSince` when running.\n",
+        "     - api: enabled toggle and the bound API address with a copy action when up; a clear note that the server is loopback-only in this version.\n",
+        "   - Settings: title, daily budget USD (empty = no ceiling), provider retry limit (1..50).\n",
+        "   - Health: state and pause reason/detail, last pass started/finished/outcome, provider failure streak, next interval run, today's cost with budget progress when a ceiling is set, and the `unpriced` warning when set.\n",
+        "   - Every input has a tooltip; validation matches the store bounds; a save dispatches through the existing gateway and refreshes the snapshot; a rejection keeps the form values and shows the message.\n",
+        "2. Timeline markers.\n",
+        "   - Render `chat.resident-pass-started` as a compact \"Pass started by <origin>\" divider and `chat.resident-pass-finished` as a compact outcome entry (completed/failed/cancelled, duration, result preview link). Render `chat.resident-trigger-accepted` (with coalesced count), `chat.resident-queue-cleared`, `chat.resident-state-changed`, `chat.resident-completed` and `chat.resident-budget-warning` as compact system entries.\n",
+        "   - They must not duplicate the assistant answer, must respect committed order, and must be selectable for Run details like other activities. Unknown resident kinds degrade to the existing unknown-item renderer.\n",
+        "3. Composer gate.\n",
+        "   - Disable Send with a visible reason when the Resident is `completed` or paused for a non-user reason; keep Send enabled for `paused(user)` (the core resumes then runs). Do not implement a second resume in the UI.\n",
+        "4. Notification.\n",
+        "   - When the selected Resident transitions into `paused` with a failure/budget reason, or into `completed`, call `native_notify` once per transition with a short title and the pause detail. Do not notify for `paused(user)`, and do not notify when the same state is re-read by the 2 s poll.\n",
+        "5. Tests (Vitest/RTL): source form validation and dispatch payloads for all three kinds; panel health rendering including unpriced and budget progress; timeline marker normalization and ordering; composer gate for each state; notification fires once per transition and not on poll re-reads.\n",
+        "6. `npx tsc --noEmit`, focused Vitest, and the desktop build/typecheck script. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.desktop_ui.resident_surface` description and bindings. Add a second `wireframe` mockup state (or a new mockup) for the Resident panel, and a `flow` UML for source editing. Link the specification and read back.\n",
+        "\n",
+        "DONE WHEN a user can configure all three source kinds, read Resident health and cost, see pass boundaries in the timeline, cannot bypass a pause from the composer, and is notified when an unattended Resident stops itself."
+      ]
+    },
+    "id": 159158681028,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 4b: panel, pass markers, composer gate and notification",
+    "updated_at": "2026-12-06 13:05:43"
+  },
+  "deleted": false,
+  "identity": "b6bfc00a-0854-4df9-8c77-2b15f9c3aebc",
+  "schemaVersion": 1
+}

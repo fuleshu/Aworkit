@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-06 12:42:56",
+    "design_external_id": "aworkit.trusted_core.resident_capability_guard",
+    "id": 94519964476,
+    "sort_order": 2,
+    "target_type": "element",
+    "task_id": {
+      "ref": "8258cdd5-3e94-4e7f-a59b-3424587ed17c"
+    }
+  },
+  "deleted": false,
+  "identity": "826b4ed4-5851-4463-b07a-10e35c0d31e3",
+  "schemaVersion": 1
+}

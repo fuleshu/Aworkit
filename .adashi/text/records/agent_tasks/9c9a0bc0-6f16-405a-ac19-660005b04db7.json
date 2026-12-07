@@ -1,0 +1,76 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src/chat/ChatComposer.tsx\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/styles.css\"]",
+    "completed_at": "2026-12-06 11:32:02",
+    "completion_memo": {
+      "lines": [
+        "Implemented task 225 in the working tree (no commit, no release build).\n",
+        "\n",
+        "WHAT CHANGED\n",
+        "\n",
+        "Backend (desktop/src-tauri):\n",
+        "- resident/commands.rs: new `pub(crate) bind_start_to_resident(runtime, &mut input) -> Result<bool, String>` plus private `start_target_chat`/`carried_id`. For a `start` whose target (explicit targetId, else the selected Chat) has a residents row: a carried non-empty workflowId that differs from the stored one is refused with \"Resident '<title>' is bound to workflow '<name>' (<id>); refusing to start it with workflow '<requested>'\" (the stored name is read from the workflow library, falling back to the id); a carried non-empty projectId that differs is refused with the same naming plus the stored project. Both values are then written from the row, with projectId always present (null when the row has no project) so a Resident never inherits the remembered Chat default project. Absent/empty workflowId, and absent/empty/null projectId, are filled from the row (a null project is how an unstarted composer spells \"not picked\", and a Resident has no project choice). Returns false for an ordinary Chat so its behaviour is untouched.\n",
+        "- resident/mod.rs: re-exports `bind_start_to_resident`.\n",
+        "- runtime/service.rs `command_fenced`: the `action = \"start\"` normalisation now runs `bind_start_to_resident` first; only when it returns false does the ordinary `requested_workflow_id` + remembered-project default path run. This is before fingerprinting/staging and before `prepare_workflow_context`, so a refusal freezes nothing. The supervisor's synthesized first pass and a manual first message therefore obey the same rule.\n",
+        "\n",
+        "Frontend:\n",
+        "- ChatComposer.tsx: new optional `residentBinding: { workflowId: string | null; projectId: string | null }`. When present, the composer renders Workflow/Project as locked text (`aria-label=\"Resident workflow\"` / `\"Resident project\"`, name from the frozen projection, then the library entry, then the id; project name from the selectable projects) with a \"▣ Resident workflow\" lock note, and renders neither `<select>` (the ordinary branch, including the locked-Chat presentation, is byte-for-byte the previous markup, re-indented only). Submission uses the bound values as its effective state, so a first message is still `start` (not `enqueue`); while the row has not been read the Send control is disabled with the visible reason \"Loading the Resident's stored workflow…\" instead of falling back to a New Chat selection. The fallback-default repair and onWorkflowChange report respect the binding.\n",
+        "- ChatWorkspaceScreen.tsx: passes `residentBinding` from the resident snapshot for a Resident whose context is not frozen yet; ordinary Chats and frozen Residents are unchanged.\n",
+        "- styles.css: `.composer-bound` styling.\n",
+        "\n",
+        "Tests:\n",
+        "- resident/tests.rs: `a_manual_start_is_bound_to_the_residents_stored_workflow` — mismatched workflowId is refused with a message naming the Resident (\"Nightly triage\") and the stored workflow (\"workflow.simple-chat\"), no workflow is frozen; then a `start` with no workflow freezes the stored one (chat projection and durable frozen context), with no project inherited.\n",
+        "- chat/residentComposer.test.tsx (new): the Resident composer shows the locked workflow, renders no Workflow/Project combobox, and submits a `start` carrying the bound values; while the row is unread it still offers no selector, disables Send and shows the loading reason; and the Chat Workspace reads the binding from the resident snapshot end-to-end.\n",
+        "\n",
+        "DESIGN (Adashi)\n",
+        "- `aworkit.trusted_core.resident_controller`: added a \"First-pass workflow binding\" paragraph (row is the authority, explicit mismatch refused naming Resident and stored workflow, absent filled from row, no project-default inheritance, applies to supervisor and manual start, ordinary Chat unchanged).\n",
+        "- `aworkit.desktop_ui.resident_surface`: added a \"First-pass binding\" paragraph (locked values, no selectors, start with bound values, explicit waiting reason, ordinary composer unchanged).\n",
+        "- Bindings added for desktop/src/chat/ChatComposer.tsx, ChatWorkspaceScreen.tsx and residentComposer.test.tsx to `aworkit.desktop_ui.resident_surface`; the changed Rust files were already bound to `aworkit.trusted_core.resident_controller`. Read back: both descriptions present and all three bindings listed.\n",
+        "\n",
+        "VERIFICATION (real output)\n",
+        "- `cargo check --all-targets`: \"Finished `dev` profile ... in 0.21s\"; only the pre-existing warning \"unused import: `json`\" in src/runtime/model_parameters.rs (file unmodified; the import is used only by its #[cfg(test)] block). No new warnings.\n",
+        "- `cargo test --lib resident::tests`: 23 passed; 0 failed; 0 ignored (739 filtered out), including the new test.\n",
+        "- `npx tsc --noEmit`: exit 0, no output.\n",
+        "- Focused Vitest `src/chat/residentComposer.test.tsx src/chat/frozenWorkflow.test.tsx src/chat/composerSubmission.test.tsx src/chat/resident.test.ts`: 4 files, 25 tests passed. Full `npx vitest run src/chat`: 52 files, 341 tests passed.\n",
+        "\n",
+        "NOT MET / NOTES\n",
+        "- No commit was requested or made; AGENTS.md architecture blocks are generated artefacts and were not hand-edited — they refresh when the design projection is regenerated.\n",
+        "- Interaction detail: a start whose projectId is an explicit null is treated as \"not supplied\" and filled from the row (a stale composer or another client can then not drive a Resident to a project it never chose). A non-empty differing projectId is refused like a differing workflowId."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 11:26:18",
+    "created_files": "[\"desktop/src/chat/residentComposer.test.tsx\"]",
+    "description": {
+      "lines": [
+        "Close a correctness gap found while reviewing the Resident UI: a Resident's first pass must always freeze the workflow it was created with.\n",
+        "\n",
+        "Problem: `new_resident` stores `workflow_id` and `project_id`, and the supervisor's synthesized first pass supplies them. But the ordinary `start` command still accepts whatever `workflowId`/`projectId` the composer sends. Before a Resident's first pass, the Chat Workspace shows the normal New Chat selectors, so a manual first message can freeze a different workflow than the Resident's stored one; every later queued pass then runs that wrong graph.\n",
+        "\n",
+        "SCOPE\n",
+        "- Command path: when `action = \"start\"` targets a chat whose stream mode is `resident`, the `workflowId` and `projectId` come from the residents row. If the payload carries a different value, reject the command with a message naming the Resident and its stored workflow (do not silently coerce a user's explicit choice). If it carries none, fill them from the row. Enforce this in the same place the Resident action surface already validates the target, before `prepare_workflow_context` freezes anything.\n",
+        "- Keep ordinary Chats unchanged; they keep the normal remembered-default behaviour.\n",
+        "- UI: for a Resident chat before its first pass, do not offer workflow/project selection. Show the stored workflow as a locked value in the composer/header context. Do not change the ordinary New Chat composer.\n",
+        "- Tests: backend command test that a resident `start` with a mismatched workflow is refused and that a `start` with no workflow uses the stored one; frontend test that the Resident composer renders the locked workflow and no selector.\n",
+        "- `cargo check --all-targets`, the focused Rust resident tests, `npx tsc --noEmit` and the focused Vitest files must pass. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.trusted_core.resident_controller` with the rule that a Resident's first pass is bound to its stored workflow, and extend `aworkit.desktop_ui.resident_surface` with the locked selector. Add bindings for changed files and read back.\n",
+        "\n",
+        "DONE WHEN a Resident can never freeze a workflow other than the one recorded at creation, and the UI no longer offers a contradictory choice."
+      ]
+    },
+    "id": 144973450620,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 4c: bind the first pass to the stored workflow",
+    "updated_at": "2026-12-06 11:32:02"
+  },
+  "deleted": false,
+  "identity": "9c9a0bc0-6f16-405a-ac19-660005b04db7",
+  "schemaVersion": 1
+}

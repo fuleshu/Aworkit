@@ -1,0 +1,35 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Responsibilities: Turns filesystem changes under one configured root into at most one queued Resident pass per quiet period. One OS watcher exists per enabled watch source of a Resident in idle or running; the supervisor tick starts, restarts and stops it from the desired set, never a command, and it admits nothing itself: the OS callback only copies observations into a per-source channel, and the same tick decides when a burst has settled.\n",
+        "\n",
+        "Config: {root absolute path, recursive bool, ignoreGlobs string array, settleMs 100..10000}. A new or updated watch source is stored with the documented defaults — recursive true, ignoreGlobs .git/**, node_modules/**, *.tmp, .DS_Store, settleMs 800 — and no key outside those four is invented. The root is checked once, when the watcher starts: a missing or non-directory root pauses the Resident with dependency and a human-readable detail instead of polling for it.\n",
+        "\n",
+        "Settling and admission: the aggregator drops ignored paths before they can extend the quiet period, de-duplicates paths and event kinds, sorts them, and hands out one batch when no event arrived for settleMs. The batch becomes exactly one queue item with origin watch, group key watch:<source_id> and payload {kind:\"watch\", root, paths, events}, where paths are relative to the root, de-duplicated and sorted, and events are {kind, path} pairs sorted by path then kind. Because the group key is the store's watch merge group, a burst that settles while a pass runs supersedes the earlier pending item and the store carries the union of both path sets into the new payload, so no observation is lost and one source never stacks two pending items. A refused admission (a full queue) drops the batch and logs it; the batch is never retried.\n",
+        "\n",
+        "Prompt: the shared prompt-resolution helper (sources/prompt). An explicit source template wins; otherwise the Resident's standing prompt, read from the store at admission time rather than cached with the watcher, so an edit made while a burst is settling reaches the next pass; otherwise the deterministic default naming the Resident title and the changed paths. {source} expands to the Resident title and {paths} to a newline-separated list of up to 20 relative paths plus an omitted count; a placeholder this trigger has no value for stays literal and the rendered text is bounded to 8 KiB after substitution. This component builds only its default sentence; the resolution order and the bound are shared with the interval source and Run now.\n",
+        "\n",
+        "Failure and lifecycle: a watcher runtime error pauses the Resident with dependency, appends chat.resident-state-changed with cause watch_error, and stops that watcher. There is no retry loop: the Resident is paused, so no tick re-arms it until a Resume. Pausing a Resident stops its watchers immediately, Stop all does the same, and Resume re-arms them through the next tick's reconciliation, so a paused Resident never accumulates work it will not run. An edited source is restarted rather than reused.\n",
+        "\n",
+        "Watching window: an in-memory registry on the desktop runtime records when each watcher started and resident_snapshot reports it as watchingSinceEpochMs per source. Nothing is persisted and the tree is never scanned on start, so events missed while the application was closed are never replayed and a restart begins a new watching window. Dropping the runtime drops every watcher, so no thread outlives it.\n",
+        "\n",
+        "Non-responsibilities: does not dispatch passes, claim queue items, evaluate interval cursors, bind the HTTP API, decide the pause policy of a failed pass or render UI. It never scans the tree for a backlog and never retries a dropped batch."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.resident_watch_source",
+    "id": 12961419663,
+    "name": "Resident Filesystem Watch Trigger Source",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "Component,Trusted Core,Residents,Trigger Source,Watch",
+    "technology": "Rust module over the notify crate, a per-source debounce aggregator and ResidentStore::admit, reconciled by the supervisor tick",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "ebcc5303-8dd2-4059-b4da-d4079396800a",
+  "schemaVersion": 1
+}

@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.residents.watch-source-implementation",
+    "resource_kind": "design.markdown",
+    "updated_at": "2026-12-06 11:49:27",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "29c1f6c8-48c6-41e6-bb95-8b7dd1fb2858",
+  "schemaVersion": 1
+}

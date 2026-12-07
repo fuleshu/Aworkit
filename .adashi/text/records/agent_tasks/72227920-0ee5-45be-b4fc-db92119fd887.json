@@ -1,0 +1,80 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-local-store/src/database.rs\",\"crates/aworkit-local-store/src/lib.rs\",\"crates/aworkit-local-store/src/residents.rs\",\"crates/aworkit-local-store/src/residents/model.rs\",\"crates/aworkit-local-store/src/residents/resident.rs\",\"crates/aworkit-local-store/src/residents/usage.rs\",\"crates/aworkit-local-store/src/residents/tests.rs\",\"desktop/src-tauri/src/runtime/run_events.rs\",\"desktop/src-tauri/src/runtime/pipeline.rs\",\"desktop/src-tauri/src/runtime/pipeline/model_binding.rs\",\"desktop/src-tauri/src/runtime/pipeline/tests/frozen_tools.rs\",\"desktop/src-tauri/src/runtime/compaction/provider.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime/settings_v2.rs\",\"desktop/src-tauri/src/runtime/model_parameters.rs\",\"desktop/src-tauri/src/live_qa.rs\",\"desktop/src-tauri/src/runtime/documents.rs\",\"desktop/src-tauri/src/runtime/provider_health.rs\",\"desktop/src-tauri/src/runtime/history/tests/frozen_record_compat.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/snapshot.rs\",\"desktop/src-tauri/src/runtime/resident/supervisor.rs\",\"desktop/src-tauri/src/runtime/resident/types.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src/workbench/configuration.ts\",\"desktop/src/workbench/configuration.test.ts\",\"desktop/src/workbench/settings-v2/ProviderTierSections.tsx\",\"desktop/src/chat/resident.ts\",\"desktop/src/chat/ResidentControls.tsx\",\"desktop/src/chat/ResidentControls.test.tsx\",\"desktop/src/chat/corePort.ts\",\"desktop/src/test/fixtures/resident.ts\",\"desktop/skills/aworkit-chat-storage/SKILL.md\",\"desktop/skills/aworkit-chat-storage/references/schema.md\",\"desktop/src-tauri/src/runtime/resident/AGENTS.md\",\"crates/aworkit-local-store/src/residents/AGENTS.md\",\"docs/adashi/design-bd5900bcfe1b3ae1707f21b32db35c91cb04c3d022025fe329180c41abc81a41.md\"]",
+    "completed_at": "2026-12-06 12:28:05",
+    "completion_memo": {
+      "lines": [
+        "Residents 7 is implemented: per-model pricing, cursor accrual from committed evidence, the once-per-day 80% warning and the 100% dispatch pause.\n",
+        "\n",
+        "PRICING. ModelConfigurationV2 (settings_v2.rs) gains optional inputUsdPerMillion/outputUsdPerMillion (camelCase, omitted when absent, validated finite and non-negative). A model prices only with a complete pair; a half pair, an unknown id or a usage row with no model id contributes 0 and marks the day unpriced. Settings UI (ProviderTierSections.tsx) has both fields with tooltips and an OptionalPrice input; the zod model schema accepts absent/null prices and rejects negative, NaN and infinite ones; catalog refresh preserves the user's prices and a new model starts with none.\n",
+        "\n",
+        "ATTRIBUTION. StoredProviderBindingV1/WorkflowProviderBindingV1 carry the Settings model id (model_id, serde-defaulted for old frozen records; service.rs fills it from the acting model). ModelRunEventObserver::for_model records it on the model_call span.started payload and span.usage now carries modelId next to schemaVersion/inputTokens/outputTokens/cache, written at the source in run_events.rs::usage. The observer that was never told its model omits the field instead of guessing.\n",
+        "\n",
+        "ACCRUAL (schema v5). database.rs raises HISTORY_SCHEMA_VERSION to 5 and adds residents.usage_cursor_sequence, budget_warning_day and unpriced_usage with idempotent ALTERs; an existing Resident's cursor is backfilled to its current stream head once, so an upgrade never prices history into today. ResidentStore gains scan_usage_events (bounded read of span.usage and message.user strictly after a cursor), accrue_scanned_usage (one BEGIN IMMEDIATE transaction that adds the caller-priced money to resident_usage, sets/keeps unpriced_usage, clears both per-day flags on a local-day change and advances the cursor, guarded by the expected cursor, so a stale/racing/restarting caller writes nothing), claim_budget_warning (once per local day) and the three accounting columns on ResidentRecord. The unguarded accrue_usage add-path was removed so there is exactly one accounting path.\n",
+        "\n",
+        "ENFORCEMENT. New runtime/resident/budget.rs (component aworkit.trusted_core.resident_budget) builds the price table from Settings, prices committed windows (tokens x USD-per-million = micro-dollars exactly), and decides the day: pause with reason budget at the ceiling (queue preserved, in-flight pass untouched, chat.resident-state-changed with spentMicros/budgetMicros/queueDepth/detail), warn once at >=80% (chat.resident-budget-warning with percent). The supervisor tick now runs reconcile sources -> settle budgets -> claim, so a ceiling pause is durable before any claim and a pass that finished is priced first; a per-Resident accounting failure is reported and never blocks another Resident. Resume accrues first and then compares the same real total, so raising the budget or the day rolling over lifts the pause.\n",
+        "\n",
+        "SNAPSHOT. unpriced is the stored flag (the passes>0 && model_micros==0 heuristic is gone); usage_today adds budgetMicros and remainingMicros, and the Resident header renders \"Budget $x · $y left\" from them.\n",
+        "\n",
+        "DECISIONS DOCUMENTED. Cache tokens count at the input rate (providers report inputTokens as the whole prompt; v1 has no cached rate, so a discount would understate the ceiling). Prices are never invented. Both recorded in the design note aworkit.residents.budget-implementation and in the new component.\n",
+        "\n",
+        "DESIGN. Created component aworkit.trusted_core.resident_budget under aworkit.trusted_core with a flow UML (uml.trusted_core.resident_budget_accrual), a file binding to budget.rs, the markdown note linked to the specification and the failure-policy alignment, and updated descriptions for resident_supervisor (new tick order), resident_store (schema 5 accounting) and resident_controller (resume semantics; budget evaluation delegated). The chat-storage skill schema reference was updated to user_version 5 and the new residents columns.\n",
+        "\n",
+        "VERIFICATION (real output). cargo check --all-targets: clean, 0 warnings, in the workspace and in desktop/src-tauri. cargo test -p aworkit-local-store --lib: 93 passed. Focused desktop tests (runtime::resident, runtime::settings_v2, runtime::run_events, runtime::model_parameters, plus the chat-storage schema drift test): 159 passed, 0 failed, run with --test-threads=4. npx tsc --noEmit: clean. Vitest (src/chat, configuration.test.ts, settings-v2): 66 files, 427 tests passed.\n",
+        "\n",
+        "NOT MET / NOTES. The day key is the host local date, so a day-rollover test at runtime level is not injectable; rollover is covered at store level (new usage row plus cleared flags) and resume-after-raise at runtime level. Usage is attributed to the pass's acting model; an auxiliary compaction summary route would be priced under that same model (v1 model resolution binds every tier to one provider/model). At default (very high) test parallelism the pre-existing flake runtime::resident::tests::a_stop_does_not_leak_into_the_next_queued_pass (task 146) failed twice while compiling in parallel and passed on every rerun with --test-threads=4 and in later default runs."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-06 12:07:59",
+    "created_files": "[\"desktop/src-tauri/src/runtime/resident/budget.rs\",\"docs/adashi/design-bd5900bcfe1b3ae1707f21b32db35c91cb04c3d022025fe329180c41abc81a41.md\"]",
+    "description": {
+      "lines": [
+        "Implement the daily cost ceiling for Residents: per-model pricing, usage accrual from committed evidence, the 80% warning and the 100% dispatch pause.\n",
+        "\n",
+        "READ FIRST\n",
+        "- Adashi `aworkit.residents.specification` §10, §3, §8, §9; `aworkit.residents.failure-policy-alignment`.\n",
+        "- `runtime/resident/supervisor.rs` (tick), `pass.rs` (settlement), `snapshot.rs` (`unpriced` heuristic to replace), `commands.rs` (`resume` budget check).\n",
+        "- `crates/aworkit-local-store/src/residents/usage.rs` and `resident.rs` (`accrue_usage`, `usage_for_day`, `daily_budget_micros`).\n",
+        "- `runtime/run_events.rs::usage` (the `span.usage` payload), `runtime/settings_v2.rs` `ModelConfigurationV2`, and the settings models UI under `desktop/src/workbench/settings-v2/`.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Pricing.\n",
+        "   - Add optional `inputUsdPerMillion` and `outputUsdPerMillion` to `ModelConfigurationV2` (camelCase, optional, skip when absent). Validate: finite, non-negative. Older settings load unchanged.\n",
+        "   - Expose the two fields in the Settings models form with tooltips, and in the settings zod/types. Never invent a price when absent.\n",
+        "2. Usage attribution.\n",
+        "   - Add `modelId` to the committed `span.usage` payload at the source (`run_events.rs::usage`) — the accounting must not guess which model a usage row belongs to. Keep `schemaVersion` and existing fields.\n",
+        "   - Accounting reads committed events, not in-memory counters.\n",
+        "3. Accrual by cursor (schema v5).\n",
+        "   - Add `residents.usage_cursor_sequence INTEGER NOT NULL DEFAULT 0`, `residents.budget_warning_day TEXT`, `residents.unpriced_usage INTEGER NOT NULL DEFAULT 0` (0/1) with an idempotent v4→v5 migration.\n",
+        "   - Each supervisor tick, before dispatch, for every Resident: read committed events after `usage_cursor_sequence` up to the head, sum `span.usage` input/output tokens by `modelId`, price each against Settings, accrue into `resident_usage` for the local day, advance the cursor in the same transaction as the accrual, and set `unpriced_usage` when any usage row names a model with no complete price pair. Resetting the day naturally starts a new usage row; also clear `unpriced_usage` and `budget_warning_day` when the local day changes.\n",
+        "   - This must count manual composer passes exactly like queued passes, and must never double-count after a restart or a crash between accrual and cursor writes.\n",
+        "4. Enforcement.\n",
+        "   - Before dispatching a queued pass, if `daily_budget_micros` is set and today's total is at or above it: do not dispatch, pause the Resident with `budget`, append `chat.resident-state-changed` with the spent/ceiling detail, and leave the queue intact. An in-flight pass always finishes.\n",
+        "   - At or above 80% and below 100%: append `chat.resident-budget-warning` once per local day and record `budget_warning_day`.\n",
+        "   - Resume already refuses while the ceiling is exceeded; make it use the real accrued total and allow it after the day rolls over or the budget is raised.\n",
+        "5. Snapshot.\n",
+        "   - Replace the `unpriced = passes > 0 && model_micros == 0` heuristic with the stored flag. Include the budget, spent total and remaining amount so the UI can render progress without recomputing.\n",
+        "6. Tests: price arithmetic including cache tokens (count them as input tokens unless a separate cached rate is configured — document the choice), cursor no-double-count across two ticks, restart between accrual and cursor write, manual pass counted, warning once per day, ceiling pauses before dispatch and keeps the queue, day rollover resets, unpriced flag for a model without prices, and a settings round-trip that preserves absent prices.\n",
+        "7. `cargo check --all-targets`, focused resident and settings tests, `npx tsc --noEmit`, focused Vitest. No release build.\n",
+        "\n",
+        "DESIGN\n",
+        "- Component `aworkit.trusted_core.resident_budget` under `aworkit.trusted_core`, bindings, a `flow` UML of accrual and enforcement, a link to the specification, and a short note recording the cache-token and unpriced-model decisions.\n",
+        "\n",
+        "DONE WHEN a priced Resident stops dispatching at its daily ceiling, warns once at 80%, counts both manual and queued passes exactly once, and reports an honest unpriced state when a model has no price."
+      ]
+    },
+    "id": 148680292358,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 7: daily budget, pricing and accrual",
+    "updated_at": "2026-12-06 12:28:05"
+  },
+  "deleted": false,
+  "identity": "72227920-0ee5-45be-b4fc-db92119fd887",
+  "schemaVersion": 1
+}

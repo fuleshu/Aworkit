@@ -1,0 +1,82 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-local-store/src/residents/model.rs\",\"crates/aworkit-local-store/src/residents/resident.rs\",\"crates/aworkit-local-store/src/residents/sources.rs\",\"crates/aworkit-local-store/src/residents/queue.rs\",\"crates/aworkit-local-store/src/residents/tests.rs\",\"crates/aworkit-local-store/src/residents.rs\",\"crates/aworkit-local-store/src/lib.rs\",\"crates/aworkit-local-store/src/ledger.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/supervisor.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/resident/tests.rs\",\"desktop/src-tauri/src/runtime/resident/sources/http/routes.rs\",\"desktop/src-tauri/src/runtime/history.rs\"]",
+    "completed_at": "2026-12-07 08:43:08",
+    "completion_memo": {
+      "lines": [
+        "Implemented Restart end to end.\n",
+        "\n",
+        "Domain: ResidentState gains Superseded (text \"superseded\", parse/format); set_resident_state treats it as terminal, dropping pending queue and disabling sources, and refuses to move a superseded row to any other state (returns the row unchanged), so a pass settling after a Restart cannot resurrect it. recover_interrupted leaves it alone; title, settings and source edits return ResidentAlreadySuperseded; interval/watch/HTTP/supervisor/budget paths never dispatch it.\n",
+        "\n",
+        "Store: new RestartResidentRequest/ResidentSourceIdMapping/RestartOutcome and ResidentStore::restart_resident in one BEGIN IMMEDIATE transaction. It copies title/workflow/project/prompt/budget/retry limit, state idle, zero streak, null pass timestamps, zero cursor, budget_warning_day and unpriced_usage; inserts the new chat_streams row (mode resident, head 0); copies every source with derived new ids and NULL next_due/last_fired; copies today's resident_usage; then marks the old row superseded, disables its sources and drops pending queue items. Missing/extra/duplicate source mappings are a typed refusal before any write.\n",
+        "\n",
+        "Command: resident_restart is a navigation action. It refuses an ordinary Chat and a superseded Run (naming the successor from chat.resident-restarted when present), accepts idle/running/paused/completed, signals a live pass through the existing cancellation controller first, derives chat identity with identity_for_seed(command_id) and source ids from command id + old source id, calls restart_resident, then appends old-stream state-changed(superseded, cause restart, passCancelled) + chat.resident-restarted, new-stream chat.resident-created + one source-changed per copy, and creates+selects the navigation entry. Derived per-stream command ids, replay-guarded appends with head-conflict retry, and the navigation receipt returned. All mutating resident actions and gate_manual_input refuse superseded with a successor-naming message.\n",
+        "\n",
+        "Tests: 2 store tests (full copy/supersede, atomic mapping refusal), 4 runtime tests (create/select/events/idempotent retry/all gates, restart from paused and completed, cancelling a live manual pass first with passCancelled=true, superseded never dispatched).\n",
+        "\n",
+        "Verification: cargo check --all-targets clean in root workspace and desktop/src-tauri; cargo test -p aworkit-local-store 109 passed; desktop resident suite 153 passed with --test-threads=1 (parallel runs flaked two pre-existing stop tests at the known wait_until timeout; both pass single-threaded and in isolation). React untouched.\n",
+        "\n",
+        "Design: updated aworkit.local_store.resident_store, aworkit.trusted_core.resident_controller and aworkit.trusted_core.resident_supervisor descriptions; added flow UML uml.trusted_core.resident_controller_restart; linked aworkit.residents.restart to the store and supervisor and verified the read-back. Design ids: elements aworkit.local_store.resident_store, aworkit.trusted_core.resident_controller, aworkit.trusted_core.resident_supervisor; UML key uml.trusted_core.resident_controller_restart."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-07 08:30:29",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Implement the Restart operation: a fresh Run for a Resident, with the old Run kept as superseded history.\n",
+        "\n",
+        "READ FIRST\n",
+        "- `aworkit.residents.restart` (normative), `aworkit.residents.specification` §3/§8/§12.\n",
+        "- `crates/aworkit-local-store/src/residents/{model,resident,sources,queue,usage}.rs`, `database.rs` (state vocabulary is code-validated; no column change needed).\n",
+        "- `desktop/src-tauri/src/runtime/resident/commands.rs` (new_resident, resident_target, signal_stop, settings/source gates), `runtime/history.rs` (`identity_for_seed`, `create_resident_chat`, `for_identity`), `runtime/concurrency.rs` (`active_ids`).\n",
+        "- `runtime/resident/types.rs` for the snapshot state mapping.\n",
+        "\n",
+        "SCOPE\n",
+        "1. Domain state.\n",
+        "   - Add `ResidentState::Superseded` (text `superseded`) to the store enum and every parse/format site. It is terminal: no triggers, no manual input, no settings or source edits, no pause/resume/stop.\n",
+        "   - `set_resident_state` treats `Superseded` like `Completed` for dropping pending queue items and disabling sources, but it is a distinct state (not a completed workflow).\n",
+        "   - `accepts_triggers` excludes it automatically; verify the evaluator, watch reconciliation and HTTP listener ignore a superseded Resident's sources (they are disabled anyway).\n",
+        "2. Atomic restart in the store.\n",
+        "   - New `ResidentStore::restart_resident(&RestartResidentRequest) -> RestartOutcome` in one `BEGIN IMMEDIATE` transaction:\n",
+        "     - load the old Resident (must exist, must not already be superseded);\n",
+        "     - insert the new `chat_streams` row with `mode='resident'`, head 0;\n",
+        "     - insert the new `residents` row copying title, workflow, project, prompt, daily budget, retry limit; state `idle`, failure streak 0, pass timestamps null, `usage_cursor_sequence` 0; copy `budget_warning_day` and `unpriced_usage`;\n",
+        "     - copy every source with the caller-supplied new source id mapping (kind, config, prompt override, enabled) and `next_due_at_epoch_ms = NULL` so the supervisor arms it on the next tick without firing;\n",
+        "     - copy today's `resident_usage` row (model/tool micros, passes) to the new chat for the supplied local day;\n",
+        "     - mark the old row `superseded`, disable its sources, and drop its pending queue items (terminal status `dropped`) in the same transaction;\n",
+        "     - return the new record, its sources, and the number of dropped items.\n",
+        "   - Reject an incomplete/duplicate source-id mapping with a typed error; never partially write.\n",
+        "3. `resident_restart` command.\n",
+        "   - Target gate: refuse an ordinary Chat; refuse a `superseded` run with “already restarted”; allow `idle`, `running`, `paused`, `completed`.\n",
+        "   - If a pass is active (durable `running`, or the Chat owns an active command), cancel it first through the existing cancellation controller, as Stop does. Continue with the restart; the old pass settles against the old stream.\n",
+        "   - Generate the new chat identity from the command id (`identity_for_seed`) and stable new source ids derived from the command id + old source id.\n",
+        "   - Call `restart_resident`; append `chat.resident-state-changed` (state `superseded`, cause `restart`) and `chat.resident-restarted` `{residentId, newChatId, at}` to the old stream; append `chat.resident-created` and one `chat.resident-source-changed` per copied source to the new stream; create and select the new chat entry in the navigation index.\n",
+        "   - Deduplication is database-global: use derived command ids per stream (old facts, new facts, navigation) and return the navigation receipt to the UI so it selects the new chat.\n",
+        "4. Gates on the old run: `gate_manual_input`, `resident_run_now`, `resident_pause`, `resident_resume`, `resident_stop_pass`, `resident_source_upsert`, `resident_source_delete`, `resident_settings_update` refuse a superseded target with a clear message naming the new run when available.\n",
+        "5. Tests:\n",
+        "   - store: restart copies config/prompt/sources/usage, re-arms cursors to null, old is superseded with disabled sources and dropped queue, new stream mode resident, incomplete mapping rejected atomically.\n",
+        "   - commands: restart creates and selects a new chat, old becomes superseded, events on both streams, every gate refuses a superseded run, restart works from completed and paused, a running pass is cancelled first, idempotent retry of the same command.\n",
+        "   - supervisor: a superseded run is never dispatched.\n",
+        "6. `cargo check --all-targets`, `cargo test -p aworkit-local-store`, focused resident tests. No release build. Do not change React.\n",
+        "\n",
+        "DESIGN\n",
+        "- Extend `aworkit.local_store.resident_store`, `aworkit.trusted_core.resident_controller` and `resident_supervisor` with the restart transaction, superseded state and cancellation-before-restart. Bind changed files, attach a `flow` UML for restart, link `aworkit.residents.restart`, read back.\n",
+        "\n",
+        "DONE WHEN Restart produces a new Run with the current workflow/tools, carries configuration, sources and today's spend, keeps the old run inspectable as Restarted, and no superseded run can be driven."
+      ]
+    },
+    "id": 178884090789,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Residents 15: Restart backend and superseded runs",
+    "updated_at": "2026-12-07 08:43:08"
+  },
+  "deleted": false,
+  "identity": "7cce3e28-f442-4261-b80d-1c68ea17249c",
+  "schemaVersion": 1
+}

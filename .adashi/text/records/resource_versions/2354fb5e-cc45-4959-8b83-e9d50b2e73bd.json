@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "uml.resident-interval-catch-up",
+    "resource_kind": "design.uml",
+    "updated_at": "2026-12-06 14:46:07",
+    "version": 2
+  },
+  "deleted": false,
+  "identity": "2354fb5e-cc45-4959-8b83-e9d50b2e73bd",
+  "schemaVersion": 1
+}
