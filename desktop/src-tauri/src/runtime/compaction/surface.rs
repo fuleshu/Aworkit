@@ -215,6 +215,46 @@ pub(crate) fn select_prefix(surface: &[Unit], retain_tokens: u64) -> Option<usiz
     None
 }
 
+/// A Resident's retained-tail cut, moved back to the boundary of its pass.
+///
+/// A Resident pass begins at an ordinary user message — the trigger's prompt or
+/// the steering message that opened it — and every unit after it belongs to that
+/// pass. Summarising across that line would hand the model a tail that starts in
+/// the middle of a pass, or between an assistant tool call and its result, which
+/// is exactly the history a running Agent is still working with. So `cut` (the
+/// first retained unit) is extended backwards to the user message that started
+/// the pass containing it.
+///
+/// Two cases keep a pass whole by dropping it instead of splitting it:
+///
+/// * there is no earlier pass (`start == 0`), so no prefix could be summarised
+///   without cutting into the only pass;
+/// * the whole pass does not fit `budget`, the tokens the window leaves for a
+///   retained tail. Retaining part of it is the split this rule forbids, so the
+///   partial pass is dropped whole and this attempt keeps the history it has.
+///
+/// A whole pass is therefore always on one side of the boundary. Chats never
+/// call this: their policy is unchanged.
+pub(crate) fn resident_pass_boundary(
+    surface: &[Unit],
+    cut: usize,
+    budget: u64,
+) -> Option<usize> {
+    let last = surface.len().saturating_sub(1);
+    let start = (0..=cut.min(last)).rev().find(|index| {
+        matches!(&surface[*index], Unit::Message(message)
+            if message.instruction_event_id.is_none()
+                && message.role.as_deref().unwrap_or("user") == "user"
+                && !is_checkpoint(&message.content)
+                && !is_generated_state(&message.content))
+    })?;
+    if start == 0 {
+        return None;
+    }
+    let tail: u64 = surface[start..].iter().map(Unit::tokens).sum();
+    (tail <= budget).then_some(start)
+}
+
 /// Real user turns from the shadowed span that a replacement keeps verbatim.
 ///
 /// Pricing every unit by tokens alone would summarise the user's own direction

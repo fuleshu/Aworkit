@@ -60,6 +60,7 @@ mod projections;
 mod redaction;
 mod repair_ledger;
 mod repository;
+mod residents;
 mod storage;
 
 pub use artifacts::{ArtifactMetadata, ArtifactStore, ArtifactToken};
@@ -106,6 +107,14 @@ pub use repair_ledger::{
 pub use repository::{
     DocumentAccessMode, DocumentConflict, DocumentRepository, RepositoryError, RepositoryRoot,
     StoredDocument,
+};
+pub use residents::{
+    AdmitError, AdmitOutcome, CommittedUsage, CreateResidentRequest, InterruptedRecovery,
+    IntervalSchedule, InvalidSchedule, MAX_JITTER_SECONDS, NewQueueItem, PauseReason, QueueItem,
+    QueueOrigin, QueueSnapshot, QueueStatus, ResidentRecord, ResidentSource,
+    ResidentSourceIdMapping, ResidentSourceKind, ResidentState, ResidentStore, ResidentUsage,
+    RestartOutcome, RestartResidentRequest, ScheduleUnit, UsageAccrual, UsageAccrualRequest,
+    UsageScan, interval_schedule, jitter_seconds, normalize_interval_config, now_epoch_ms,
 };
 pub use storage::{
     IntegrityReport, MigrationReceipt, RestoreReceipt, StorageCoordinator, StorageMode,

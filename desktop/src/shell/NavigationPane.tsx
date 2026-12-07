@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatHistoryEntry, ChatProjectChoice } from "../chat/types";
+import {
+  residentRowHint,
+  residentSummaryBadge,
+  type ResidentChatSummary,
+} from "../chat/resident";
 import { fitMenuToViewport, type MenuPosition } from "./menuPosition";
 
 export type Route = "chat" | "management" | "workflows" | "settings";
@@ -20,12 +25,21 @@ interface NavigationPaneProps {
   readonly onSetChatPinned?: (chatId: string, pinned: boolean) => void;
   readonly onForkChat?: (chatId: string) => void;
   readonly onDeleteChat?: (chatId: string) => void;
+  /** Opens the New Resident dialog in the Chat surface. */
+  readonly onNewResident?: () => void;
+  /** Cancels every running Resident pass and pauses every Resident. */
+  readonly onStopAllResidents?: () => void;
 }
 
 interface ProjectHistoryGroup {
   readonly id: string;
   readonly name: string;
   readonly entries: readonly ChatHistoryEntry[];
+}
+
+/** A row is a Resident row when the core labelled it or sent its summary. */
+export function isResidentEntry(entry: ChatHistoryEntry): boolean {
+  return entry.mode === "resident" || entry.resident !== undefined;
 }
 
 /** Persistent desktop navigation in the formal-design order. */
@@ -45,6 +59,8 @@ export function NavigationPane({
   onSetChatPinned,
   onForkChat,
   onDeleteChat,
+  onNewResident,
+  onStopAllResidents,
 }: NavigationPaneProps): React.JSX.Element {
   const organized = useMemo(
     () => organizeHistory(history, projects),
@@ -73,6 +89,7 @@ export function NavigationPane({
       </div>
       <button
         className="new-chat"
+        aria-label="New Chat"
         disabled={newChatDisabledReason !== null}
         title={newChatDisabledReason ?? "Create a new Chat"}
         type="button"
@@ -166,9 +183,59 @@ export function NavigationPane({
               onDeleteChat={onDeleteChat}
             />
           )}
-          {history.length === 0 && (
+          {organized.chatsEmpty && (
             <p className="nav-section-label">No saved Chats yet</p>
           )}
+          <section aria-label="residents" className="history-section">
+            <div className="resident-group-heading">
+              <p className="nav-section-label">RESIDENTS</p>
+              <button
+                aria-label="New Resident"
+                className="resident-group-action"
+                disabled={
+                  historyDisabledReason !== null ||
+                  onNewResident === undefined
+                }
+                title={
+                  historyDisabledReason ??
+                  "Create a Resident that wakes on its own trigger"
+                }
+                type="button"
+                onClick={onNewResident}
+              >
+                ＋
+              </button>
+              <button
+                aria-label="Stop all Residents"
+                className="resident-group-action"
+                disabled={
+                  historyDisabledReason !== null ||
+                  onStopAllResidents === undefined ||
+                  organized.residents.length === 0
+                }
+                title={
+                  historyDisabledReason ??
+                  "Cancel every running Resident pass and pause every Resident"
+                }
+                type="button"
+                onClick={onStopAllResidents}
+              >
+                ■
+              </button>
+            </div>
+            {organized.residents.map((entry) => (
+              <ResidentHistoryRow
+                key={entry.chatId}
+                entry={entry}
+                active={route === "chat" && selectedChatId === entry.chatId}
+                disabledReason={historyDisabledReason}
+                onSelectChat={onSelectChat}
+              />
+            ))}
+            {organized.residents.length === 0 && (
+              <p className="resident-empty">No Residents yet</p>
+            )}
+          </section>
         </div>
       )}
       <div className="navigation-footer">
@@ -384,6 +451,58 @@ function ChatHistoryRow({
   );
 }
 
+/**
+ * One Resident row: title, compact state badge and the one-line hint that says
+ * what happens next. It never offers Fork or Pin: those belong to an ordinary
+ * Chat's history, and a Resident's Delete lives in its workspace header.
+ */
+function ResidentHistoryRow({
+  entry,
+  active,
+  disabledReason,
+  onSelectChat,
+}: {
+  readonly entry: ChatHistoryEntry;
+  readonly active: boolean;
+  readonly disabledReason: string | null;
+  readonly onSelectChat?: (chatId: string) => void;
+}): React.JSX.Element {
+  const summary: ResidentChatSummary | undefined = entry.resident;
+  const badge = summary === undefined ? null : residentSummaryBadge(summary);
+  const hint = summary === undefined ? null : residentRowHint(summary);
+  const disabled = disabledReason !== null || onSelectChat === undefined;
+  return (
+    <div
+      className={`resident-row ${active ? "active" : ""}`}
+      data-chat-id={entry.chatId}
+    >
+      <button
+        aria-current={active ? "page" : undefined}
+        className="chat-history-link"
+        disabled={disabled}
+        title={disabledReason ?? `Open ${entry.title}`}
+        type="button"
+        onClick={() => onSelectChat?.(entry.chatId)}
+      >
+        <span className="resident-row-title">
+          <span>{entry.title}</span>
+          {badge !== null && (
+            <span
+              className={`resident-badge tone-${badge.tone}${badge.outline ? " outline" : ""}`}
+              title={`Resident is ${badge.label.toLowerCase()}`}
+            >
+              {badge.label}
+            </span>
+          )}
+        </span>
+        <span className="resident-row-hint">
+          {hint ?? (entry.busy ? "Pass running" : "Resident")}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 function organizeHistory(
   history: readonly ChatHistoryEntry[],
   projects: readonly ChatProjectChoice[],
@@ -391,9 +510,14 @@ function organizeHistory(
   readonly pinned: readonly ChatHistoryEntry[];
   readonly projects: readonly ProjectHistoryGroup[];
   readonly standalone: readonly ChatHistoryEntry[];
+  readonly residents: readonly ChatHistoryEntry[];
+  /** No ordinary Chat is listed, so the empty history line is honest. */
+  readonly chatsEmpty: boolean;
 } {
-  const pinned = history.filter((entry) => entry.pinned);
-  const ordinary = history.filter((entry) => !entry.pinned);
+  const residents = history.filter(isResidentEntry);
+  const chats = history.filter((entry) => !isResidentEntry(entry));
+  const pinned = chats.filter((entry) => entry.pinned);
+  const ordinary = chats.filter((entry) => !entry.pinned);
   const projectNames = new Map(projects.map((project) => [project.projectId, project.name]));
   const grouped = new Map<string, ChatHistoryEntry[]>();
   for (const entry of ordinary) {
@@ -413,6 +537,8 @@ function organizeHistory(
     pinned,
     projects: projectGroups,
     standalone: ordinary.filter((entry) => entry.projectId === null),
+    residents,
+    chatsEmpty: chats.length === 0,
   };
 }
 

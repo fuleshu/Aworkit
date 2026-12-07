@@ -51,13 +51,12 @@ fn freezes_only_opaque_tool_binding_metadata() {
     web_search
         .configuration
         .insert("backend".into(), Value::String("deepseek".into()));
-    web_search.credential_bindings = vec![
-        super::super::super::settings_v2::NamedCredentialBindingV2 {
+    web_search.credential_bindings =
+        vec![super::super::super::settings_v2::NamedCredentialBindingV2 {
             name: "api_key".into(),
             credential_ref: credential_ref.clone(),
             field: "api_key".into(),
-        },
-    ];
+        }];
     runtime
         .settings_v2_commit(SettingsV2CommitInput {
             command_id: "settings.web-search-credential.bind".into(),

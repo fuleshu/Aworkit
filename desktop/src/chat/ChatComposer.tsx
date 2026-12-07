@@ -58,6 +58,26 @@ interface ChatComposerProps {
   readonly nextCommandId: () => string;
   readonly onWorkflowChange?: (workflowId: string) => void;
   /**
+   * The workflow and project a Resident is bound to before its first pass.
+   *
+   * Present only for a Resident: its row is the authority, so the composer
+   * shows both as locked values and offers neither selector. `null` means the
+   * stored value is not read yet; Send stays disabled with that reason instead
+   * of falling back to an ordinary selection.
+   */
+  readonly residentBinding?: {
+    readonly workflowId: string | null;
+    readonly projectId: string | null;
+  };
+  /**
+   * Why a Resident cannot take this message right now, or null.
+   *
+   * A completed Resident and every pause the user did not ask for are refused
+   * by the core; stating it here disables Send with the same reason and leaves
+   * `paused(user)` sendable, because that pause is the one the core lifts.
+   */
+  readonly residentPauseGate?: string | null;
+  /**
    * Saves a project created from the composer's Project dropdown and returns
    * its selectable choice. Without it the dropdown offers no create entry.
    */
@@ -93,6 +113,8 @@ export function ChatComposer({
   workflowReadinessError = null,
   nextCommandId,
   onWorkflowChange,
+  residentBinding,
+  residentPauseGate = null,
   onCreateProject,
   pickFolder,
   onSubmit,
@@ -121,22 +143,52 @@ export function ChatComposer({
       : workflowOptions;
   const { state, setState, retryIntent, setRetryIntent, submitting, setSubmitting, confirmSubmission } = useComposerDraft(chat.chatId, {
     ...emptyComposer,
-    workflowId: chat.lockedWorkflow
-      ? (chat.workflowId ?? "")
-      : (chat.rememberedWorkflowId ??
-        defaultWorkflowId ??
-        (workflows === undefined
-          ? bundledDefaultWorkflowId
-          : workflowOptions[0]?.id) ??
-        ""),
+    workflowId: residentBinding !== undefined
+      ? (residentBinding.workflowId ?? "")
+      : chat.lockedWorkflow
+        ? (chat.workflowId ?? "")
+        : (chat.rememberedWorkflowId ??
+          defaultWorkflowId ??
+          (workflows === undefined
+            ? bundledDefaultWorkflowId
+            : workflowOptions[0]?.id) ??
+          ""),
     // The host remembers the last Chat's project; only a project that is still
-    // selectable becomes this Chat's opening selection.
-    projectId:
-      chat.lockedWorkflow ||
-      !projects.some(({ projectId }) => projectId === chat.rememberedProjectId)
+    // selectable becomes this Chat's opening selection. A Resident has no
+    // choice at all: its row supplies the project, including "no project".
+    projectId: residentBinding !== undefined
+      ? residentBinding.projectId
+      : chat.lockedWorkflow ||
+        !projects.some(({ projectId }) => projectId === chat.rememberedProjectId)
         ? null
         : (chat.rememberedProjectId ?? null),
   }, drafts);
+  // A Resident's first pass is bound to the workflow and project on its row:
+  // both are shown as locked values and neither selector is offered. Until the
+  // row is read there is nothing truthful to show or submit, so the composer
+  // waits instead of falling back to an ordinary New Chat selection.
+  const residentBound = residentBinding !== undefined;
+  const residentBindingRead = residentBinding?.workflowId != null;
+  const boundWorkflowName = residentBinding?.workflowId == null
+    ? null
+    : (chat.lockedWorkflow ? chat.workflowName : null) ??
+      workflowOptions.find(({ id }) => id === residentBinding.workflowId)?.name ??
+      residentBinding.workflowId;
+  const boundProjectName = residentBinding?.projectId == null
+    ? "No project"
+    : (projects.find(({ projectId }) => projectId === residentBinding.projectId)?.name
+        ?? "A project that is no longer saved");
+  // The bound values are the composer's real selection without pretending the
+  // Chat is locked: its first message is still a `start` that freezes them,
+  // never an `enqueue` into a context that does not exist yet.
+  const selectedState: ComposerState =
+    residentBinding?.workflowId != null
+      ? {
+          ...state,
+          workflowId: residentBinding.workflowId,
+          projectId: residentBinding.projectId,
+        }
+      : state;
   useEffect(() => {
     if (retryIntent === null) return;
     // The same committed event renders the user message in the transcript.
@@ -148,9 +200,15 @@ export function ChatComposer({
     )) confirmSubmission(retryIntent.commandId);
   }, [committedEvents, chat.chatId, retryIntent, confirmSubmission]);
   useEffect(() => {
-    onWorkflowChange?.(state.workflowId);
+    if (residentBinding === undefined) {
+      onWorkflowChange?.(state.workflowId);
+    } else if (residentBinding.workflowId !== null) {
+      // A Resident reports the workflow its row holds; the library entry that
+      // id names now is only a presentation detail.
+      onWorkflowChange?.(residentBinding.workflowId);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [residentBinding?.workflowId]);
   const edit = (patch: Parameters<typeof updateComposer>[1]) => {
     setRetryIntent(null);
     setState((current) => updateComposer(current, patch));
@@ -160,11 +218,11 @@ export function ChatComposer({
   // first available default repairs it instead of leaving it unselectable.
   const fallbackWorkflowId = defaultWorkflowId ?? workflowOptions[0]?.id ?? "";
   useEffect(() => {
-    if (chat.lockedWorkflow || state.workflowId !== "") return;
+    if (chat.lockedWorkflow || residentBound || state.workflowId !== "") return;
     if (fallbackWorkflowId === "") return;
     edit({ workflowId: fallbackWorkflowId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chat.lockedWorkflow, state.workflowId, fallbackWorkflowId]);
+  }, [chat.lockedWorkflow, residentBound, state.workflowId, fallbackWorkflowId]);
   const {
     addFiles,
     addAttachments,
@@ -201,7 +259,9 @@ export function ChatComposer({
       ? "Adding images…"
       : commandPending
         ? "The previous command is awaiting a committed core event."
-        : canSubmit(state, chat);
+        : residentBound && !residentBindingRead
+          ? "Loading the Resident's stored workflow…"
+          : (residentPauseGate ?? canSubmit(selectedState, chat));
   // The empty draft is self-evident; every other reason is shown next to the
   // control instead of hiding in a disabled button's tooltip.
   const visibleDisabledReason =
@@ -220,7 +280,7 @@ export function ChatComposer({
     setSubmitting(true);
     try {
       const intent =
-        retryIntent ?? submitIntent(state, chat, nextCommandId());
+        retryIntent ?? submitIntent(selectedState, chat, nextCommandId());
       setRetryIntent(intent);
       if (await onSubmit(intent)) {
         confirmSubmission(intent.commandId);
@@ -295,91 +355,111 @@ export function ChatComposer({
         </div>
       )}
       <div className="composer-meta">
-        <label>
-          Workflow
-          <select
-            aria-label="Workflow for the first Chat input"
-            title="The first submitted input freezes this workflow for the Chat"
-            value={state.workflowId}
-            disabled={
-              chat.lockedWorkflow ||
-              chat.recoveryPending ||
-              commandPending ||
-              visibleWorkflowOptions.length === 0
-            }
-            onChange={(event) => {
-              edit({ workflowId: event.target.value });
-              onWorkflowChange?.(event.target.value);
-            }}
-          >
-            {visibleWorkflowOptions.length === 0 && (
-              <option value="">No workflows available</option>
-            )}
-            {visibleWorkflowOptions.map((workflow) => (
-              <option key={workflow.id} value={workflow.id}>
-                {workflow.name}
-              </option>
-            ))}
-            {state.workflowId !== "" &&
-              !visibleWorkflowOptions.some(
-                (workflow) => workflow.id === state.workflowId,
-              ) && <option value={state.workflowId}>{state.workflowId}</option>}
-          </select>
-        </label>
-        <label>
-          Project
-          <select
-            aria-label="Project for the first Chat input"
-            title="The first submitted input resolves and freezes this saved project workspace; choose No project for an unscoped Chat"
-            value={selectedProjectId ?? ""}
-            disabled={
-              chat.lockedWorkflow || chat.recoveryPending || commandPending
-            }
-            onChange={(event) => {
-              if (event.target.value === createProjectOptionValue) {
-                setCreateProjectOpen(true);
-                return;
-              }
-              edit({
-                projectId:
-                  event.target.value === "" ? null : event.target.value,
-              });
-            }}
-          >
-            <option value="">No project</option>
-            {frozenProjectMissing && chat.projectId !== null && (
-              <option value={chat.projectId}>{chat.scope}</option>
-            )}
-            {createdProjects
-              .filter(
-                (created) =>
-                  !projects.some(
-                    (project) => project.projectId === created.projectId,
-                  ),
-              )
-              .map((created) => (
-                <option key={created.projectId} value={created.projectId}>
-                  {created.name}
-                </option>
-              ))}
-            {projects.map((project) => (
-              <option key={project.projectId} value={project.projectId}>
-                {project.name}
-              </option>
-            ))}
-            {onCreateProject !== undefined && (
-              <option value={createProjectOptionValue}>
-                Create New Project…
-              </option>
-            )}
-          </select>
-        </label>
-        {chat.lockedWorkflow && (
+        {residentBound ? (
+          <>
+            <span className="composer-bound">
+              Workflow{" "}
+              <strong aria-label="Resident workflow">
+                {boundWorkflowName ?? "Reading the Resident…"}
+              </strong>
+            </span>
+            <span className="composer-bound">
+              Project <strong aria-label="Resident project">{boundProjectName}</strong>
+            </span>
+          </>
+        ) : (
+          <>
+            <label>
+              Workflow
+              <select
+                aria-label="Workflow for the first Chat input"
+                title="The first submitted input freezes this workflow for the Chat"
+                value={state.workflowId}
+                disabled={
+                  chat.lockedWorkflow ||
+                  chat.recoveryPending ||
+                  commandPending ||
+                  visibleWorkflowOptions.length === 0
+                }
+                onChange={(event) => {
+                  edit({ workflowId: event.target.value });
+                  onWorkflowChange?.(event.target.value);
+                }}
+              >
+                {visibleWorkflowOptions.length === 0 && (
+                  <option value="">No workflows available</option>
+                )}
+                {visibleWorkflowOptions.map((workflow) => (
+                  <option key={workflow.id} value={workflow.id}>
+                    {workflow.name}
+                  </option>
+                ))}
+                {state.workflowId !== "" &&
+                  !visibleWorkflowOptions.some(
+                    (workflow) => workflow.id === state.workflowId,
+                  ) && <option value={state.workflowId}>{state.workflowId}</option>}
+              </select>
+            </label>
+            <label>
+              Project
+              <select
+                aria-label="Project for the first Chat input"
+                title="The first submitted input resolves and freezes this saved project workspace; choose No project for an unscoped Chat"
+                value={selectedProjectId ?? ""}
+                disabled={
+                  chat.lockedWorkflow || chat.recoveryPending || commandPending
+                }
+                onChange={(event) => {
+                  if (event.target.value === createProjectOptionValue) {
+                    setCreateProjectOpen(true);
+                    return;
+                  }
+                  edit({
+                    projectId:
+                      event.target.value === "" ? null : event.target.value,
+                  });
+                }}
+              >
+                <option value="">No project</option>
+                {frozenProjectMissing && chat.projectId !== null && (
+                  <option value={chat.projectId}>{chat.scope}</option>
+                )}
+                {createdProjects
+                  .filter(
+                    (created) =>
+                      !projects.some(
+                        (project) => project.projectId === created.projectId,
+                      ),
+                  )
+                  .map((created) => (
+                    <option key={created.projectId} value={created.projectId}>
+                      {created.name}
+                    </option>
+                  ))}
+                {projects.map((project) => (
+                  <option key={project.projectId} value={project.projectId}>
+                    {project.name}
+                  </option>
+                ))}
+                {onCreateProject !== undefined && (
+                  <option value={createProjectOptionValue}>
+                    Create New Project…
+                  </option>
+                )}
+              </select>
+            </label>
+          </>
+        )}
+        {(residentBound || chat.lockedWorkflow) && (
           <span
             className="workflow-lock"
-            title="The workflow is immutable after the first input"
+            title={
+              residentBound
+                ? "A Resident always runs the workflow recorded when it was created"
+                : "The workflow is immutable after the first input"
+            }
           >
-            ▣ Workflow locked
+            {residentBound ? "▣ Resident workflow" : "▣ Workflow locked"}
           </span>
         )}
         <span className="queue-count">{chat.queuedInputs.length} queued</span>

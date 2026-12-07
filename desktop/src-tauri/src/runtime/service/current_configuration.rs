@@ -35,6 +35,10 @@ impl DesktopRuntime {
         &self,
         context: &FrozenChatExecutionContextV1,
     ) -> Result<CurrentPassConfigurationV1, String> {
+        // The stream's own mode decides, so a Chat and a Resident using the same
+        // document are resolved differently: only the Resident refuses a
+        // human-in-the-loop node or tool.
+        let resident = self.is_resident_chat(context.identity.chat_id.as_str())?;
         let stored = self.documents.workflow_snapshot_for(&context.workflow_id);
         let live_entry_usable = !stored.document.is_null()
             && stored.editable
@@ -79,23 +83,37 @@ impl DesktopRuntime {
             super::super::workflow_capabilities::warn(&mut fallback.document, reason);
             fallback
         };
-        workflow.document = mcp_selection::expand_server_selections(
-            &workflow.document,
-            self.documents.settings(),
-        )
-        .map_err(|error| {
-            format!(
-                "workflow '{}' MCP selections could not be expanded: {error}",
-                context.workflow_id
-            )
-        })?;
+        workflow.document =
+            mcp_selection::expand_server_selections(&workflow.document, self.documents.settings())
+                .map_err(|error| {
+                    format!(
+                        "workflow '{}' MCP selections could not be expanded: {error}",
+                        context.workflow_id
+                    )
+                })?;
+        // A saved workflow edited after the Resident existed can acquire an
+        // approval node. Refuse the pass before it runs: no model can act on a
+        // document the Resident may never execute, so this is a configuration
+        // refusal, never a pass that parks waiting for a person.
+        if resident {
+            super::super::resident::reject_approval_nodes(
+                &context.workflow_id,
+                &workflow.document,
+            )?;
+        }
         let (tools, warnings) = freeze_current_tools(
             &workflow.document,
             self.documents.settings(),
             &context.tools,
+            resident,
         );
-        for warning in warnings { super::super::workflow_capabilities::warn(&mut workflow.document, warning); }
-        super::super::workflow_capabilities::retain_available(&mut workflow.document, &tools.iter().map(|t| t.tool_id.clone()).collect::<Vec<_>>());
+        for warning in warnings {
+            super::super::workflow_capabilities::warn(&mut workflow.document, warning);
+        }
+        super::super::workflow_capabilities::retain_available(
+            &mut workflow.document,
+            &tools.iter().map(|t| t.tool_id.clone()).collect::<Vec<_>>(),
+        );
         Ok(CurrentPassConfigurationV1 {
             document: workflow.document,
             tools,
@@ -158,6 +176,7 @@ pub(super) fn freeze_current_tools(
     workflow: &Value,
     settings: &SettingsConfigurationV2,
     frozen: &[FrozenToolBindingV1],
+    resident: bool,
 ) -> (Vec<FrozenToolBindingV1>, Vec<String>) {
     let mut seen = BTreeSet::new();
     let mut tools = Vec::new();
@@ -199,6 +218,7 @@ pub(super) fn freeze_current_tools(
             Err(error) => warnings.push(format!("Tool '{tool_id}' is unavailable: {error}")),
         }
     }
+    super::super::resident::retain_allowed(&mut tools, resident, &mut warnings);
     (tools, warnings)
 }
 

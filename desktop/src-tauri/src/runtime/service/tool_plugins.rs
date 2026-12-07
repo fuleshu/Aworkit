@@ -53,14 +53,23 @@ impl DesktopRuntime {
         for frozen in &context.mcp_configurations {
             let result = (|| {
                 let prepared = prepare_mcp_server(&frozen.server, &frozen.credentials)?;
-                let expected = context.mcp_manifests.get(&frozen.server.id)
+                let expected = context
+                    .mcp_manifests
+                    .get(&frozen.server.id)
                     .ok_or("Frozen MCP connection has no matching manifest")?;
                 if prepared.manifest.binding_hash != expected.binding_hash {
-                    return Err(format!("Frozen MCP connection '{}' changed", frozen.server.name));
+                    return Err(format!(
+                        "Frozen MCP connection '{}' changed",
+                        frozen.server.name
+                    ));
                 }
                 Ok::<_, String>(McpRunServerPreparationV1 {
-                    manifest: expected.clone(), endpoint: prepared.endpoint,
-                    materialization: materialize_bindings(&mut self.credentials, &prepared.secret_bindings)?,
+                    manifest: expected.clone(),
+                    endpoint: prepared.endpoint,
+                    materialization: materialize_bindings(
+                        &mut self.credentials,
+                        &prepared.secret_bindings,
+                    )?,
                 })
             })();
             match result {
@@ -68,10 +77,21 @@ impl DesktopRuntime {
                 Err(error) => warnings.push(error),
             }
         }
-        let snapshots = if preparations.is_empty() { Vec::new() } else {
-            match self.pipeline.prepare_mcp_sessions(&context.identity.run_id, &mut preparations) {
-                Ok((snapshots, notices)) => { warnings.extend(notices); snapshots },
-                Err(error) => { warnings.push(format!("MCP connections unavailable: {error}")); Vec::new() },
+        let snapshots = if preparations.is_empty() {
+            Vec::new()
+        } else {
+            match self
+                .pipeline
+                .prepare_mcp_sessions(&context.identity.run_id, &mut preparations)
+            {
+                Ok((snapshots, notices)) => {
+                    warnings.extend(notices);
+                    snapshots
+                }
+                Err(error) => {
+                    warnings.push(format!("MCP connections unavailable: {error}"));
+                    Vec::new()
+                }
             }
         };
         let mut definitions = BTreeMap::new();

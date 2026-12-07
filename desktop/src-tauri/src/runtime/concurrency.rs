@@ -117,5 +117,5 @@ pub(crate) fn is_navigation(action: &str) -> bool {
     matches!(
         action,
         "new_chat" | "select_chat" | "set_chat_pinned" | "delete_chat" | "fork"
-    )
+    ) || super::resident::is_resident_action(action)
 }

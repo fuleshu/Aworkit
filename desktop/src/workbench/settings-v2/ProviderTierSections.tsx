@@ -596,6 +596,24 @@ function ModelEditor({
           value={model.maxOutputTokens}
           onChange={(maxOutputTokens) => onChange({ ...model, maxOutputTokens })}
         />
+        <OptionalPrice
+          id={`${provider.id}-${model.id}-input-price`}
+          label="Input price (USD / 1M tokens)"
+          title="Price this model charges for input tokens. Residents use it to price each model call against their daily budget. Cached input tokens are counted at this same rate because there is no separate cached-token price. Leave it empty when you do not know the price: an unpriced model contributes nothing and the Resident reports that its ceiling cannot account for it."
+          value={model.inputUsdPerMillion}
+          onChange={(inputUsdPerMillion) =>
+            onChange({ ...model, inputUsdPerMillion })
+          }
+        />
+        <OptionalPrice
+          id={`${provider.id}-${model.id}-output-price`}
+          label="Output price (USD / 1M tokens)"
+          title="Price this model charges for output tokens. Only a complete pair prices a model: with one field empty the model stays unpriced rather than half-priced."
+          value={model.outputUsdPerMillion}
+          onChange={(outputUsdPerMillion) =>
+            onChange({ ...model, outputUsdPerMillion })
+          }
+        />
       </div>
       {model.contextWindow == null && (
         <p className="settings-field-help" role="status">
@@ -1023,6 +1041,12 @@ function mergeDiscoveredModels(
       maxOutputTokens:
         remote.maxOutputTokens ??
         (existing >= 0 ? result[existing]!.maxOutputTokens : null),
+      // Pricing is never discovered from a catalog: it stays whatever the user
+      // recorded, and a new model starts with no price at all.
+      inputUsdPerMillion:
+        existing >= 0 ? result[existing]!.inputUsdPerMillion : null,
+      outputUsdPerMillion:
+        existing >= 0 ? result[existing]!.outputUsdPerMillion : null,
       // Catalogs such as vLLM often omit modality metadata. Keep an explicit
       // saved Vision selection when refreshing that incomplete catalog.
       capabilities: [...new Set([...remote.capabilities, ...(existing >= 0 && result[existing]!.capabilities.includes("vision") ? ["vision"] : [])])],
@@ -1042,6 +1066,8 @@ function newModel(): ModelConfiguration {
     enabled: false,
     contextWindow: null,
     maxOutputTokens: null,
+    inputUsdPerMillion: null,
+    outputUsdPerMillion: null,
     capabilities: ["text", "tools"],
     parameters: {},
   };
@@ -1113,8 +1139,7 @@ function OptionalNumber({
   readonly title: string;
   readonly placeholder?: string;
   readonly value: number | null | undefined;
-  readonly onChange: (value: number | null) => void;
-}): React.JSX.Element {
+  readonly onChange: (value: number | null) => void;}): React.JSX.Element {
   return (
     <label className="settings-field" htmlFor={id}>
       {label}
@@ -1211,4 +1236,44 @@ function shortId(): string {
 function localId(scope: string): string {
   const random = globalThis.crypto?.randomUUID?.().replaceAll("-", "");
   return `${scope}.${random ?? `${Date.now()}${Math.random().toString(16).slice(2)}`}`;
+}
+
+/** An optional US-dollar price per million tokens.
+ *
+ * Prices are fractional and may legitimately be 0, so this is a decimal field
+ * with no minimum rather than the integer helper. An empty field means "no
+ * price", never 0.
+ */
+function OptionalPrice({
+  id,
+  label,
+  title,
+  value,
+  onChange,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly title: string;
+  readonly value: number | null | undefined;
+  readonly onChange: (value: number | null) => void;
+}): React.JSX.Element {
+  return (
+    <label className="settings-field" htmlFor={id}>
+      {label}
+      <input
+        id={id}
+        min={0}
+        placeholder="Not set"
+        step="any"
+        title={title}
+        type="number"
+        value={value ?? ""}
+        onChange={(event) =>
+          onChange(
+            event.target.value === "" ? null : Number(event.target.value),
+          )
+        }
+      />
+    </label>
+  );
 }

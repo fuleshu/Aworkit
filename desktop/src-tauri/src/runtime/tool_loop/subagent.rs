@@ -458,6 +458,7 @@ impl FileToolDispatcherV1 {
                 context: self.context.clone(),
                 run_events: self.run_events.clone(),
                 steering_node: None,
+                resident: false,
             };
             let agent = authority.child_instruction_context(&self.record.outer_invocation_id)?;
             return Ok((agent.node_id, agent.tool_ids));

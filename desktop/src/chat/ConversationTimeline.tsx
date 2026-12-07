@@ -47,6 +47,8 @@ interface ConversationTimelineProps {
   readonly subagentForCall?: (callId: string) => string | undefined;
   /** Opens or activates one child's conversation tab. */
   readonly onOpenSubagent?: (childId: string) => void;
+  /** Reveals the activity a Resident pass marker names as its result. */
+  readonly onShowResult?: (sequence: number) => void;
 }
 
 /** Virtualized semantic transcript; the complete ordered item list stays outside widget state. */
@@ -61,6 +63,7 @@ export function ConversationTimeline({
   onAction,
   subagentForCall,
   onOpenSubagent,
+  onShowResult,
 }: ConversationTimelineProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToEnd = useRef(true);
@@ -226,6 +229,7 @@ export function ConversationTimeline({
                 onAction={onAction}
                 subagentChildId={subagentChildIdFor(item, subagentForCall)}
                 onOpenSubagent={onOpenSubagent}
+                onShowResult={onShowResult}
               />
             </div>
           );
@@ -245,6 +249,7 @@ export function TimelineCard({
   onAction,
   subagentChildId,
   onOpenSubagent,
+  onShowResult,
 }: {
   readonly card: ReturnType<typeof toConversationCard>;
   readonly item: TimelineItem;
@@ -255,9 +260,19 @@ export function TimelineCard({
   readonly onAction: ConversationTimelineProps["onAction"];
   readonly subagentChildId?: string;
   readonly onOpenSubagent?: (childId: string) => void;
+  readonly onShowResult?: (sequence: number) => void;
 }): React.JSX.Element {
   if (metadataOf(item).feedStatus === true)
     return <FeedStatus item={item} selected={selected} onSelect={onSelect} />;
+  if (item.kind === "resident")
+    return (
+      <ResidentMarker
+        item={item}
+        selected={selected}
+        onSelect={onSelect}
+        onShowResult={onShowResult}
+      />
+    );
   if (isModelCallSpan(item))
     return (
       <ModelCallBlock
@@ -627,8 +642,72 @@ export function TimelineCard({
   );
 }
 
+/**
+ * One Resident pass boundary or system fact, drawn as a compact row.
+ *
+ * It is a divider, not a card: the pass's own messages, tool calls and answer
+ * stay the transcript's content. Every marker is still selectable, so its
+ * exact committed payload is one click away in Run details, and a finished
+ * pass links the activity range its result occupies.
+ */
+function ResidentMarker({
+  item,
+  selected,
+  onSelect,
+  onShowResult,
+}: {
+  readonly item: TimelineItem;
+  readonly selected: boolean;
+  readonly onSelect: (id: string) => void;
+  readonly onShowResult?: (sequence: number) => void;
+}): React.JSX.Element {
+  const fact = metadataOf(item);
+  const marker =
+    fact.residentMarker === "pass-started"
+      ? "start"
+      : fact.residentMarker === "pass-finished"
+        ? "finish"
+        : "system";
+  const resultSequence =
+    typeof fact.resultSequenceStart === "number"
+      ? fact.resultSequenceStart
+      : undefined;
+  const body = item.body ?? "";
+  return (
+    <div
+      aria-label={`${item.title}${body === "" ? "" : `: ${body}`}`}
+      className={`resident-marker resident-marker--${marker}${selected ? " selected" : ""}`}
+      role="group"
+    >
+      <span className="resident-marker-time">{item.createdAt}</span>
+      <strong className="resident-marker-title">{item.title}</strong>
+      {body !== "" && <span className="resident-marker-body">{body}</span>}
+      <span className={`status ${item.status ?? ""}`}>{item.status}</span>
+      <span className="resident-marker-actions">
+        {resultSequence !== undefined && onShowResult !== undefined && (
+          <button
+            type="button"
+            title="Open the activity this pass produced in Run details"
+            onClick={() => onShowResult(resultSequence)}
+          >
+            Show result
+          </button>
+        )}
+        <button
+          type="button"
+          title={`Show Run details for ${item.title}`}
+          onClick={() => onSelect(item.id)}
+        >
+          Details
+        </button>
+      </span>
+    </div>
+  );
+}
+
 function estimate(item: TimelineItem | undefined): number {
   if (item?.kind === "plan" || item?.kind === "todo" || item?.kind === "goal") return 168;
+  if (item?.kind === "resident") return item.body === undefined || item.body === "" ? 34 : 52;
   if (item !== undefined && isModelCallSpan(item)) return 220;
   if (item?.kind === "message") return 92;
   if (item?.kind === "subagent") return 96;

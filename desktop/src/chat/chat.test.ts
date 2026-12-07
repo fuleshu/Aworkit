@@ -17,7 +17,7 @@ import {
   normalizeRuntimeSnapshot,
   PreviewChatCorePort,
 } from "./corePort";
-import type { ChatProjection } from "./types";
+import type { ChatIntent, ChatProjection } from "./types";
 import { bundledDefaultWorkflowId } from "../workbench/bundledWorkflows";
 
 const draftChat: ChatProjection = {
@@ -86,8 +86,45 @@ describe("Milestone 08 Chat and Run details experience", () => {
     ).toEqual({ input: "again" });
   });
 
-  it("projects an approval decision into the native payload", () => {
+  it("projects Run now as an optional prompt and nothing else", () => {
     expect(
+      chatIntentPayload({
+        type: "resident_run_now",
+        commandId: "chat.run-now",
+        targetId: "chat.resident",
+      }),
+    ).toEqual({});
+    expect(
+      chatIntentPayload({
+        type: "resident_run_now",
+        commandId: "chat.run-now",
+        targetId: "chat.resident",
+        prompt: "  Sweep the inbox  ",
+      }),
+    ).toEqual({ prompt: "  Sweep the inbox  " });
+    // A blank prompt is "no prompt supplied"; the core renders its default.
+    expect(
+      chatIntentPayload({
+        type: "resident_run_now",
+        commandId: "chat.run-now",
+        targetId: "chat.resident",
+        prompt: "   ",
+      }),
+    ).toEqual({});
+  });
+
+  it("projects Restart as an empty payload addressed to one Resident", () => {
+    const intent: ChatIntent = {
+      type: "resident_restart",
+      commandId: "chat.restart",
+      targetId: "chat.resident",
+    };
+    // The core copies the configuration itself; the UI sends only the target.
+    expect(chatIntentPayload(intent)).toEqual({});
+    expect(chatIntentTargetId(intent)).toBe("chat.resident");
+  });
+
+  it("projects an approval decision into the native payload", () => {    expect(
       chatIntentPayload({
         type: "approval",
         commandId: "chat.approval",

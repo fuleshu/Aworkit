@@ -314,15 +314,39 @@ async fn desktop_command(
     cancellation: tauri::State<'_, WorkflowCancellationController>,
     command: UiCommandInput,
 ) -> Result<UiCommandReceipt, String> {
-    let stop_command_id = if command.action == "cancel" {
-        let target = command
-            .target_id
-            .as_deref()
-            .ok_or_else(|| "Stop requires the exact active Chat target".to_owned())?;
-        cancellation.request_stop(target, &command.command_id)?;
-        Some(command.command_id.clone())
-    } else {
-        None
+    // Resident stops take effect inside the command itself: the handler knows
+    // the durable Resident state, so it signals only a pass that is running and
+    // resolves any marker no pass claimed. Only the ordinary Chat cancel needs
+    // an out-of-band signal before the command waits behind the pass.
+    let stop_command_id = match command.action.as_str() {
+        "cancel" => {
+            let target = command
+                .target_id
+                .as_deref()
+                .ok_or_else(|| "Stop requires the exact active Chat target".to_owned())?;
+            cancellation.request_stop(target, &command.command_id)?;
+            Some(command.command_id.clone())
+        }
+        "resident_stop_all" => {
+            // Signal every Resident pass that is live — the durable row is
+            // running, or the Chat command registry holds an active command for
+            // a manual pass — through the same controller the ordinary Stop path
+            // uses, before the command takes the runtime lock. Idle Residents
+            // with no active command are only paused by the command, so no early
+            // marker is created for them. The command then resolves any marker
+            // whose pass settled in the meantime.
+            let host = Arc::clone(runtime.inner());
+            let live = tauri::async_runtime::spawn_blocking(move || {
+                host.lock()?.stop_all_resident_chat_ids()
+            })
+            .await
+            .map_err(|error| format!("resident stop-all worker failed: {error}"))??;
+            for chat_id in live {
+                cancellation.request_stop(&chat_id, &command.command_id)?;
+            }
+            None
+        }
+        _ => None,
     };
     let cancellation = cancellation.inner().clone();
     let runtime = Arc::clone(runtime.inner());
@@ -1092,6 +1116,7 @@ fn main() {
                 desktop_snapshot::desktop_snapshot,
                 desktop_snapshot::desktop_chat_snapshot,
                 desktop_snapshot::desktop_chat_events,
+                desktop_snapshot::desktop_resident_snapshot,
                 desktop_context_model,
                 desktop_command,
                 desktop_layout::desktop_layout,

@@ -181,6 +181,22 @@ impl LocalHistoryStore {
         self.path.as_ref()
     }
 
+    /// Returns the Resident operation handle over this store's connection.
+    ///
+    /// Resident state and its queue are operational rows in the same history
+    /// database. Sharing the connection lock keeps a Resident transition in the
+    /// same serialized writer discipline as the canonical event ledger; opening
+    /// a second SQLite connection is therefore unnecessary in the desktop
+    /// runtime.
+    #[must_use]
+    pub fn resident_store(&self) -> crate::residents::ResidentStore {
+        crate::residents::ResidentStore::from_shared(
+            Arc::clone(&self.path),
+            self.gate.clone(),
+            Arc::clone(&self.connection),
+        )
+    }
+
     /// Compatibility commit. The caller-supplied request digest is ignored and
     /// aggregate fencing is inferred from the current legacy stream semantics.
     pub fn commit(&self, batch: &CommitBatch) -> Result<CommitOutcome, StoreError> {
@@ -721,7 +737,18 @@ impl LocalHistoryStore {
             "DELETE FROM semantic_events WHERE chat_id = ?1",
             params![chat_id],
         )? as u64;
-        for dependents in ["attempts", "checkpoints", "delivery_outbox"] {
+        for dependents in [
+            "attempts",
+            "checkpoints",
+            "delivery_outbox",
+            // Resident rows reference the stream head, and the queue is the
+            // operational companion of a Resident Chat. Deleting a Chat must
+            // remove them before the head or the foreign key rejects the purge.
+            "residents",
+            "resident_sources",
+            "resident_queue",
+            "resident_usage",
+        ] {
             transaction.execute(
                 &format!("DELETE FROM {dependents} WHERE chat_id = ?1"),
                 params![chat_id],
@@ -1299,6 +1326,7 @@ fn validate_batch(batch: &CommitBatchV1) -> Result<(), StoreError> {
             return Err(StoreError::UnsupportedSchemaVersion(event.schema_version));
         }
         validate_text(&event.kind)?;
+        reject_credential_payload(&event.kind, &event.payload)?;
         if !event_ids.insert(event.event_id.as_str()) {
             return Err(StoreError::DuplicateEventInBatch);
         }
@@ -1338,6 +1366,37 @@ fn validate_batch(batch: &CommitBatchV1) -> Result<(), StoreError> {
 
 fn validate_id(value: &str) -> Result<(), StoreError> {
     stable(value.to_owned()).map(|_| ())
+}
+
+/// Rejects a committed event payload that carries a credential-bearing key.
+///
+/// Durable history may reference credentials only through opaque metadata such
+/// as `opaqueBindings`; a plaintext `credentials` object must never enter the
+/// ledger. The scan is recursive because a nested key is just as durable, and
+/// the error names the event kind and the offending key without echoing any
+/// value.
+fn reject_credential_payload(kind: &str, payload: &Value) -> Result<(), StoreError> {
+    match find_credential_key(payload) {
+        Some(key) => Err(StoreError::CredentialPayloadRejected {
+            event_kind: kind.to_owned(),
+            key,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn find_credential_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(object) => object.iter().find_map(|(key, nested)| {
+            if key.eq_ignore_ascii_case("credentials") {
+                Some(key.clone())
+            } else {
+                find_credential_key(nested)
+            }
+        }),
+        Value::Array(values) => values.iter().find_map(find_credential_key),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
+    }
 }
 
 fn validate_text(value: &str) -> Result<(), StoreError> {
@@ -1787,8 +1846,33 @@ pub enum StoreError {
     DuplicateOutboxInBatch,
     #[error("prepared artifact token is duplicated inside the commit batch")]
     DuplicateArtifactTokenInBatch,
+    #[error(
+        "event kind `{event_kind}` must not commit a credential-bearing key `{key}`; \
+         durable history references credentials only through opaque bindings"
+    )]
+    CredentialPayloadRejected { event_kind: String, key: String },
     #[error("local history contains an invalid stored numeric value")]
     InvalidStoredData,
+    #[error("Resident {chat_id}/{branch_id} does not exist")]
+    ResidentNotFound { chat_id: String, branch_id: String },
+    #[error("Resident {chat_id}/{branch_id} already exists")]
+    ResidentAlreadyExists { chat_id: String, branch_id: String },
+    #[error("Resident source {source_id} does not exist")]
+    ResidentSourceNotFound { source_id: String },
+    #[error("Resident queue item {item_id} does not exist")]
+    ResidentQueueItemNotFound { item_id: String },
+    #[error("Resident queue item {item_id} is not running")]
+    ResidentQueueItemNotRunning { item_id: String },
+    #[error("Resident queue is full at {limit} pending items")]
+    ResidentQueueFull { limit: u32 },
+    #[error("Resident prompt exceeds the {limit_bytes}-byte bound")]
+    ResidentPromptTooLarge { limit_bytes: usize },
+    #[error("Resident value is invalid for {field}: {reason}")]
+    ResidentInvalidValue { field: &'static str, reason: String },
+    #[error("Resident {chat_id} was already restarted and is superseded history")]
+    ResidentAlreadySuperseded { chat_id: String },
+    #[error("Resident source mapping is invalid: {reason}")]
+    ResidentSourceMappingInvalid { reason: String },
     #[error("semantic schema version {0} is unsupported for canonical writes")]
     UnsupportedSchemaVersion(u16),
     #[error("history commit was routed to the wrong canonical backend")]
@@ -1968,6 +2052,66 @@ mod tests {
         let pending = store.pending_outbox_v1(0, 8).expect("outbox");
         assert_eq!(pending.len(), 1);
         assert_ne!(pending[0].payload_hash, "");
+        drop(store);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn rejects_a_payload_that_carries_credentials() {
+        let (store, root) = store();
+        let mut accepted = batch(0);
+        accepted.events[0].payload = serde_json::json!({
+            "schemaVersion": 1,
+            "opaqueBindings": [{"credentialRef": "credential.selected", "revision": 1}],
+            "tool": {"id": "mcp.frozen"}
+        });
+        store
+            .commit(&accepted)
+            .expect("opaque credential references remain valid durable history");
+
+        let mut rejected = batch(1);
+        rejected.events[0].payload = serde_json::json!({
+            "schemaVersion": 1,
+            "credentials": {"token": "must-not-be-persisted"}
+        });
+        let error = store
+            .commit(&rejected)
+            .expect_err("a credential-bearing payload must be refused");
+        assert!(
+            matches!(
+                error,
+                StoreError::CredentialPayloadRejected {
+                    ref event_kind,
+                    ref key
+                } if event_kind == "input.accepted" && key == "credentials"
+            ),
+            "{error}"
+        );
+        assert!(
+            !error.to_string().contains("must-not-be-persisted"),
+            "the guard names the key but never echoes the value: {error}"
+        );
+        assert_eq!(
+            store.head_sequence("chat_01", "main").expect("head"),
+            Some(1),
+            "a refused commit writes nothing"
+        );
+
+        // A nested key is just as durable, so it is refused too.
+        let mut nested = batch(1);
+        nested.events[0].payload = serde_json::json!({
+            "schemaVersion": 1,
+            "tool": {"config": {"Credentials": {"token": "must-not-be-persisted"}}}
+        });
+        let error = store
+            .commit(&nested)
+            .expect_err("a nested credential-bearing key must be refused");
+        assert!(error.to_string().contains("`Credentials`"), "{error}");
+        assert_eq!(
+            store.head_sequence("chat_01", "main").expect("head"),
+            Some(1)
+        );
+
         drop(store);
         fs::remove_dir_all(root).expect("cleanup");
     }

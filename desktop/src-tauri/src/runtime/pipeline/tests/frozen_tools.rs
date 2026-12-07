@@ -368,6 +368,7 @@ fn captured_chat_continuation_adopts_the_current_document_without_widening_autho
             kind: original.provider.kind.clone(),
             base_url: original.provider.base_url.clone(),
             model: original.provider.model.clone(),
+            model_id: original.provider.model_id.clone(),
             request_timeout_seconds: original.provider.request_timeout_seconds,
             maximum_tool_output_bytes: original.provider.maximum_tool_output_bytes,
             credential: original

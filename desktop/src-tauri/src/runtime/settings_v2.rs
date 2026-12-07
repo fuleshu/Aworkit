@@ -822,6 +822,15 @@ pub struct ModelConfigurationV2 {
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<Value>,
+    /// Optional price in US dollars per one million input tokens.
+    ///
+    /// Only a complete pair prices a model: a model with one price and no other
+    /// is unpriced rather than half-priced. Pricing is never invented.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_million: Option<f64>,
+    /// Optional price in US dollars per one million output tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_million: Option<f64>,
     pub capabilities: Vec<String>,
     pub parameters: BTreeMap<String, Value>,
 }
@@ -845,6 +854,8 @@ impl ModelConfigurationV2 {
             ));
         }
         unique_symbols("model capability", &self.capabilities)?;
+        validate_price("inputUsdPerMillion", self.input_usd_per_million)?;
+        validate_price("outputUsdPerMillion", self.output_usd_per_million)?;
         validate_freeform(
             "model parameters",
             &Value::Object(to_json_map(&self.parameters)),
@@ -2870,6 +2881,17 @@ fn validate_label(label: &str, value: &str) -> Result<(), String> {
     validate_nonempty(label, value)
 }
 
+/// Rejects a price that could never be charged: it must be a real, finite,
+/// non-negative amount. An absent price stays absent — it is never defaulted.
+fn validate_price(label: &str, value: Option<f64>) -> Result<(), String> {
+    match value {
+        Some(value) if !value.is_finite() || value < 0.0 => Err(format!(
+            "{label} must be a finite, non-negative amount in US dollars per million tokens"
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn validate_nonempty(label: &str, value: &str) -> Result<(), String> {
     validate_bounded_text(label, value)?;
     if value.trim().is_empty() {
@@ -3029,6 +3051,8 @@ mod tests {
                 context_window: Some(32_768),
                 max_output_tokens: Some(4_096),
                 compaction: None,
+                input_usd_per_million: None,
+                output_usd_per_million: None,
                 capabilities: vec!["text".into(), "tools".into()],
                 parameters: BTreeMap::from([("reasoningEffort".into(), Value::from("medium"))]),
             }],
@@ -4419,5 +4443,60 @@ mod tests {
         let mut object = value.as_object().unwrap().clone();
         object.insert("unexpected".into(), Value::Bool(true));
         assert!(serde_json::from_value::<SettingsConfigurationV2>(Value::Object(object)).is_err());
+    }
+
+    #[test]
+    fn model_prices_are_optional_and_round_trip_without_inventing_a_value() {
+        let mut unpriced = configured();
+        unpriced.validate().expect("unpriced settings stay valid");
+        let document = serde_json::to_value(&unpriced).expect("serialise unpriced settings");
+        let model = &document["providers"][0]["models"][0];
+        assert!(
+            model.get("inputUsdPerMillion").is_none(),
+            "an absent price is omitted, never written as zero"
+        );
+        assert!(model.get("outputUsdPerMillion").is_none());
+        let restored: SettingsConfigurationV2 =
+            serde_json::from_value(document).expect("restore unpriced settings");
+        assert_eq!(restored.providers[0].models[0].input_usd_per_million, None);
+        assert_eq!(restored.providers[0].models[0].output_usd_per_million, None);
+
+        let mut priced = configured();
+        priced.providers[0].models[0].input_usd_per_million = Some(3.0);
+        priced.providers[0].models[0].output_usd_per_million = Some(15.0);
+        priced.validate().expect("a priced model is valid");
+        let document = serde_json::to_value(&priced).expect("serialise priced settings");
+        let model = &document["providers"][0]["models"][0];
+        assert_eq!(model["inputUsdPerMillion"], Value::from(3.0));
+        assert_eq!(model["outputUsdPerMillion"], Value::from(15.0));
+        let restored: SettingsConfigurationV2 =
+            serde_json::from_value(document).expect("restore priced settings");
+        assert_eq!(restored.providers[0].models[0].input_usd_per_million, Some(3.0));
+        assert_eq!(
+            restored.providers[0].models[0].output_usd_per_million,
+            Some(15.0)
+        );
+    }
+
+    #[test]
+    fn a_negative_or_non_finite_model_price_is_rejected() {
+        for price in [-0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut settings = configured();
+            settings.providers[0].models[0].input_usd_per_million = Some(price);
+            settings.providers[0].models[0].output_usd_per_million = Some(1.0);
+            assert!(
+                settings.validate().is_err(),
+                "price {price} must be rejected"
+            );
+        }
+        for price in [-1.0, f64::NAN] {
+            let mut settings = configured();
+            settings.providers[0].models[0].input_usd_per_million = Some(1.0);
+            settings.providers[0].models[0].output_usd_per_million = Some(price);
+            assert!(
+                settings.validate().is_err(),
+                "output price {price} must be rejected"
+            );
+        }
     }
 }

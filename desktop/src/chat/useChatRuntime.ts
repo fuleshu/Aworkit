@@ -336,7 +336,19 @@ export function useChatRuntime(
       // question, so it is never gated on this projection's optimism: the core
       // validates it against the durable question and enforces exactly-once, and
       // a stale or unhappy projection must not swallow what the user chose.
-      if (current === null || (stale && !stopping && !replacesSelectedChat(intent) && intent.type !== "question")) return false;
+      //
+      // Creating a Resident also replaces the selected stream - the core selects
+      // the new Resident - but it still requires a fresh projection: the other
+      // replacing intents only change what is on screen.
+      const preservesStaleAccess = SELECTS_EXISTING_SURFACE.has(intent.type);
+      if (
+        current === null ||
+        (stale &&
+          !stopping &&
+          !preservesStaleAccess &&
+          intent.type !== "question")
+      )
+        return false;
       const navigation = replacesSelectedChat(intent);
       if (navigatingRef.current && !navigation && !stopping) return false;
       const chatId = intent.targetId ?? current.chat.chatId;
@@ -350,6 +362,10 @@ export function useChatRuntime(
         if (intent.type === "select_chat" && entry) {
           setSnapshot({ ...current, contextModel: null, evidence: [], events: [], subagents: [], chat: {
             ...current.chat, chatId: entry.chatId, runId: entry.runId, title: entry.title,
+            // The stream's own mode travels with the row, so the optimistic
+            // shell is already a Resident shell (or an ordinary one) and no
+            // Resident read is issued against the wrong kind of Chat.
+            mode: entry.mode ?? "chat",
             scope: entry.projectName ?? "No project", projectId: entry.projectId, workflowId: null, workflowName: null,
             branch: null, recoveryPending: false, phase: entry.phase, queuedInputs: [],
           } });
@@ -457,10 +473,29 @@ export function useChatRuntime(
 }
 
 function replacesSelectedChat(intent: ChatIntent): boolean {
-  return ["new_chat", "select_chat", "delete_chat", "fork"].includes(
-    intent.type,
-  );
+  return [
+    "new_chat",
+    "select_chat",
+    "delete_chat",
+    "fork",
+    "new_resident",
+    // Restart creates a new stream and the core selects it, so the workspace
+    // must follow the host's selection rather than keep the superseded Chat.
+    "resident_restart",
+  ].includes(intent.type);
 }
+
+/**
+ * The intents that only move the viewport, so a stale projection still lets the
+ * user navigate. `new_resident` is deliberately absent: creating a record needs
+ * a fresh projection even though it also replaces the selected stream.
+ */
+const SELECTS_EXISTING_SURFACE: ReadonlySet<string> = new Set([
+  "new_chat",
+  "select_chat",
+  "delete_chat",
+  "fork",
+]);
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

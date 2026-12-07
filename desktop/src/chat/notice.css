@@ -1,4 +1,10 @@
-.chat-compose-area { grid-row: 5; min-width: 0; }
+/*
+ * The compose area owns row 6 of `.chat-main`; that row is declared once in
+ * styles.css next to the other row assignments. Declaring it here as well once
+ * left it on row 5 and auto-placed it into an implicit column beside the
+ * timeline.
+ */
+.chat-compose-area { min-width: 0; }
 
 /* The one Chat-level notice card. A resumable interrupted reply and a terminal
    Run failure share this shell, so a hard stop never falls back to a separate,

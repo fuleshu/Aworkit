@@ -1992,6 +1992,7 @@ impl FileToolAuthorityRuntimeV1 {
             context,
             run_events,
             steering_node: None,
+            resident: false,
         }
     }
 
@@ -2263,6 +2264,9 @@ pub(crate) struct BoundFileToolAuthorityV1 {
     context: FrozenFileToolAuthorityContextV1,
     run_events: Arc<RunEventStream>,
     steering_node: Option<String>,
+    /// This pass belongs to an unattended Resident, so no capability may park
+    /// it waiting for a person.
+    resident: bool,
 }
 
 impl ModelToolInvocationPortV1 for BoundFileToolAuthorityV1 {
@@ -2489,6 +2493,15 @@ impl BoundFileToolAuthorityV1 {
         self.invoke_v1(outer_invocation_id, turn, call, cancellation)
     }
 
+    /// Marks this pass as an unattended Resident pass.
+    ///
+    /// The tool loop then refuses every capability that would suspend the Run
+    /// for a person, and compaction keeps each pass whole. A Chat never sets it.
+    pub(crate) fn with_resident(mut self, resident: bool) -> Self {
+        self.resident = resident;
+        self
+    }
+
     fn invoke_v1_with_delivery(
         &self,
         outer_invocation_id: &StableId,
@@ -2496,6 +2509,15 @@ impl BoundFileToolAuthorityV1 {
         call: &ModelToolCallV1,
         cancellation: &CancellationToken,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
+        // A Resident has no user to answer. Even when a stale frozen list, a
+        // restored continuation or a delegation still offers the capability,
+        // the call settles as a reported tool error the model can act on: it
+        // never suspends the pass and never ends it.
+        if self.resident && super::resident::is_forbidden_capability(&call.capability_id) {
+            return Err(invalid_tool(&super::resident::capability_refusal(
+                &call.capability_id,
+            )));
+        }
         let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call, None)?;
         let proposal_id = proposal.proposal_id.clone();
         let decision = broker

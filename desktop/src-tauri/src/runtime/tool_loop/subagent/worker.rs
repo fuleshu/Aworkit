@@ -68,6 +68,9 @@ pub(super) fn execute_child_turns(
             context: request.context,
             run_events: request.run_events,
             steering_node: None,
+            // A child never receives a question or delegation capability, and
+            // its own port refuses them before this authority is reached.
+            resident: false,
         },
         job: request.job,
         observer,

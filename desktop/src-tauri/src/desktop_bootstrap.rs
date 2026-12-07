@@ -65,7 +65,12 @@ pub fn start(app: &tauri::AppHandle, root: PathBuf) {
             if let Err(error) = crate::desktop_layout::restore_window_layout(&app, &layout) {
                 eprintln!("aworkit: could not restore window placement: {error}");
             }
-            Ok(Arc::new(Mutex::new(runtime)))
+            let runtime = Arc::new(Mutex::new(runtime));
+            // The Resident supervisor is the only dispatcher of resident
+            // passes. It recovers crash residue before its first tick and then
+            // pumps queued prompts; nothing else in the application dequeues.
+            aworkit_desktop::runtime::ResidentSupervisor::start(Arc::clone(&runtime));
+            Ok(runtime)
         })();
         if let Err(error) = &result {
             eprintln!("aworkit: startup failed: {error}");

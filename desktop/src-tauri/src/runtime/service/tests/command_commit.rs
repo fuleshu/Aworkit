@@ -166,7 +166,10 @@ fn one_deduplication_key_cannot_carry_two_different_commits() {
             "command.fixture",
             "hash.two",
             head,
-            vec![("message.assistant", json!({"createdAt":"2","body":"answer"}))],
+            vec![(
+                "message.assistant",
+                json!({"createdAt":"2","body":"answer"}),
+            )],
         )
         .unwrap_err();
     // The failure mode the ledger recorded: the second commit is refused, so the

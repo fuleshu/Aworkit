@@ -189,7 +189,13 @@ pub struct WorkflowProviderBindingV1 {
     /// Exact installed provider protocol kind.
     pub kind: String,
     pub base_url: String,
+    /// The provider's own model identifier sent on the wire.
     pub model: String,
+    /// The Settings model id this route resolved, when the core knows it.
+    ///
+    /// It is the key of the per-model pricing a Resident's daily accounting
+    /// uses, so model usage evidence names the same model Settings prices.
+    pub model_id: Option<String>,
     pub request_timeout_seconds: u64,
     pub maximum_tool_output_bytes: usize,
     /// Opaque metadata only. The secret value remains in the platform store.
@@ -231,6 +237,11 @@ pub struct WorkflowExecutionRequestV1 {
     pub messages: Vec<WorkflowMessageV1>,
     pub now_epoch_millis: u64,
     pub deadline_epoch_millis: u64,
+    /// A Resident pass runs unattended: no user is present to answer a question,
+    /// approve a step or pick a file. The tool loop refuses a capability that
+    /// would suspend for one, and compaction keeps every pass whole. A Chat is
+    /// unchanged.
+    pub resident: bool,
     pub budget: WorkerBudgetV1,
     /// Core-attested MCP manifests frozen with the Run so the dispatcher can
     /// open exact sessions on demand. Empty for tool sets without MCP.
@@ -265,6 +276,7 @@ impl WorkflowExecutionRequestV1 {
             maximum_timeout_recoveries: 0,
             workflow_snapshot: Value::Null,
             messages,
+            resident: false,
             now_epoch_millis,
             deadline_epoch_millis: NO_AGGREGATE_RUN_DEADLINE_EPOCH_MILLIS,
             mcp_servers: Vec::new(),
@@ -971,7 +983,10 @@ impl WorkflowExecutionPipeline {
             .map_err(WorkflowPipelineError::Store)?;
         run_events.capability_warnings(&prepared.worker_proposal.payload["config"]["workflow"])
             .map_err(WorkflowPipelineError::Store)?;
-        let model_observer = Arc::new(ModelRunEventObserver::new(run_events.clone()));
+        let model_observer = Arc::new(ModelRunEventObserver::for_model(
+            run_events.clone(),
+            prepared.provider.model_id.clone(),
+        ));
         let gateway = Arc::new(
             FrozenModelGateway::new(
                 compaction_provider::providers(
@@ -1453,6 +1468,7 @@ impl WorkflowExecutionPipeline {
                 .map(|manifest| (manifest.server_id.to_string(), manifest.clone()))
                 .collect(),
             deadline_epoch_millis: request.deadline_epoch_millis,
+            resident: request.resident,
         };
         enforce_serialized_bound(
             &prepared,
@@ -1523,6 +1539,10 @@ struct StoredProviderBindingV1 {
     kind: String,
     base_url: String,
     model: String,
+    /// The Settings model id this route resolved. Absent on records written
+    /// before model usage was attributed, which simply price nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_id: Option<String>,
     #[serde(default)]
     parameters: BTreeMap<String, Value>,
     #[serde(
@@ -1618,6 +1638,10 @@ struct PreparedExecutionRecordV1 {
     #[serde(default)]
     agent_token_id: Option<StableId>,
     deadline_epoch_millis: u64,
+    /// Whether this pass belongs to an unattended Resident. Absent in every
+    /// record written before Residents existed, which decodes as a Chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resident: bool,
 }
 
 impl PreparedExecutionRecordV1 {
@@ -2330,7 +2354,10 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
             .map_err(WorkflowPipelineError::Store)?;
         run_events.capability_warnings(&envelope.payload["config"]["workflow"])
             .map_err(WorkflowPipelineError::Store)?;
-        let model_observer = Arc::new(ModelRunEventObserver::new(run_events.clone()));
+        let model_observer = Arc::new(ModelRunEventObserver::for_model(
+            run_events.clone(),
+            self.prepared.provider.model_id.clone(),
+        ));
         let gateway = Arc::new(
             FrozenModelGateway::new(
                 compaction_provider::providers(
@@ -2400,7 +2427,8 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                     cancellation: cancellation.clone(),
                 },
                 run_events.clone(),
-            ).with_steering_node(stopped.as_ref().map(|state| state.node_id.clone()));
+            ).with_steering_node(stopped.as_ref().map(|state| state.node_id.clone()))
+                .with_resident(self.prepared.resident);
             let compiled = compile_graph_pass(&workflow, &self.prepared.tool_bindings)
                 .map_err(|error| WorkflowPipelineError::InvalidInput(error))?;
             let graph_observer = |activity: &GraphNodeActivityV1| {
@@ -4363,6 +4391,7 @@ mod tests {
                 kind: "openai_compatible".to_owned(),
                 base_url: "http://127.0.0.1:9876/v1".to_owned(),
                 model: "test-model".to_owned(),
+                model_id: Some("model.test".to_owned()),
                 request_timeout_seconds: 300,
                 maximum_tool_output_bytes: 512 * 1024,
                 credential: Some(metadata),

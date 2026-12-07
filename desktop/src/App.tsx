@@ -120,6 +120,8 @@ function DesktopApp({ adapters, managementRepairCorePort, store }: AppProps & { 
   }, [layoutPort]);
   const [collapsed, setCollapsed] = useState(false);
   const [newChatRequest, setNewChatRequest] = useState(0);
+  const [newResidentRequest, setNewResidentRequest] = useState(0);
+  const [stopAllResidentsRequest, setStopAllResidentsRequest] = useState(0);
   const [historyActionRequest, setHistoryActionRequest] =
     useState<ChatHistoryActionRequest | null>(null);
   const historyActionSequence = useRef(0);
@@ -320,6 +322,24 @@ function DesktopApp({ adapters, managementRepairCorePort, store }: AppProps & { 
               navigate("chat", () => requestHistoryAction("delete_chat", chatId));
             });
         }}
+        onNewResident={() =>
+          navigate("chat", () =>
+            setNewResidentRequest((request) => request + 1),
+          )
+        }
+        onStopAllResidents={() => {
+          void adapters.nativePresentation
+            .confirm(
+              "Stop all Residents?",
+              "Cancel every running Resident pass and pause every Resident. Pending prompts stay in their queues.",
+            )
+            .then((confirmed) => {
+              if (!confirmed) return;
+              navigate("chat", () =>
+                setStopAllResidentsRequest((request) => request + 1),
+              );
+            });
+        }}
       />
       <PaneSplitter
         value={navigationWidth}
@@ -354,6 +374,14 @@ function DesktopApp({ adapters, managementRepairCorePort, store }: AppProps & { 
                   active={route === "chat"}
                   onReveal={after => navigate("chat", after)}
                   newChatRequest={newChatRequest}
+                  newResidentRequest={newResidentRequest}
+                  stopAllResidentsRequest={stopAllResidentsRequest}
+                  confirm={(title, body) =>
+                    adapters.nativePresentation.confirm(title, body)
+                  }
+                  notify={(title, body) =>
+                    void adapters.nativePresentation.notify(title, body)
+                  }
                   historyActionRequest={historyActionRequest}
                   libraryPort={workflowLibraryPort}
                   libraryRevision={libraryRevision}

@@ -18,9 +18,9 @@ fn fixture() -> (Value, SettingsConfigurationV2) {
             args: vec![],
             cwd: None,
             env: vec![],
-        
-                                                     environment: Default::default(),
-                                                 },
+
+            environment: Default::default(),
+        },
         tools: ["read", "write", "disabled"]
             .into_iter()
             .map(|name| McpToolConfiguration {
@@ -72,7 +72,7 @@ fn frozen_mcp_aliases_are_readable_and_derived_from_the_configured_server_name()
         definitions["mcp://adashi/read"].definition.name,
         "adashi_read"
     );
-    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     let read = frozen
         .tools
         .iter()
@@ -90,7 +90,8 @@ fn frozen_mcp_aliases_are_readable_and_derived_from_the_configured_server_name()
 }
 
 #[test]
-fn later_catalog_changes_apply_only_to_new_resolutions() {    let (workflow, mut settings) = fixture();
+fn later_catalog_changes_apply_only_to_new_resolutions() {
+    let (workflow, mut settings) = fixture();
     let frozen = expand_server_selections(&workflow, &settings).unwrap();
     settings.mcp_servers[0].tools[2].enabled = true;
     let next = expand_server_selections(&workflow, &settings).unwrap();
@@ -116,13 +117,26 @@ fn unavailable_selections_warn_and_preserve_other_tools() {
     for state in 0..4 {
         match state {
             0 => settings.mcp_servers[0].enabled = false,
-            1 => { settings.mcp_servers[0].enabled = true; for tool in &mut settings.mcp_servers[0].tools { tool.enabled = false; } },
+            1 => {
+                settings.mcp_servers[0].enabled = true;
+                for tool in &mut settings.mcp_servers[0].tools {
+                    tool.enabled = false;
+                }
+            }
             2 => settings.mcp_servers[0].tools.clear(),
             _ => settings.mcp_servers.clear(),
         }
         let resolved = expand_server_selections(&workflow, &settings).unwrap();
-        assert_eq!(resolved["nodes"][0]["configuration"]["toolIds"], json!(["tool.todo"]));
-        assert!(!resolved["capabilityWarnings"].as_array().unwrap().is_empty());
+        assert_eq!(
+            resolved["nodes"][0]["configuration"]["toolIds"],
+            json!(["tool.todo"])
+        );
+        assert!(
+            !resolved["capabilityWarnings"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(resolved["nodes"][1], workflow["nodes"][1]);
     }
 }
@@ -132,34 +146,67 @@ fn names_resolve_across_computers_and_exports_remove_source_ids() {
     let (workflow, mut linux) = fixture();
     linux.mcp_servers[0].id = "mcp.linux-guid".into();
     let mut original = workflow.clone();
-    original["nodes"][0]["configuration"]["toolIds"] = json!(["tool.todo", "mcp:mcp.linux-guid", "mcp://mcp.linux-guid/read"]);
+    original["nodes"][0]["configuration"]["toolIds"] = json!([
+        "tool.todo",
+        "mcp:mcp.linux-guid",
+        "mcp://mcp.linux-guid/read"
+    ]);
     original["nodes"][1]["configuration"]["toolId"] = json!("mcp://mcp.linux-guid/read");
     original["extension"] = json!({"opaque":"mcp:mcp.linux-guid"});
     let portable = crate::runtime::workflow_capabilities::portable_document(&original, &linux);
-    assert_eq!(portable["nodes"][0]["configuration"]["toolIds"], json!(["tool.todo", "mcp:Adashi", "mcp://Adashi/read"]));
+    assert_eq!(
+        portable["nodes"][0]["configuration"]["toolIds"],
+        json!(["tool.todo", "mcp:Adashi", "mcp://Adashi/read"])
+    );
     assert_eq!(portable["extension"], original["extension"]);
     let (_, mut windows) = fixture();
     windows.mcp_servers[0].id = "mcp.windows-guid".into();
     let resolved = expand_server_selections(&portable, &windows).unwrap();
-    assert_eq!(resolved["nodes"][0]["configuration"]["toolIds"], json!(["tool.todo", "mcp://mcp.windows-guid/read", "mcp://mcp.windows-guid/write"]));
-    assert_eq!(resolved["nodes"][1]["configuration"]["toolId"], "mcp://mcp.windows-guid/read");
+    assert_eq!(
+        resolved["nodes"][0]["configuration"]["toolIds"],
+        json!([
+            "tool.todo",
+            "mcp://mcp.windows-guid/read",
+            "mcp://mcp.windows-guid/write"
+        ])
+    );
+    assert_eq!(
+        resolved["nodes"][1]["configuration"]["toolId"],
+        "mcp://mcp.windows-guid/read"
+    );
     assert!(resolved.get("capabilityWarnings").is_none());
     for name in ["Adashi / α", "Adashi%20X", "Adashi (prod)!*'"] {
         windows.mcp_servers[0].name = name.into();
         let named = crate::runtime::workflow_capabilities::portable_document(&resolved, &windows);
-        assert_eq!(expand_server_selections(&named, &windows).unwrap()["nodes"], resolved["nodes"]);
+        assert_eq!(
+            expand_server_selections(&named, &windows).unwrap()["nodes"],
+            resolved["nodes"]
+        );
         let mut group = named.clone();
         group["nodes"][0]["configuration"]["toolIds"] = json!([format!("mcp:{name}")]);
-        assert!(expand_server_selections(&group, &windows).unwrap().get("capabilityWarnings").is_none());
+        assert!(
+            expand_server_selections(&group, &windows)
+                .unwrap()
+                .get("capabilityWarnings")
+                .is_none()
+        );
     }
 }
 
 #[test]
 fn missing_tools_warn_without_substituting_other_servers() {
     let (mut workflow, settings) = fixture();
-    workflow["nodes"][0]["configuration"]["toolIds"] = json!(["mcp://Adashi/read", "mcp://adashi.other/write", "mcp://Adashi/missing", "tool.todo"]);
+    workflow["nodes"][0]["configuration"]["toolIds"] = json!([
+        "mcp://Adashi/read",
+        "mcp://adashi.other/write",
+        "mcp://Adashi/missing",
+        "tool.todo"
+    ]);
     let resolved = expand_server_selections(&workflow, &settings).unwrap();
-    assert_eq!(resolved["nodes"][0]["configuration"]["toolIds"], json!(["mcp://adashi/read", "tool.todo"]));
+    assert_eq!(
+        resolved["nodes"][0]["configuration"]["toolIds"],
+        json!(["mcp://adashi/read", "tool.todo"])
+    );
     assert_eq!(resolved["capabilityWarnings"].as_array().unwrap().len(), 2);
 }
 
@@ -167,13 +214,28 @@ fn missing_tools_warn_without_substituting_other_servers() {
 fn missing_builtin_and_live_mcp_definitions_do_not_abort_freeze() {
     let (_, settings) = fixture();
     let mut workflow = json!({"nodes":[{"id":"agent","type":"agent","configuration":{"instructions":"Continue the task.","toolIds":["tool.todo", "tool.uninstalled", "mcp://adashi/read"]}}]});
-    let frozen = freeze_graph_bindings(&workflow, &settings, &BTreeMap::new()).unwrap();
+    let frozen = freeze_graph_bindings(&workflow, &settings, &BTreeMap::new(), false).unwrap();
     assert_eq!(frozen.tools.len(), 1);
     assert_eq!(frozen.warnings.len(), 2);
-    for warning in frozen.warnings { crate::runtime::workflow_capabilities::warn(&mut workflow, warning); }
-    crate::runtime::workflow_capabilities::retain_available(&mut workflow, &frozen.tools.iter().map(|t| t.tool_id.clone()).collect::<Vec<_>>());
-    assert_eq!(workflow["nodes"][0]["configuration"]["toolIds"], json!(["tool.todo"]));
-    assert_eq!(workflow["nodes"][0]["configuration"]["instructions"], "Continue the task.");
+    for warning in frozen.warnings {
+        crate::runtime::workflow_capabilities::warn(&mut workflow, warning);
+    }
+    crate::runtime::workflow_capabilities::retain_available(
+        &mut workflow,
+        &frozen
+            .tools
+            .iter()
+            .map(|t| t.tool_id.clone())
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(
+        workflow["nodes"][0]["configuration"]["toolIds"],
+        json!(["tool.todo"])
+    );
+    assert_eq!(
+        workflow["nodes"][0]["configuration"]["instructions"],
+        "Continue the task."
+    );
 }
 
 #[test]
@@ -183,24 +245,41 @@ fn mcp_approval_choices_and_live_hints_are_frozen_with_the_tool_hash() {
         "configuration":{"toolIds":["mcp://adashi/read"]}}]});
     let mut definitions = preview_mcp_definitions(&workflow, &settings).unwrap();
     // Discovery, rather than the older saved catalog, supplies the runtime hints.
-    definitions.get_mut("mcp://adashi/read").unwrap().annotations = Some(aworkit_capability_host::McpToolAnnotationsV1 {
-        read_only_hint: Some(true), destructive_hint: Some(false),
+    definitions
+        .get_mut("mcp://adashi/read")
+        .unwrap()
+        .annotations = Some(aworkit_capability_host::McpToolAnnotationsV1 {
+        read_only_hint: Some(true),
+        destructive_hint: Some(false),
     });
-    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     let original = frozen.tools[0].tool_snapshot.clone();
-    assert_eq!(original.configuration["annotations"], json!({"readOnlyHint": true, "destructiveHint": false}));
+    assert_eq!(
+        original.configuration["annotations"],
+        json!({"readOnlyHint": true, "destructiveHint": false})
+    );
     assert!(!original.options.auto_approve);
     settings.mcp_servers[0].tools[0].options.auto_approve = true;
-    let next = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    let next = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     assert!(next.tools[0].tool_snapshot.options.auto_approve);
     assert_ne!(next.tools[0].tool_hash, frozen.tools[0].tool_hash);
     assert!(!frozen.tools[0].tool_snapshot.options.auto_approve);
-    let restored: BuiltInToolConfigurationV2 = serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
+    let restored: BuiltInToolConfigurationV2 =
+        serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
     assert_eq!(restored, original);
-    definitions.get_mut("mcp://adashi/read").unwrap().annotations = None;
-    let changed = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    definitions
+        .get_mut("mcp://adashi/read")
+        .unwrap()
+        .annotations = None;
+    let changed = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     assert_ne!(changed.tools[0].tool_hash, next.tools[0].tool_hash);
-    assert!(changed.tools[0].tool_snapshot.configuration.get("annotations").is_none());
+    assert!(
+        changed.tools[0]
+            .tool_snapshot
+            .configuration
+            .get("annotations")
+            .is_none()
+    );
 }
 
 #[test]
@@ -210,7 +289,7 @@ fn frozen_mcp_descriptions_are_not_invented_instructions_and_custom_options_surv
         "configuration":{"toolIds":["mcp://adashi/read","mcp://adashi/write"]}}]});
     settings.mcp_servers[0].tools[1].options.instructions = Some("Custom write guidance".into());
     let definitions = preview_mcp_definitions(&workflow, &settings).unwrap();
-    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    let frozen = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     assert!(frozen.tools[0].tool_snapshot.options.instructions.is_none());
     assert_eq!(
         frozen.tools[0].definition.as_ref().unwrap(),
@@ -222,7 +301,7 @@ fn frozen_mcp_descriptions_are_not_invented_instructions_and_custom_options_surv
     );
     let original_hash = frozen.tools[1].tool_hash.clone();
     settings.mcp_servers[0].tools[1].options.instructions = Some("Later setting".into());
-    let next = freeze_graph_bindings(&workflow, &settings, &definitions).unwrap();
+    let next = freeze_graph_bindings(&workflow, &settings, &definitions, false).unwrap();
     assert_ne!(next.tools[1].tool_hash, original_hash);
     assert_eq!(
         frozen.tools[1]

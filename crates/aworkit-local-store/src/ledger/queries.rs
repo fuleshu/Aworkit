@@ -51,7 +51,13 @@ impl LocalHistoryStore {
         let order = if newest_first { "DESC" } else { "ASC" };
         let limit = limit.clamp(1, 4096);
         let mut statement = connection.prepare(&format!("SELECT sequence,event_id,kind,payload FROM semantic_events WHERE chat_id=?1 AND branch_id=?2 AND sequence>?3 AND sequence<=?4 ORDER BY sequence {order} LIMIT ?5"))?;
-        let mut rows = statement.query(params![chat, branch, to_i64(after)?, to_i64(through)?, i64::from(limit)])?;
+        let mut rows = statement.query(params![
+            chat,
+            branch,
+            to_i64(after)?,
+            to_i64(through)?,
+            i64::from(limit)
+        ])?;
         let mut events = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = rows.next()? {

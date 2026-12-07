@@ -60,6 +60,9 @@ impl DesktopRuntime {
             images: self.images.clone(),
             documents: self.documents.clone(),
             history,
+            residents: self.residents.clone(),
+            watchers: self.watchers.clone(),
+            http: self.http.clone(),
             credentials: self
                 .credentials
                 .fork(&self.documents.settings().credentials)?,

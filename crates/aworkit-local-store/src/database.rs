@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::StoreError;
 
-pub(crate) const HISTORY_SCHEMA_VERSION: i32 = 3;
+pub(crate) const HISTORY_SCHEMA_VERSION: i32 = 6;
 
 pub(crate) fn open_history_database(path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = path.parent() {
@@ -35,6 +35,7 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
         "CREATE TABLE IF NOT EXISTS chat_streams (
              chat_id TEXT NOT NULL, branch_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '',
              head_sequence INTEGER NOT NULL, aggregate_version INTEGER NOT NULL DEFAULT 0,
+             mode TEXT NOT NULL DEFAULT 'chat',
              PRIMARY KEY (chat_id, branch_id)
          ) STRICT;
          CREATE TABLE IF NOT EXISTS semantic_events (
@@ -90,7 +91,59 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
          ) STRICT;
          CREATE TABLE IF NOT EXISTS store_state (
              key TEXT PRIMARY KEY, value TEXT NOT NULL
-         ) STRICT;",
+         ) STRICT;
+         -- Residents are Chats that are woken by trigger sources instead of
+         -- only by the composer. Operational queue rows and resident state
+         -- live here; the canonical conversation stays in semantic_events.
+         CREATE TABLE IF NOT EXISTS residents (
+             chat_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+             title TEXT NOT NULL, workflow_id TEXT NOT NULL, project_id TEXT,
+             state TEXT NOT NULL, pause_reason TEXT, pause_detail TEXT,
+             provider_failure_streak INTEGER NOT NULL DEFAULT 0,
+             daily_budget_micros INTEGER, provider_retry_limit INTEGER NOT NULL DEFAULT 10,
+             created_at_epoch_ms INTEGER NOT NULL, updated_at_epoch_ms INTEGER NOT NULL,
+             last_pass_started_at_epoch_ms INTEGER, last_pass_finished_at_epoch_ms INTEGER,
+             last_pass_outcome TEXT,
+             usage_cursor_sequence INTEGER NOT NULL DEFAULT 0,
+             budget_warning_day TEXT,
+             unpriced_usage INTEGER NOT NULL DEFAULT 0,
+             prompt TEXT,
+             PRIMARY KEY (chat_id, branch_id),
+             FOREIGN KEY (chat_id, branch_id) REFERENCES chat_streams(chat_id, branch_id)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS resident_sources (
+             source_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+             kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+             config TEXT NOT NULL DEFAULT '{}', prompt TEXT,
+             next_due_at_epoch_ms INTEGER, last_fired_at_epoch_ms INTEGER,
+             created_at_epoch_ms INTEGER NOT NULL,
+             FOREIGN KEY (chat_id, branch_id) REFERENCES chat_streams(chat_id, branch_id)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS resident_queue (
+             item_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+             source_id TEXT, origin TEXT NOT NULL, group_key TEXT,
+             prompt TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+             status TEXT NOT NULL, superseded_by TEXT, prompt_id TEXT, idempotency_key TEXT,
+             callback_url TEXT, created_at_epoch_ms INTEGER NOT NULL,
+             started_at_epoch_ms INTEGER, finished_at_epoch_ms INTEGER,
+             result_text TEXT, result_sequence_start INTEGER, result_sequence_end INTEGER,
+             error TEXT,
+             UNIQUE (chat_id, prompt_id), UNIQUE (chat_id, idempotency_key),
+             FOREIGN KEY (chat_id, branch_id) REFERENCES chat_streams(chat_id, branch_id)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS resident_usage (
+             chat_id TEXT NOT NULL, branch_id TEXT NOT NULL, local_day TEXT NOT NULL,
+             model_micros INTEGER NOT NULL DEFAULT 0, tool_micros INTEGER NOT NULL DEFAULT 0,
+             passes INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (chat_id, branch_id, local_day)
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS resident_queue_pending
+             ON resident_queue(chat_id, status, created_at_epoch_ms);
+         CREATE INDEX IF NOT EXISTS resident_queue_group
+             ON resident_queue(chat_id, branch_id, group_key, status)
+             WHERE group_key IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS resident_sources_owner
+             ON resident_sources(chat_id, branch_id);",
     )?;
 
     migrate_legacy_artifact_tables(connection)?;
@@ -100,6 +153,12 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
         "chat_streams",
         "run_id",
         "TEXT NOT NULL DEFAULT ''",
+    )?;
+    add_column_if_missing(
+        connection,
+        "chat_streams",
+        "mode",
+        "TEXT NOT NULL DEFAULT 'chat'",
     )?;
     add_column_if_missing(
         connection,
@@ -155,6 +214,40 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
         "created_at_epoch_ms",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    // Schema v5 adds the Resident accounting cursor and its per-day flags.
+    // The cursor is backfilled to the current head only when the column is
+    // first created, so an upgrade never prices the history a Resident already
+    // ran into today's ceiling.
+    let residents_before_usage_columns = table_columns(connection, "residents")?;
+    let usage_cursor_was_missing = !residents_before_usage_columns
+        .iter()
+        .any(|column| column == "usage_cursor_sequence");
+    add_column_if_missing(
+        connection,
+        "residents",
+        "usage_cursor_sequence",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_column_if_missing(connection, "residents", "budget_warning_day", "TEXT")?;
+    add_column_if_missing(
+        connection,
+        "residents",
+        "unpriced_usage",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    if usage_cursor_was_missing {
+        connection.execute_batch(
+            "UPDATE residents SET usage_cursor_sequence = COALESCE((
+                 SELECT chat_streams.head_sequence FROM chat_streams
+                 WHERE chat_streams.chat_id = residents.chat_id
+                   AND chat_streams.branch_id = residents.branch_id
+             ), 0);",
+        )?;
+    }
+    // Schema v6 adds the Resident's standing prompt. Existing rows keep NULL,
+    // which means "no standing prompt": every trigger keeps its own template or
+    // the deterministic default it used before the column existed.
+    add_column_if_missing(connection, "residents", "prompt", "TEXT")?;
 
     connection.execute_batch(
         "UPDATE chat_streams SET run_id = chat_id WHERE run_id = '';
@@ -179,7 +272,7 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
              WHERE json_extract(payload, '$.subagentChildId') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS prepared_artifacts_age
              ON prepared_artifacts(finalized_event_id, prepared_at_epoch_ms);
-         PRAGMA user_version = 3;",
+         PRAGMA user_version = 6;",
     )?;
     Ok(())
 }
@@ -362,6 +455,128 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_a_v3_database_in_place_and_keeps_chat_mode() {
+        let path = path("v3-residents");
+        let v3 = Connection::open(&path).expect("v3");
+        v3.execute_batch(
+            "CREATE TABLE chat_streams (
+               chat_id TEXT NOT NULL, branch_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '',
+               head_sequence INTEGER NOT NULL, aggregate_version INTEGER NOT NULL DEFAULT 0,
+               PRIMARY KEY(chat_id, branch_id)
+             ) STRICT;
+             INSERT INTO chat_streams(chat_id, branch_id, run_id, head_sequence, aggregate_version)
+               VALUES ('chat_v3', 'main', 'chat_v3', 7, 7);
+             PRAGMA user_version = 3;",
+        )
+        .expect("v3 schema");
+        drop(v3);
+
+        let upgraded = open_history_database(&path).expect("upgrade");
+        assert_eq!(
+            schema_version(&upgraded).expect("version"),
+            HISTORY_SCHEMA_VERSION
+        );
+        let mode: String = upgraded
+            .query_row(
+                "SELECT mode FROM chat_streams WHERE chat_id = 'chat_v3'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("existing stream keeps its mode default");
+        assert_eq!(mode, "chat");
+        for table in [
+            "residents",
+            "resident_sources",
+            "resident_queue",
+            "resident_usage",
+        ] {
+            let found: i64 = upgraded
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(found, 1, "resident table {table} was not created");
+        }
+        drop(upgraded);
+
+        let reopened = open_history_database(&path).expect("idempotent reopen");
+        assert_eq!(
+            schema_version(&reopened).expect("version"),
+            HISTORY_SCHEMA_VERSION
+        );
+        drop(reopened);
+        fs::remove_file(path).expect("cleanup");
+    }
+
+    #[test]
+    fn upgrades_a_v4_database_and_backfills_the_usage_cursor_to_the_head() {
+        let path = path("v4-usage-cursor");
+        let v4 = Connection::open(&path).expect("v4");
+        v4.execute_batch(
+            "CREATE TABLE chat_streams (
+               chat_id TEXT NOT NULL, branch_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '',
+               head_sequence INTEGER NOT NULL, aggregate_version INTEGER NOT NULL DEFAULT 0,
+               mode TEXT NOT NULL DEFAULT 'chat',
+               PRIMARY KEY(chat_id, branch_id)
+             ) STRICT;
+             CREATE TABLE residents (
+               chat_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+               title TEXT NOT NULL, workflow_id TEXT NOT NULL, project_id TEXT,
+               state TEXT NOT NULL, pause_reason TEXT, pause_detail TEXT,
+               provider_failure_streak INTEGER NOT NULL DEFAULT 0,
+               daily_budget_micros INTEGER, provider_retry_limit INTEGER NOT NULL DEFAULT 10,
+               created_at_epoch_ms INTEGER NOT NULL, updated_at_epoch_ms INTEGER NOT NULL,
+               last_pass_started_at_epoch_ms INTEGER, last_pass_finished_at_epoch_ms INTEGER,
+               last_pass_outcome TEXT,
+               PRIMARY KEY (chat_id, branch_id)
+             ) STRICT;
+             INSERT INTO chat_streams(chat_id, branch_id, run_id, head_sequence, mode)
+               VALUES ('chat_v4', 'main', 'chat_v4', 9, 'resident');
+             INSERT INTO residents(
+               chat_id, branch_id, title, workflow_id, state,
+               created_at_epoch_ms, updated_at_epoch_ms, daily_budget_micros
+             ) VALUES ('chat_v4', 'main', 'Resident', 'wf', 'idle', 1, 1, 2500000);
+             PRAGMA user_version = 4;",
+        )
+        .expect("v4 schema");
+        drop(v4);
+
+        let upgraded = open_history_database(&path).expect("upgrade");
+        assert_eq!(
+            schema_version(&upgraded).expect("version"),
+            HISTORY_SCHEMA_VERSION
+        );
+        let (cursor, warning, unpriced): (i64, Option<String>, i64) = upgraded
+            .query_row(
+                "SELECT usage_cursor_sequence, budget_warning_day, unpriced_usage
+                 FROM residents WHERE chat_id = 'chat_v4'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("resident row");
+        assert_eq!(
+            (cursor, warning, unpriced),
+            (9, None, 0),
+            "an upgrade skips the history already committed and starts clean"
+        );
+        drop(upgraded);
+
+        let reopened = open_history_database(&path).expect("idempotent reopen");
+        let cursor: i64 = reopened
+            .query_row(
+                "SELECT usage_cursor_sequence FROM residents WHERE chat_id = 'chat_v4'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("resident row after reopen");
+        assert_eq!(cursor, 9, "a reopen never re-runs the backfill");
+        drop(reopened);
+        fs::remove_file(path).expect("cleanup");
+    }
+
+    #[test]
     fn refuses_newer_history_schema_without_downgrading_it() {
         let path = path("future-history");
         let future = Connection::open(&path).expect("future");
@@ -373,7 +588,7 @@ mod tests {
             open_history_database(&path),
             Err(StoreError::UnsupportedStorageVersion {
                 found: 99,
-                supported: 3
+                supported: 6
             })
         ));
         let unchanged = Connection::open(&path).expect("unchanged");

@@ -12,24 +12,23 @@ use super::*;
 /// executor for. The editor preserves it losslessly and the catalog refuses it
 /// at start, which is the trap P1.6 reconciles.
 fn document_with_future_node(runtime: &mut DesktopRuntime, workflow_id: &str) -> Value {
-    let mut document = runtime.workflow_snapshot_for(workflow_id.to_owned()).document;
+    let mut document = runtime
+        .workflow_snapshot_for(workflow_id.to_owned())
+        .document;
     document["nodes"][1]["type"] = json!("future_node");
     document
 }
 
 fn comfyui_workflow_binding(runtime: &mut DesktopRuntime) -> String {
     let mut settings = runtime.settings_v2_snapshot().settings;
-    settings
-        .comfyui
-        .workflow_tools
-        .push(ComfyUiWorkflowToolV2 {
-            id: "krea".into(),
-            name: "Krea".into(),
-            description: "Generates an image".into(),
-            workflow_path: "D:/workflows/krea.json".into(),
-            enabled: true,
-            parameters: Vec::new(),
-        });
+    settings.comfyui.workflow_tools.push(ComfyUiWorkflowToolV2 {
+        id: "krea".into(),
+        name: "Krea".into(),
+        description: "Generates an image".into(),
+        workflow_path: "D:/workflows/krea.json".into(),
+        enabled: true,
+        parameters: Vec::new(),
+    });
     runtime
         .settings_v2_commit(SettingsV2CommitInput {
             command_id: "settings.p1.comfyui".into(),
@@ -44,7 +43,9 @@ fn comfyui_workflow_binding(runtime: &mut DesktopRuntime) -> String {
             name: "ComfyUI binding workflow".into(),
         })
         .unwrap();
-    let mut document = runtime.workflow_snapshot_for(created.workflow_id.clone()).document;
+    let mut document = runtime
+        .workflow_snapshot_for(created.workflow_id.clone())
+        .document;
     document["nodes"][1]["configuration"]["toolIds"] = json!(["comfyui.krea"]);
     runtime
         .workflow_commit(WorkflowCommitInput {
@@ -99,7 +100,10 @@ fn a_mid_chat_edit_of_the_saved_workflow_does_not_block_the_chat() {
             workflow_id: Some(created.workflow_id.clone()),
         })
         .unwrap();
-    assert!(receipt.accepted, "preservation on save is a design invariant");
+    assert!(
+        receipt.accepted,
+        "preservation on save is a design invariant"
+    );
 
     // The next message of the running Chat still runs, on the frozen graph, and
     // says why the saved entry was not used.
@@ -169,7 +173,10 @@ fn a_broken_default_workflow_does_not_disable_send_for_the_selected_workflow() {
             .is_some_and(|rule| rule.contains("future_node")),
         "{default:?}"
     );
-    assert!(default.remedy.is_some(), "a refusal names the fix: {default:?}");
+    assert!(
+        default.remedy.is_some(),
+        "a refusal names the fix: {default:?}"
+    );
     // The draft projection carries no library-default verdict that could
     // disable the composer's Send.
     assert_eq!(runtime.snapshot(0).unwrap().chat.disabled_reason, None);
@@ -202,11 +209,9 @@ fn a_stored_binding_shape_mismatch_degrades_to_a_notice() {
         .prepare_workflow_context(&command, &command.command_id, &fingerprint, 0, None)
         .unwrap();
     assert_eq!(prepared.context.tools.len(), 1);
-    assert!(
-        crate::runtime::history::frozen_tool_binding_is_executable(
-            &prepared.context.tools[0]
-        )
-    );
+    assert!(crate::runtime::history::frozen_tool_binding_is_executable(
+        &prepared.context.tools[0]
+    ));
 
     // A record another build wrote: the binding is complete evidence, but its
     // frozen configuration is not the shape this build dispatches.
@@ -216,12 +221,12 @@ fn a_stored_binding_shape_mismatch_degrades_to_a_notice() {
 
     let workflow = runtime.workflow_snapshot_for(workflow_id).document;
     let settings = runtime.settings_v2_snapshot().settings;
-    let (tools, warnings) = super::super::current_configuration::freeze_current_tools(
-        &workflow,
-        &settings,
-        &[binding],
+    let (tools, warnings) =
+        super::super::current_configuration::freeze_current_tools(&workflow, &settings, &[binding], false);
+    assert!(
+        tools.is_empty(),
+        "the unexecutable binding is dropped: {tools:?}"
     );
-    assert!(tools.is_empty(), "the unexecutable binding is dropped: {tools:?}");
     assert!(
         warnings
             .iter()
@@ -292,7 +297,9 @@ fn reasoning_controls_a_tier_cannot_consume_warn_instead_of_blocking_the_chat() 
             name: "Reasoning controls".into(),
         })
         .unwrap();
-    let mut document = runtime.workflow_snapshot_for(created.workflow_id.clone()).document;
+    let mut document = runtime
+        .workflow_snapshot_for(created.workflow_id.clone())
+        .document;
     document["nodes"][1]["configuration"]["reasoningEffort"] = json!("high");
     document["nodes"][1]["configuration"]["enableThinking"] = json!(false);
     runtime
@@ -333,9 +340,11 @@ fn reasoning_controls_a_tier_cannot_consume_warn_instead_of_blocking_the_chat() 
         .as_array()
         .expect("the pass reports what it dropped");
     assert!(
-        warnings.iter().any(|warning| warning.as_str().is_some_and(|warning| {
-            warning.contains("agent.1") && warning.contains("anthropic")
-        })),
+        warnings
+            .iter()
+            .any(|warning| warning.as_str().is_some_and(|warning| {
+                warning.contains("agent.1") && warning.contains("anthropic")
+            })),
         "{warnings:?}"
     );
     // Dropped for this pass, so the provider never sees a control it rejects.
@@ -367,7 +376,9 @@ fn a_workflow_without_a_model_consuming_node_is_refused_with_the_fix() {
             name: "No model workflow".into(),
         })
         .unwrap();
-    let mut document = runtime.workflow_snapshot_for(created.workflow_id.clone()).document;
+    let mut document = runtime
+        .workflow_snapshot_for(created.workflow_id.clone())
+        .document;
     document["nodes"] = json!([
         {"id": "input.1", "type": "input", "label": "Input", "position": {"x": 36, "y": 205}},
         {"id": "completion.1", "type": "completion", "label": "Done", "position": {"x": 245, "y": 205}}
@@ -431,7 +442,9 @@ fn saving_reconciles_with_execution_without_refusing_the_save() {
             name: "Preserved workflow".into(),
         })
         .unwrap();
-    let mut document = runtime.workflow_snapshot_for(created.workflow_id.clone()).document;
+    let mut document = runtime
+        .workflow_snapshot_for(created.workflow_id.clone())
+        .document;
     document["nodes"][1]["type"] = json!("future_node");
     document["nodes"][1]["configuration"]["futureOption"] = json!(true);
     let receipt = runtime
@@ -442,18 +455,29 @@ fn saving_reconciles_with_execution_without_refusing_the_save() {
             workflow_id: Some(created.workflow_id.clone()),
         })
         .unwrap();
-    assert!(receipt.accepted, "preservation on save is a design invariant");
+    assert!(
+        receipt.accepted,
+        "preservation on save is a design invariant"
+    );
     assert_eq!(receipt.current_version, created.current_version + 1);
 
     // The unknown node type and its unknown configuration survive losslessly.
-    let stored = runtime.workflow_snapshot_for(created.workflow_id.clone()).document;
+    let stored = runtime
+        .workflow_snapshot_for(created.workflow_id.clone())
+        .document;
     assert_eq!(stored["nodes"][1]["type"], json!("future_node"));
-    assert_eq!(stored["nodes"][1]["configuration"]["futureOption"], json!(true));
+    assert_eq!(
+        stored["nodes"][1]["configuration"]["futureOption"],
+        json!(true)
+    );
 
     // The core verdict is surfaced at save time and on open, and names the fix.
     let reason = receipt.reason.expect("the save states the core verdict");
     assert!(reason.contains("future_node"), "{reason}");
-    assert!(reason.contains("editor"), "the verdict names the fix: {reason}");
+    assert!(
+        reason.contains("editor"),
+        "the verdict names the fix: {reason}"
+    );
     let verdict = runtime
         .workflow_snapshot_for(created.workflow_id)
         .execution_verdict

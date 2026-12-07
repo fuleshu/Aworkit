@@ -322,8 +322,21 @@ pub struct DesktopRuntime {
     tool_plugin_directory: std::path::PathBuf,
     approvals: super::approvals::ApprovalStore,
     images: super::images::ChatImageStore,
-    documents: CanonicalDocuments,
-    history: ChatHistory,
+    pub(super) documents: CanonicalDocuments,
+    pub(super) history: ChatHistory,
+    /// Resident operational rows in the same history database.
+    pub(super) residents: aworkit_local_store::ResidentStore,
+    /// Watchers that are running right now, keyed by source id.
+    ///
+    /// Deliberately in memory: the snapshot reports when the current watching
+    /// window began, and a restart begins a new one. Nothing here is durable
+    /// evidence, and no watcher outlives the runtime that owns it.
+    pub(super) watchers: super::resident::WatchRegistry,
+    /// The local HTTP listener and callback worker, if either is running.
+    ///
+    /// Like the watch registry: in memory only, no durable evidence, and it
+    /// owns every thread it starts.
+    pub(super) http: super::resident::HttpRegistry,
     credentials: CredentialVault,
     credential_journal: CredentialOperationJournal,
     provider: Arc<dyn ProviderPort>,
@@ -333,7 +346,7 @@ pub struct DesktopRuntime {
     legacy_provider_warning: Option<String>,
     management_repair: ManagementRepairGateway,
     processed: HashMap<String, ProcessedCommand>,
-    cancellation_controller: WorkflowCancellationController,
+    pub(super) cancellation_controller: WorkflowCancellationController,
     /// Best-effort context-window discovery, keyed by provider identity and
     /// remote model id. Discovery never runs on the command path: a miss returns
     /// unknown immediately and fills this cache on a background thread, so
@@ -458,6 +471,9 @@ impl DesktopRuntime {
         std::fs::create_dir_all(&tool_plugin_directory)
             .map_err(|error| format!("Cannot create tool plugin folder: {error}"))?;
         let mut runtime = Self {
+            residents: history.resident_store(),
+            watchers: super::resident::WatchRegistry::default(),
+            http: super::resident::HttpRegistry::default(),
             chat_commands: Default::default(),
             worker_feedback: None,
             chat_workspaces: super::chat_workspace::ChatWorkspaceStore::new(&data_root),
@@ -682,10 +698,13 @@ impl DesktopRuntime {
         let mcp_definitions =
             preview_mcp_definitions(&workflow.document, self.documents.settings())
                 .map_err(WorkflowStartRefusal::from_settings_rule)?;
+        // A readiness preview is the same for both stream modes: it reports
+        // what a Chat would freeze, so a Resident never loses a tool here.
         let agent = freeze_graph_bindings(
             &workflow.document,
             self.documents.settings(),
             &mcp_definitions,
+            false,
         )
         .map_err(WorkflowStartRefusal::from_settings_rule)?;
         let model = resolved.as_ref().ok_or_else(|| {
@@ -735,19 +754,34 @@ impl DesktopRuntime {
         // staged, so the durable pending-start record carries the values the Chat
         // actually runs with. Recovery replays that exact record.
         if input.action == "start" {
-            let workflow_id = self.requested_workflow_id(&input.payload)?;
-            if let Some(payload) = input.payload.as_object_mut() {
-                payload.insert("workflowId".into(), Value::String(workflow_id));
-            }
-            if input.payload.get("projectId").is_none()
-                && let Some(project_id) = self.documents.settings().chat_defaults.project_id.clone()
-            {
+            // A Resident's first pass is bound to the workflow and project
+            // recorded when it was created; only an ordinary Chat falls back to
+            // the remembered selections below. A contradictory explicit choice
+            // is refused there, before anything is fingerprinted or staged, and
+            // before `prepare_workflow_context` can freeze it.
+            if !super::resident::bind_start_to_resident(self, &mut input)? {
+                let workflow_id = self.requested_workflow_id(&input.payload)?;
                 if let Some(payload) = input.payload.as_object_mut() {
-                    payload.insert("projectId".into(), Value::String(project_id));
+                    payload.insert("workflowId".into(), Value::String(workflow_id));
+                }
+                if input.payload.get("projectId").is_none()
+                    && let Some(project_id) =
+                        self.documents.settings().chat_defaults.project_id.clone()
+                {
+                    if let Some(payload) = input.payload.as_object_mut() {
+                        payload.insert("projectId".into(), Value::String(project_id));
+                    }
                 }
             }
         }
         let fingerprint = command_fingerprint(&input)?;
+        // Residents own their own target resolution, replay and stream binding:
+        // they must never append to whichever Chat happens to be selected, and
+        // they never run a pass. Everything above (schema, command ID) and
+        // below (ordinary Chat actions) is unchanged.
+        if super::resident::is_resident_action(&input.action) {
+            return super::resident::dispatch(self, input, &fingerprint);
+        }
         let replay = if super::concurrency::is_navigation(&input.action) {
             self.history
                 .replay_navigation(&input.command_id, &fingerprint)?
@@ -791,6 +825,21 @@ impl DesktopRuntime {
                 | "compact_context"
         ) {
             self.ensure_current_chat_target(input.target_id.as_deref())?;
+        }
+        // A manual message is not a way past a Resident's dispatch gate, and a
+        // synthesized pass is authorized here too: the supervisor's claim set
+        // `running` before the pass thread waited for the Chat command lease, so
+        // a Pause or Stop all in that window must refuse the command instead of
+        // running it. The gate runs after the replay checks above, so a duplicate
+        // delivery replays its receipt instead of lifting a pause twice, and
+        // before the action match below, so `prepare_workflow_context` never
+        // freezes a pass the gate refuses. A recovery replay is already staged
+        // and is never gated again. Lifting a user pause appends its own fact, so
+        // this command's fence advances with that write.
+        if replay_fence.is_none() && matches!(input.action.as_str(), "start" | "enqueue") {
+            if let Some(head) = super::resident::gate_manual_input(self, &input, &fingerprint)? {
+                input.expected_version = head;
+            }
         }
         match input.action.as_str() {
             "new_chat" => {
@@ -887,12 +936,8 @@ impl DesktopRuntime {
                         "body":"Response stopped by the user."
                     }),
                 ));
-                self.history.append(
-                    &input.command_id,
-                    &fingerprint,
-                    head,
-                    facts,
-                )
+                self.history
+                    .append(&input.command_id, &fingerprint, head, facts)
             }
             other => Err(format!(
                 "desktop action '{other}' is not implemented in the Chat runtime"
@@ -1323,6 +1368,7 @@ impl DesktopRuntime {
                 kind: acting.provider.kind.clone(),
                 base_url: acting.provider.base_url.clone(),
                 model: acting.model.remote_id.clone(),
+                model_id: Some(acting.model.id.clone()),
                 request_timeout_seconds: provider_runtime_limits.request_timeout_seconds,
                 maximum_tool_output_bytes: provider_runtime_limits.maximum_tool_output_bytes,
                 credential: acting.credential.clone(),
@@ -1332,6 +1378,11 @@ impl DesktopRuntime {
         );
         execution_request.frozen_context_hash = frozen.context_hash.clone();
         execution_request.use_current_model_binding = pass_model.is_some();
+        // The pass carries its own reply to "is a human available?": a Resident
+        // is unattended, so its tool loop refuses a call that would suspend for
+        // a user and its compaction never splits a pass.
+        execution_request.resident =
+            self.is_resident_chat(context.identity.chat_id.as_str())?;
         execution_request.steer_from_request_id = self.steering_request_id(&input)?;
         execution_request.approvals = super::approvals::ApprovalContext {
             mode: context.approval_mode.unwrap_or_default(),
@@ -1555,10 +1606,7 @@ impl DesktopRuntime {
                         Value::String(acting.provider.id.clone()),
                     );
                     object.insert("modelId".into(), Value::String(acting.model.id.clone()));
-                    object.insert(
-                        "modelTierId".into(),
-                        Value::String(acting.tier_id.clone()),
-                    );
+                    object.insert("modelTierId".into(), Value::String(acting.tier_id.clone()));
                     object.insert(
                         "frozenContextHash".into(),
                         Value::String(frozen.context_hash.clone()),
@@ -1702,12 +1750,10 @@ impl DesktopRuntime {
         let head = self.history.head()?;
         let receipt = match result.status {
             WorkflowExecutionStatusV1::AwaitingApproval
-            | WorkflowExecutionStatusV1::AwaitingAnswer => self.history.append_suspension(
-                &input.command_id,
-                &fingerprint,
-                head,
-                facts,
-            )?,
+            | WorkflowExecutionStatusV1::AwaitingAnswer => {
+                self.history
+                    .append_suspension(&input.command_id, &fingerprint, head, facts)?
+            }
             _ => self
                 .history
                 .append(&input.command_id, &fingerprint, head, facts)?,
@@ -2176,6 +2222,14 @@ impl DesktopRuntime {
         self.documents
             .require_executable_workflow(&workflow_id)
             .map_err(|error| format!("workflow '{workflow_id}' is not executable: {error}"))?;
+        // A Resident never waits for a person. Creation refuses an approval
+        // workflow, but the saved document can be edited afterwards, so the same
+        // rule is re-applied here — on the pass's own document, before anything
+        // freezes. The identical document stays valid for a Chat.
+        let resident = self.is_resident_chat(identity.chat_id.as_str())?;
+        if resident {
+            super::resident::reject_approval_nodes(&workflow_id, &workflow.document)?;
+        }
         let project = resolve_project_scope(
             &self.project_coordinator,
             &self.documents.settings().projects,
@@ -2221,6 +2275,7 @@ impl DesktopRuntime {
             &workflow.document,
             self.documents.settings(),
             &mcp_definitions,
+            resident,
         )?;
         for warning in &agent.warnings {
             super::workflow_capabilities::warn(&mut workflow.document, warning.clone());
@@ -2503,6 +2558,39 @@ impl DesktopRuntime {
         self.credential_journal.arm_crash_point(point);
     }
 
+    /// Installs a hermetic pipeline for a test that drives a pass through the
+    /// real command path without contacting a provider.
+    ///
+    /// The hook replaces only the pipeline; the command lease, fencing,
+    /// freezing, span ledger, cancellation registration and settlement are the
+    /// production ones.
+    #[cfg(test)]
+    pub(crate) fn install_test_pipeline<F>(&mut self, execute: F)
+    where
+        F: Fn(WorkflowExecutionRequestV1) -> Result<WorkflowExecutionResultV1, String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        struct HookPipeline<F>(F);
+
+        impl<F> WorkflowPipelinePort for HookPipeline<F>
+        where
+            F: Fn(WorkflowExecutionRequestV1) -> Result<WorkflowExecutionResultV1, String>
+                + Send
+                + Sync,
+        {
+            fn execute(
+                &self,
+                request: WorkflowExecutionRequestV1,
+            ) -> Result<WorkflowExecutionResultV1, String> {
+                (self.0)(request)
+            }
+        }
+
+        self.pipeline = Arc::new(HookPipeline(execute));
+    }
+
     fn ensure_current_chat_target(&self, target_id: Option<&str>) -> Result<(), String> {
         let (Some(target_id), Some(identity)) = (target_id, self.history.current_chat_identity()?)
         else {
@@ -2581,7 +2669,9 @@ impl DesktopRuntime {
 
     /// Captures the history handle so the caller can measure outside the coordinator.
     pub fn history_store_reader(&self) -> super::HistoryStoreReader {
-        super::HistoryStoreReader { history: self.history.clone() }
+        super::HistoryStoreReader {
+            history: self.history.clone(),
+        }
     }
 
     /// Records the desktop window placement and panel separators.
@@ -4049,6 +4139,8 @@ fn legacy_model(legacy: &ProviderDocument) -> ModelConfigurationV2 {
         context_window: None,
         max_output_tokens: None,
         compaction: None,
+        input_usd_per_million: None,
+        output_usd_per_million: None,
         capabilities: vec!["text".into(), "tools".into()],
         parameters: BTreeMap::new(),
     }
@@ -5055,8 +5147,8 @@ mod tests {
         WorkspaceKindV2,
     };
 
-    mod concurrency;
     mod command_commit;
+    mod concurrency;
     mod context_edit;
     mod context_model;
     mod credentialed_web_search;
@@ -5113,7 +5205,7 @@ mod tests {
             "edges": []
         });
 
-        let frozen = freeze_graph_bindings(&workflow, &settings, &BTreeMap::new()).unwrap();
+        let frozen = freeze_graph_bindings(&workflow, &settings, &BTreeMap::new(), false).unwrap();
         let frozen_ids = frozen
             .tools
             .iter()
@@ -5631,6 +5723,8 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 compaction: None,
+                input_usd_per_million: None,
+                output_usd_per_million: None,
                 capabilities: vec!["text".into()],
                 parameters: BTreeMap::new(),
             }],
@@ -5809,7 +5903,8 @@ mod tests {
         workflow["nodes"][1]["configuration"]["toolIds"] = json!([SUBAGENT_CAPABILITY_ID]);
 
         let frozen =
-            freeze_graph_bindings(&workflow, &settings, &BTreeMap::new()).expect("subagent freeze");
+            freeze_graph_bindings(&workflow, &settings, &BTreeMap::new(), false)
+                .expect("subagent freeze");
         assert_eq!(
             frozen
                 .tools
@@ -7244,7 +7339,11 @@ mod tests {
         configure(&mut runtime);
 
         runtime
-            .command(send("chat.delete-selected.first", initial.version, "stored topic"))
+            .command(send(
+                "chat.delete-selected.first",
+                initial.version,
+                "stored topic",
+            ))
             .unwrap();
         let stored = runtime.snapshot(0).unwrap();
         assert_eq!(stored.history.len(), 1);
@@ -7363,11 +7462,7 @@ mod tests {
         let draft = runtime.snapshot(0).unwrap();
         assert_ne!(draft.chat.chat_id, initial_id);
         assert_eq!(draft.chat.phase, "draft");
-        assert_eq!(
-            draft.history.len(),
-            1,
-            "only the stored Chat is listed"
-        );
+        assert_eq!(draft.history.len(), 1, "only the stored Chat is listed");
     }
 
     #[test]
@@ -7470,9 +7565,9 @@ mod tests {
                 args: vec![],
                 cwd: None,
                 env: vec![],
-            
-                                                         environment: Default::default(),
-                                                     },
+
+                environment: Default::default(),
+            },
             tools: vec![super::super::tool_registry::McpToolConfiguration {
                 annotations: None,
                 name: "echo".into(),
@@ -7698,9 +7793,9 @@ mod tests {
                 args: vec!["app-server".into()],
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             // Handshake capabilities are exact ephemeral probe output. The
@@ -7832,9 +7927,9 @@ mod tests {
                     args: vec!["app-server".into()],
                     cwd: None,
                     env: Vec::new(),
-                
-                                                              environment: Default::default(),
-                                                          },
+
+                    environment: Default::default(),
+                },
                 credential_bindings: Vec::new(),
                 mcp_server_ids: Vec::new(),
                 capabilities: ExternalAgentCapabilitiesV2::default(),
@@ -7905,9 +8000,9 @@ mod tests {
                     args: vec!["app-server".into()],
                     cwd: None,
                     env: Vec::new(),
-                
-                                                              environment: Default::default(),
-                                                          },
+
+                    environment: Default::default(),
+                },
                 credential_bindings: Vec::new(),
                 mcp_server_ids: Vec::new(),
                 capabilities: ExternalAgentCapabilitiesV2::default(),
@@ -8268,9 +8363,9 @@ mod tests {
                     credential_ref: "credential.old".into(),
                     field: "api_key".into(),
                 }],
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2 {
@@ -8318,6 +8413,8 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 compaction: None,
+                input_usd_per_million: None,
+                output_usd_per_million: None,
                 capabilities: vec!["text".into()],
                 parameters: BTreeMap::new(),
             }],
@@ -9452,7 +9549,9 @@ mod tests {
             .frozen_context_hash
             .clone();
         assert_eq!(
-            provider.execution_requests.lock().unwrap()[0].provider.model,
+            provider.execution_requests.lock().unwrap()[0]
+                .provider
+                .model,
             "fixture-model"
         );
 
@@ -9474,6 +9573,8 @@ mod tests {
                 context_window: None,
                 max_output_tokens: None,
                 compaction: None,
+                input_usd_per_million: None,
+                output_usd_per_million: None,
                 capabilities: vec!["text".into(), "tools".into()],
                 parameters: BTreeMap::new(),
             }],

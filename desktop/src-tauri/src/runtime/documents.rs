@@ -921,6 +921,8 @@ fn migrate_v1(legacy: LegacySettingsDocumentV1) -> Result<SettingsDocument, Stri
             context_window: None,
             max_output_tokens: None,
             compaction: None,
+            input_usd_per_million: None,
+            output_usd_per_million: None,
             capabilities: vec!["text".into(), "tools".into()],
             parameters: BTreeMap::new(),
         }],

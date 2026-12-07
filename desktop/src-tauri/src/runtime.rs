@@ -42,6 +42,7 @@ mod provider_health;
 mod provider_limits;
 mod record_cache;
 mod repeat_tool_reminder;
+mod resident;
 mod run_events;
 mod screen_capture;
 mod semantic_events;
@@ -93,6 +94,11 @@ pub use pipeline::{
 pub use semantic_events::{CommittedChatEventPort, CoreEventEnvelope};
 pub use service::ChatFeedReader;
 pub use service::DesktopRuntime;
+pub use resident::{
+    ResidentChatSummaryDto, ResidentQueueItemViewDto, ResidentQueueViewDto, ResidentSnapshotDto,
+    ResidentSourceViewDto, ResidentUsageViewDto, ResidentViewDto,
+};
+pub use resident::ResidentSupervisor;
 pub use settings_diagnostics::{
     ProjectProbeRequestV2, ProjectProbeResultV2, ToolProbeRequestV2, ToolProbeResultV2,
 };

@@ -1150,16 +1150,27 @@ impl RunEventStream {
 struct ModelObserverState {
     turn: u32,
     current_model_span: Option<String>,
+    /// The acting model of the open span, recorded when the span starts so a
+    /// usage row never has to guess which model it belongs to.
+    current_model_id: Option<String>,
 }
 
 /// Converts provider callbacks into ModelCall-scoped semantic events.
 pub(crate) struct ModelRunEventObserver {
     stream: Arc<RunEventStream>,
+    /// The acting model this pass resolved, when the caller knows it. Every
+    /// model span of this observer names it.
+    model_id: Option<String>,
     state: Mutex<ModelObserverState>,
 }
 
 impl ModelRunEventObserver {
     pub(crate) fn new(stream: Arc<RunEventStream>) -> Self {
+        Self::for_model(stream, None)
+    }
+
+    /// Builds an observer that attributes every model call to one model id.
+    pub(crate) fn for_model(stream: Arc<RunEventStream>, model_id: Option<String>) -> Self {
         // Approval resume creates a fresh observer for the same durable
         // request. Continue after the highest committed turn so a new provider
         // callback can never target an already-terminal model span.
@@ -1181,9 +1192,11 @@ impl ModelRunEventObserver {
             .unwrap_or(0);
         Self {
             stream,
+            model_id,
             state: Mutex::new(ModelObserverState {
                 turn,
                 current_model_span: None,
+                current_model_id: None,
             }),
         }
     }
@@ -1226,19 +1239,30 @@ impl ModelRunEventObserver {
         let Some(span_id) = self.current_model_span() else {
             return;
         };
-        self.stream.publish(SemanticEventDraft::new(
-            "span.usage",
-            json!({
-                "schemaVersion": 1,
-                "requestId": self.stream.request_id,
-                "runId": self.stream.run_id,
-                "spanId": span_id,
-                "inputTokens": input_tokens,
-                "outputTokens": output_tokens,
-                "cache": cache,
-                "createdAt": now_label(),
-            }),
-        ));
+        // The model identity of the open span travels with the usage row: a
+        // Resident's daily accounting prices exactly the model named here and
+        // never has to guess one from the surrounding evidence.
+        let model_id = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .current_model_id
+            .clone();
+        let mut payload = json!({
+            "schemaVersion": 1,
+            "requestId": self.stream.request_id,
+            "runId": self.stream.run_id,
+            "spanId": span_id,
+            "inputTokens": input_tokens,
+            "outputTokens": output_tokens,
+            "cache": cache,
+            "createdAt": now_label(),
+        });
+        if let Some(model_id) = model_id {
+            payload["modelId"] = json!(model_id);
+        }
+        self.stream
+            .publish(SemanticEventDraft::new("span.usage", payload));
     }
 
     fn tool_requested(&self, call: &aworkit_capability_host::ModelToolCallV1) {
@@ -1387,12 +1411,17 @@ impl ModelEventObserverV1 for ModelRunEventObserver {
             "model_call",
             format!("Model call {turn}"),
             Some(canonical.unwrap_or_else(|| input.clone())),
-            json!({"turn": turn}),
+            match &self.model_id {
+                Some(model_id) => json!({"turn": turn, "modelId": model_id}),
+                None => json!({"turn": turn}),
+            },
         );
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .current_model_span = Some(span_id);
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.current_model_span = Some(span_id);
+        state.current_model_id = self.model_id.clone();
     }
 
     fn model_event(&self, event: &ModelEventV1) {
@@ -2141,5 +2170,64 @@ mod tests {
             None,
             "activity is not silence"
         );
+    }
+
+    #[test]
+    fn a_usage_row_names_the_model_that_spent_it() {
+        let stream = Arc::new(RunEventStream::new(
+            "request.model-usage".into(),
+            "run.model-usage".into(),
+            ephemeral_semantic_event_committer(),
+            CancellationToken::default(),
+        ));
+        let observer = ModelRunEventObserver::for_model(
+            Arc::clone(&stream),
+            Some("model.chat".to_owned()),
+        );
+        observer.model_turn_started(&json!({"messages": []}));
+        observer.model_event(&ModelEventV1::Usage {
+            input_tokens: 11,
+            output_tokens: 7,
+            cache: aworkit_capability_host::ModelCacheUsageV1::default(),
+        });
+        let events = stream.events();
+        let model_span = events
+            .iter()
+            .find(|event| {
+                event.kind == "span.started"
+                    && event.payload.get("spanKind").and_then(Value::as_str) == Some("model_call")
+            })
+            .expect("model span");
+        assert_eq!(model_span.payload["modelId"], "model.chat");
+        let usage = events
+            .iter()
+            .find(|event| event.kind == "span.usage")
+            .expect("usage row");
+        assert_eq!(usage.payload["modelId"], "model.chat");
+        assert_eq!(usage.payload["inputTokens"], 11);
+        assert_eq!(usage.payload["outputTokens"], 7);
+        assert_eq!(usage.payload["schemaVersion"], 1);
+
+        // An observer that was never told its model states no model rather than
+        // letting accounting guess one.
+        let anonymous = Arc::new(RunEventStream::new(
+            "request.model-usage.anonymous".into(),
+            "run.model-usage".into(),
+            ephemeral_semantic_event_committer(),
+            CancellationToken::default(),
+        ));
+        let observer = ModelRunEventObserver::new(Arc::clone(&anonymous));
+        observer.model_turn_started(&json!({"messages": []}));
+        observer.model_event(&ModelEventV1::Usage {
+            input_tokens: 3,
+            output_tokens: 1,
+            cache: aworkit_capability_host::ModelCacheUsageV1::default(),
+        });
+        let usage = anonymous
+            .events()
+            .into_iter()
+            .find(|event| event.kind == "span.usage")
+            .expect("anonymous usage row");
+        assert!(usage.payload.get("modelId").is_none());
     }
 }

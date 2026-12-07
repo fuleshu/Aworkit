@@ -171,8 +171,9 @@ impl DesktopRuntime {
                 "body":"This reply was stopped. Changes already made have been kept."
             }),
         ));
-        let receipt = self.history
-            .append(command_id, command_fingerprint, expected_version, facts)?;
+        let receipt =
+            self.history
+                .append(command_id, command_fingerprint, expected_version, facts)?;
         super::super::crash_report::clear_last_report();
         Ok(receipt)
     }

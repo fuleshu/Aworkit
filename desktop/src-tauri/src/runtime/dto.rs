@@ -9,6 +9,11 @@ use super::settings_v2::{
     McpServerConfigurationV2, ProviderConfigurationV2, SettingsConfigurationV2, WorkspaceKindV2,
 };
 
+/// Default stream mode for projections written before Residents existed.
+fn chat_mode() -> String {
+    "chat".into()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiCommandInput {
@@ -54,6 +59,10 @@ pub struct ChatProjectionDto {
     pub approval_mode: super::approvals::ApprovalMode,
     pub chat_id: String,
     pub run_id: String,
+    /// `chat` for an ordinary Chat, `resident` for a Resident Run. Older
+    /// projections omit it and are read as ordinary Chats.
+    #[serde(default = "chat_mode")]
+    pub mode: String,
     pub title: String,
     pub scope: String,
     pub workflow_id: Option<String>,
@@ -80,6 +89,13 @@ pub struct ChatProjectionDto {
 pub struct ChatHistoryEntryDto {
     pub chat_id: String,
     pub run_id: String,
+    /// `chat` or `resident`; defaults to `chat` for older projections.
+    #[serde(default = "chat_mode")]
+    pub mode: String,
+    /// Present only for a Resident row, so the shell can render Residents
+    /// separately without a second list surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resident: Option<super::resident::ResidentChatSummaryDto>,
     pub title: String,
     pub project_id: Option<String>,
     pub project_name: Option<String>,

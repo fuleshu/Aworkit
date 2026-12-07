@@ -124,8 +124,8 @@ impl DesktopRuntime {
         // unverified plugin) is still dropped with its warning, because no call
         // could ever reach it.
         for (id, definition) in preview_mcp_definitions(workflow, &settings).unwrap_or_default() {
-            let reachable = split_mcp_capability(&id)
-                .is_ok_and(|(server, _)| manifests.contains_key(server));
+            let reachable =
+                split_mcp_capability(&id).is_ok_and(|(server, _)| manifests.contains_key(server));
             if reachable {
                 definitions.entry(id).or_insert(definition);
             }

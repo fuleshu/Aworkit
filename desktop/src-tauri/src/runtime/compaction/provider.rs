@@ -105,6 +105,7 @@ impl SummaryProvider {
             kind: self.target.provider.kind.clone(),
             base_url: self.target.provider.base_url.clone(),
             model: self.target.model.remote_id.clone(),
+            model_id: Some(self.target.model.id.clone()),
             parameters: self.target.model.parameters.clone(),
             model_context: json!({}),
             request_timeout_seconds: limits.request_timeout_seconds,

@@ -684,3 +684,83 @@ fn image_dispatch_follows_the_frozen_model_capability() {
     assert_eq!(image_dispatch(&json!({})).unwrap(), ImageDispatchV1::Attach);
     assert!(image_dispatch(&json!({"imageInput": "yes"})).is_err());
 }
+
+/// A Resident-style history: three passes, each a user message followed by the
+/// tool exchanges it produced.
+fn resident_surface() -> Vec<Unit> {
+    let mut request = request();
+    request.input["messages"] = json!([
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "first pass"}
+    ]);
+    request.exchanges = vec![
+        exchange("one"),
+        exchange("two"),
+        exchange("three"),
+        exchange("four"),
+    ];
+    request.context_messages = vec![
+        ModelToolContextV1 {
+            after_exchanges: 2,
+            role: Some("user".into()),
+            content: "second pass".into(),
+            ..Default::default()
+        },
+        ModelToolContextV1 {
+            after_exchanges: 4,
+            role: Some("user".into()),
+            content: "third pass".into(),
+            ..Default::default()
+        },
+    ];
+    units(&request).unwrap()
+}
+
+#[test]
+fn a_resident_tail_starts_at_the_pass_boundary_and_never_inside_it() {
+    let surface = resident_surface();
+    // [first, e1, e2, second, e3, e4, third]
+    assert_eq!(surface.len(), 7);
+    assert!(matches!(&surface[3], Unit::Message(message) if message.content == "second pass"));
+
+    // A cut that lands in the middle of pass two — after its first tool exchange
+    // — is moved back to the user message that opened the pass.
+    assert_eq!(resident_pass_boundary(&surface, 5, u64::MAX), Some(3));
+    // A cut that already starts at the pass boundary stays there.
+    assert_eq!(resident_pass_boundary(&surface, 3, u64::MAX), Some(3));
+    // The cut is never left between an assistant tool call and its result: the
+    // chosen unit is a user message, and an Exchange is atomic in this surface.
+    let cut = resident_pass_boundary(&surface, 5, u64::MAX).expect("aligned cut");
+    assert!(
+        matches!(&surface[cut], Unit::Message(message) if message.role.as_deref() == Some("user"))
+    );
+}
+
+#[test]
+fn a_resident_pass_that_cannot_be_retained_whole_is_dropped_whole() {
+    let surface = resident_surface();
+    let pass_two: u64 = surface[3..].iter().map(Unit::tokens).sum();
+    // A budget that cannot hold the whole pass drops it instead of retaining
+    // part of it, so the split this rule forbids never happens.
+    assert_eq!(resident_pass_boundary(&surface, 5, pass_two - 1), None);
+    assert_eq!(resident_pass_boundary(&surface, 5, pass_two), Some(3));
+}
+
+#[test]
+fn the_only_pass_has_no_boundary_to_compact_against() {
+    let surface = resident_surface();
+    // A cut inside pass one has no earlier user turn, so there is nothing to
+    // summarise without cutting into the pass that is still running.
+    assert_eq!(resident_pass_boundary(&surface, 2, u64::MAX), None);
+}
+
+#[test]
+fn a_chat_keeps_the_cut_that_select_prefix_chooses() {
+    let surface = resident_surface();
+    // The Chat rule is unchanged: the tail is walked back until it reaches the
+    // retain budget, whatever unit that lands on.
+    let cut = select_prefix(&surface, surface[5].tokens()).expect("a Chat cut");
+    assert_eq!(cut, 5, "the Chat cut is the raw unit the budget reached");
+    // The Resident rule is a different answer over the same surface.
+    assert_eq!(resident_pass_boundary(&surface, cut, u64::MAX), Some(3));
+}

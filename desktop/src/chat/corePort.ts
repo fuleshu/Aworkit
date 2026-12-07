@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
 import { approvalModeSchema } from "./approvals";
+import {
+  residentChatSummarySchema,
+  residentSnapshotSchema,
+  type ResidentSnapshot,
+} from "./resident";
 import type {
   ChatIntent,
   ChatHistoryEntry,
@@ -14,6 +19,7 @@ const chatProjectionSchema = z.object({
   approvalMode: approvalModeSchema.default("ask_for_approval"),
   chatId: z.string(),
   runId: z.string(),
+  mode: z.enum(["chat", "resident"]).default("chat"),
   title: z.string(),
   scope: z.string(),
   workflowId: z.string().nullable(),
@@ -51,6 +57,8 @@ const chatProjectChoiceSchema = z.object({
 const chatHistoryEntrySchema = z.object({
   chatId: z.string().min(1),
   runId: z.string().min(1),
+  mode: z.enum(["chat", "resident"]).default("chat"),
+  resident: residentChatSummarySchema.optional(),
   title: z.string().min(1),
   projectId: z.string().min(1).nullable(),
   projectName: z.string().min(1).nullable(),
@@ -177,6 +185,8 @@ export interface ChatCorePort {
     throughSequence: number,
   ): Promise<ChatEventPage>;
   contextModel?(chatId: string, workflowId: string | null): Promise<import("./contextProjection").ContextModel | null>;
+  /** The Resident read model; ordinary Chats have none. */
+  residentSnapshot?(chatId: string): Promise<ResidentSnapshot>;
   snapshot(afterSequence: number, chatId?: string): Promise<RuntimeSnapshot>;
   command(intent: ChatIntent, expectedVersion: number): Promise<RuntimeReceipt>;
   subscribeEvents?(
@@ -215,6 +225,16 @@ export function normalizeRuntimeSnapshot(input: unknown): RuntimeSnapshot {
 export function chatIntentPayload(intent: ChatIntent): unknown {
   if (intent.type === "compact_context") return { nodeId: intent.nodeId, baseSequence: intent.baseSequence };
   if (intent.type === "edit_context") return { nodeId: intent.nodeId, baseSequence: intent.baseSequence, document: intent.document };
+  if (intent.type === "new_resident") return intent.resident;
+  if (intent.type === "resident_clear_queue")
+    return intent.origin === undefined ? {} : { origin: intent.origin };
+  if (intent.type === "resident_source_upsert") return intent.source;
+  if (intent.type === "resident_source_delete") return { sourceId: intent.sourceId };
+  if (intent.type === "resident_settings_update") return intent.settings;
+  if (intent.type === "resident_run_now")
+    return intent.prompt === undefined || intent.prompt.trim() === ""
+      ? {}
+      : { prompt: intent.prompt };
   if (intent.type === "approval_mode") return { mode: intent.mode };
   if (intent.type === "set_goal") return { goal: intent.goal ?? "", clear: intent.goal === null };
   if (intent.type === "start")
@@ -269,7 +289,12 @@ type PayloadlessChatIntent = Extract<
       | "continue"
       | "select_chat"
       | "delete_chat"
-      | "fork";
+      | "fork"
+      | "resident_pause"
+      | "resident_resume"
+      | "resident_stop_pass"
+      | "resident_stop_all"
+      | "resident_restart";
   }
 >;
 
@@ -284,6 +309,11 @@ const PAYLOADLESS_INTENT_TYPES: ReadonlySet<string> = new Set([
   "select_chat",
   "delete_chat",
   "fork",
+  "resident_pause",
+  "resident_resume",
+  "resident_stop_pass",
+  "resident_stop_all",
+  "resident_restart",
 ]);
 
 /**
@@ -316,6 +346,15 @@ export class TauriChatCorePort implements ChatCorePort {
   public async contextModel(chatId: string, workflowId: string | null) {
     return z.object({ name: z.string(), contextWindow: z.number().positive().nullable() }).nullable()
       .parse(await invoke("desktop_context_model", { chatId, workflowId }));
+  }
+  /**
+   * The Resident read model. It is read-only: every mutation still crosses
+   * `desktop_command`, so the snapshot never becomes a second command path.
+   */
+  public async residentSnapshot(chatId: string): Promise<ResidentSnapshot> {
+    return residentSnapshotSchema.parse(
+      await invoke("desktop_resident_snapshot", { chatId }),
+    );
   }
   public async snapshot(afterSequence: number, chatId?: string): Promise<RuntimeSnapshot> {
     const snapshot = normalizeRuntimeSnapshot(
@@ -446,13 +485,53 @@ export class PreviewChatCorePort implements ChatCorePort {
       subagents: [],
     };
   }
+  /**
+   * Browser Preview has no Resident store. A caller that still asks for one
+   * gets the honest empty read model instead of a fabricated queue.
+   */
+  public async residentSnapshot(chatId: string): Promise<ResidentSnapshot> {
+    const now = Date.now();
+    return {
+      resident: {
+        chatId,
+        runId: "run.preview",
+        title: "Resident preview",
+        workflowId: "",
+        projectId: null,
+        state: "idle",
+        pauseReason: null,
+        pauseDetail: null,
+        providerFailureStreak: 0,
+        providerRetryLimit: 10,
+        dailyBudgetUsdPerDay: null,
+        prompt: null,
+        createdAtEpochMs: now,
+        updatedAtEpochMs: now,
+        lastPassStartedAtEpochMs: null,
+        lastPassFinishedAtEpochMs: null,
+        lastPassOutcome: null,
+      },
+      sources: [],
+      queue: { pendingCount: 0, running: null, pending: [] },
+      usageToday: {
+        localDay: "",
+        modelMicros: 0,
+        toolMicros: 0,
+        totalMicros: 0,
+        passes: 0,
+        budgetMicros: null,
+        remainingMicros: null,
+      },
+      apiAddress: null,
+      unpriced: false,
+    };
+  }
   public async subagentEvents(
     _chatId: string,
     childId: string,
     beforeSequence: number,
     _throughSequence: number,
-  ): Promise<ChatEventPage> {
-    const events = this.events.filter(
+  ): Promise<ChatEventPage> {    const events = this.events.filter(
       (event) =>
         event.sequence < beforeSequence
         && (event.payload as { subagentChildId?: unknown } | null)?.subagentChildId === childId,
@@ -490,6 +569,17 @@ export class PreviewChatCorePort implements ChatCorePort {
         currentVersion: this.version,
         reason:
           "Workflow execution requires the native desktop runtime; browser Preview did not contact a provider.",
+      };
+      this.seen.set(intent.commandId, { fingerprint, receipt });
+      return receipt;
+    }
+    if (intent.type === "new_resident") {
+      const receipt = {
+        commandId: intent.commandId,
+        accepted: false,
+        currentVersion: this.version,
+        reason:
+          "Creating a Resident requires the native desktop runtime; browser Preview did not contact a core.",
       };
       this.seen.set(intent.commandId, { fingerprint, receipt });
       return receipt;

@@ -29,6 +29,7 @@ const labels: Record<TimelineItem["kind"], string> = {
   error: "Error",
   verification: "Verification",
   repair: "Repair",
+  resident: "Resident",
   unknown: "Unknown activity",
 };
 

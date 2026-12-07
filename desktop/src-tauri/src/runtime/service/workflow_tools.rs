@@ -11,6 +11,7 @@ pub(super) fn freeze_graph_bindings(
     workflow: &Value,
     settings: &SettingsConfigurationV2,
     mcp_definitions: &BTreeMap<String, DiscoveredMcpDefinition>,
+    resident: bool,
 ) -> Result<FrozenWorkflowAgentV1, String> {
     let nodes = workflow
         .get("nodes")
@@ -193,6 +194,11 @@ pub(super) fn freeze_graph_bindings(
             }
         }
     }
+    // An unattended Resident may never hold a capability that waits for a
+    // person. A Chat keeps exactly the set it froze; the drop happens here so
+    // the frozen evidence, the offered definitions and the document trim below
+    // all agree on the same set.
+    crate::runtime::resident::retain_allowed(&mut tools, resident, &mut warnings);
     Ok(FrozenWorkflowAgentV1 {
         // Preserve the durable field for old Chat records without deriving
         // execution behavior from the removed Agent timeoutSeconds setting.

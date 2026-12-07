@@ -163,6 +163,8 @@ fn configure_runtime(
             context_window: None,
             max_output_tokens: None,
             compaction: None,
+            input_usd_per_million: None,
+            output_usd_per_million: None,
             capabilities: vec!["text".into(), "tools".into()],
             parameters: BTreeMap::new(),
         }],

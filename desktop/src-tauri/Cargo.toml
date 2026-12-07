@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 dunce = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+notify = "9"
 tempfile = "3"
 aworkit-capability-host = { path = "../../crates/aworkit-capability-host" }
 aworkit-local-store = { path = "../../crates/aworkit-local-store" }
@@ -28,6 +29,7 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 semver = "1"
 sha2 = "0.10"
 tauri = { version = "2", features = [] }
+tiny_http = "0.12"
 tauri-plugin-clipboard-manager = "2.3.3"
 tauri-plugin-dialog = "2.7.2"
 tauri-plugin-notification = "2.3.3"

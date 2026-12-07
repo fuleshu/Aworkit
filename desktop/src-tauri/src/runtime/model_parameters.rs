@@ -8,7 +8,7 @@
 //! that consumes the control restores it on the next pass.
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::settings_v2::{ModelConfigurationV2, ProviderConfigurationV2};
 
@@ -155,6 +155,8 @@ pub(super) fn reconcile(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn provider(kind: &str) -> ProviderConfigurationV2 {
@@ -179,6 +181,8 @@ mod tests {
             context_window: None,
             max_output_tokens: None,
             compaction: None,
+            input_usd_per_million: None,
+            output_usd_per_million: None,
             capabilities: capabilities
                 .iter()
                 .map(|value| (*value).to_owned())

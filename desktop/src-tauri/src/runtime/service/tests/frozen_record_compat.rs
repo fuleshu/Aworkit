@@ -13,7 +13,9 @@ fn a_profile_with_one_unreadable_frozen_record_still_opens_lists_and_starts() {
     configure(&mut desktop);
     // One stored Chat so the profile has recoverable history to list after the
     // unreadable record below is written.
-    desktop.command(send("compat.seed", 0, "seed topic")).unwrap();
+    desktop
+        .command(send("compat.seed", 0, "seed topic"))
+        .unwrap();
     // One record this build cannot read, written for an unrelated Chat.
     desktop
         .history

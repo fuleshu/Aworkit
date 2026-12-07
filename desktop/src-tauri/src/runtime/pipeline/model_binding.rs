@@ -17,6 +17,7 @@ impl StoredProviderBindingV1 {
                 kind: provider.kind.clone(),
                 base_url: provider.base_url.clone(),
                 model: provider.model.clone(),
+                model_id: provider.model_id.clone(),
                 parameters: request.model_parameters.clone(),
                 model_context: request.model_context.clone(),
                 request_timeout_seconds: provider.request_timeout_seconds,

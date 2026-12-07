@@ -441,9 +441,9 @@ fn configure_mcp_chat(core: &mut DesktopRuntime) {
             args: vec![],
             cwd: None,
             env: vec![],
-        
-                                                     environment: Default::default(),
-                                                 },
+
+            environment: Default::default(),
+        },
         tools: vec![crate::runtime::tool_registry::McpToolConfiguration {
             annotations: None,
             name: "echo".into(),

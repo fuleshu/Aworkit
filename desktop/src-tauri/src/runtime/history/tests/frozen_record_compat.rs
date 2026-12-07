@@ -38,6 +38,8 @@ fn fixture_model() -> ModelConfigurationV2 {
         context_window: Some(32_768),
         max_output_tokens: None,
         compaction: None,
+        input_usd_per_million: None,
+        output_usd_per_million: None,
         capabilities: vec!["text".into()],
         parameters: BTreeMap::new(),
     }
@@ -254,10 +256,12 @@ fn stored_bytes_from_another_build_load_with_every_nested_hash_verified() {
         .expect("an unknown key inside a frozen tool snapshot must not lock a Chat out");
     assert_eq!(record.context.tools.len(), 1);
     assert_eq!(record.context.tools[0].tool_id, "tool.files.read");
-    assert!(record.context.tools[0]
-        .tool_snapshot
-        .configuration
-        .contains_key("authorityMode"));
+    assert!(
+        record.context.tools[0]
+            .tool_snapshot
+            .configuration
+            .contains_key("authorityMode")
+    );
 
     // The same for the frozen context itself: an unknown top-level key is
     // dropped and the stored context hash still verifies.

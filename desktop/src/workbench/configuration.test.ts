@@ -85,6 +85,33 @@ function configuration(): SettingsConfigurationV2 {
 }
 
 describe("Settings configuration v2", () => {
+  it("keeps model prices optional and rejects a price that could never be charged", () => {
+    const unpriced = configuration();
+    expect(settingsConfigurationV2Schema.safeParse(unpriced).success).toBe(true);
+    const model = unpriced.providers[0]!.models[0]!;
+    const serialized = JSON.stringify(model);
+    expect(serialized).not.toContain("inputUsdPerMillion");
+    expect(serialized).not.toContain("outputUsdPerMillion");
+
+    const priced = configuration();
+    priced.providers[0]!.models[0]!.inputUsdPerMillion = 3;
+    priced.providers[0]!.models[0]!.outputUsdPerMillion = 15;
+    const parsed = settingsConfigurationV2Schema.parse(priced);
+    expect(parsed.providers[0]!.models[0]!.inputUsdPerMillion).toBe(3);
+    expect(parsed.providers[0]!.models[0]!.outputUsdPerMillion).toBe(15);
+
+    // Only a complete, real, non-negative pair is a price.
+    for (const price of [-0.5, Number.POSITIVE_INFINITY, Number.NaN]) {
+      const invalid = configuration();
+      invalid.providers[0]!.models[0]!.inputUsdPerMillion = price;
+      expect(settingsConfigurationV2Schema.safeParse(invalid).success).toBe(false);
+    }
+    const cleared = configuration();
+    cleared.providers[0]!.models[0]!.inputUsdPerMillion = null;
+    cleared.providers[0]!.models[0]!.outputUsdPerMillion = null;
+    expect(settingsConfigurationV2Schema.safeParse(cleared).success).toBe(true);
+  });
+
   it("accepts the native file catalog and rejects stale project-only read/search scope", () => {
     const tools = nativeToolDefaults();
     const value = { ...configuration(), tools };

@@ -60,6 +60,18 @@ import { controlsFor } from "./composer";
 import { RunDetailsInspector } from "./RunDetailsInspector";
 import { ChatWorkspaceController } from "./workspace";
 import { useChatRuntime } from "./useChatRuntime";
+import { useResidentSnapshot } from "./useResidentSnapshot";
+import { useResidentNotifications } from "./useResidentNotifications";
+import { ResidentControlStrip, ResidentHeader } from "./ResidentControls";
+import { ResidentPanel } from "./ResidentPanel";
+import { NewResidentDialog } from "./NewResidentDialog";
+import {
+  residentComposerGate,
+  type NewResidentPayload,
+  type ResidentSettingsPayload,
+  type ResidentSourceInput,
+} from "./resident";
+import { createDurableCommandId } from "../commandId";
 import { ComposerDrafts } from "./composerDrafts";
 import {
   projectFromDraft,
@@ -99,6 +111,18 @@ interface ChatWorkspaceScreenProps {
   readonly corePort?: ChatCorePort;
   readonly pollIntervalMs?: number;
   readonly newChatRequest?: number;
+  /** Bumped by the Residents group header to open New Resident. */
+  readonly newResidentRequest?: number;
+  /** Bumped by the Residents group header to Stop all Residents. */
+  readonly stopAllResidentsRequest?: number;
+  /** Native confirmation for destructive Resident actions. */
+  readonly confirm?: (title: string, body: string) => Promise<boolean>;
+  /**
+   * Raises an operating-system notification through the native presentation
+   * adapter. A Resident that stops itself while the window is not focused is
+   * exactly what this exists for.
+   */
+  readonly notify?: (title: string, body: string) => void;
   readonly historyActionRequest?: ChatHistoryActionRequest | null;
   readonly active?: boolean;
   readonly onReveal?: (after: () => void) => void;
@@ -138,6 +162,10 @@ export function ChatWorkspaceScreen({
   corePort,
   pollIntervalMs,
   newChatRequest = 0,
+  newResidentRequest = 0,
+  stopAllResidentsRequest = 0,
+  confirm,
+  notify,
   historyActionRequest = null,
   active = true,
   onReveal,
@@ -175,6 +203,24 @@ export function ChatWorkspaceScreen({
     olderPageTarget,
   );
   const commandIds = useMemo(() => new ChatWorkspaceController(), []);
+  // Resident facts are operational, not canonical timeline: they are read while
+  // this workspace is visible and only for a selected Resident.
+  const residentMode = (runtime.snapshot?.chat.mode ?? "chat") === "resident";
+  const resident = useResidentSnapshot(
+    runtime.port,
+    runtime.snapshot?.chat.chatId ?? null,
+    active && residentMode,
+    // Production leaves this undefined and keeps the 2 s Resident poll; a test
+    // states its own cadence instead of waiting two seconds per read.
+    pollIntervalMs,
+  );
+  const [newResidentOpen, setNewResidentOpen] = useState(false);
+  const [residentPanelOpen, setResidentPanelOpen] = useState(false);
+  // A Resident that stops itself while the user is elsewhere is announced once
+  // per transition; the 2 s poll never raises a second notice.
+  useResidentNotifications(resident.snapshot, notify);
+  const handledNewResidentRequest = useRef(0);
+  const handledStopAllRequest = useRef(0);
   const composerDrafts = useMemo(() => new ComposerDrafts(), []);
   const contextSave = useRef<{ fingerprint: string; intent: ChatIntent; version: number } | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -587,6 +633,9 @@ export function ChatWorkspaceScreen({
   useEffect(() => {
     setSelectedTimelineId(null);
     setStopPending(false);
+    // The panel edits the Resident it was opened for; a Chat switch can never
+    // retarget it at another one.
+    setResidentPanelOpen(false);
   }, [projectedChatId]);
   useEffect(() => {
     if (!liveTurnRunning) setStopPending(false);
@@ -601,6 +650,29 @@ export function ChatWorkspaceScreen({
     setSelectedTimelineId(null);
     void runtime.dispatch(commandIds.createIntent("new_chat"));
   }, [commandIds, newChatRequest, runtime]);
+  useEffect(() => {
+    if (
+      newResidentRequest <= handledNewResidentRequest.current ||
+      runtime.snapshot === null
+    )
+      return;
+    handledNewResidentRequest.current = newResidentRequest;
+    setNewResidentOpen(true);
+  }, [newResidentRequest, runtime]);
+  useEffect(() => {
+    if (
+      stopAllResidentsRequest <= handledStopAllRequest.current ||
+      runtime.snapshot === null
+    )
+      return;
+    handledStopAllRequest.current = stopAllResidentsRequest;
+    // The natives confirm this action before it reaches the Chat surface.
+    void runtime
+      .dispatch(commandIds.createIntent("resident_stop_all"))
+      .then((accepted) => {
+        if (accepted) void resident.refresh();
+      });
+  }, [commandIds, resident.refresh, runtime, stopAllResidentsRequest]);
   useEffect(() => {
     if (
       historyActionRequest === null ||
@@ -653,6 +725,134 @@ export function ChatWorkspaceScreen({
       </>
     );
   const chat = snapshot.chat;
+  const isResident = chat.mode === "resident";
+  // A completed Resident, and a pause the user did not ask for, cannot take a
+  // message; `paused(user)` can, because the core resumes it as part of the
+  // command. The composer shows this before Send instead of after a refusal.
+  const residentGate = isResident ? residentComposerGate(resident.snapshot) : null;
+  const residentPending = runtime.pendingCommandIds.size > 0;
+  const dispatchResident = (
+    type: "resident_pause" | "resident_resume" | "resident_stop_pass",
+  ) => {
+    void runtime
+      .dispatch(commandIds.createIntent(type, chat.chatId))
+      .then((accepted) => {
+        if (accepted) void resident.refresh();
+      });
+  };
+  const clearResidentQueue = () => {
+    const intent: ChatIntent = {
+      type: "resident_clear_queue",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+    };
+    void runtime.dispatch(intent).then((accepted) => {
+      if (accepted) void resident.refresh();
+    });
+  };
+  // Run now is an ordinary admitted queue item: the core renders the prompt
+  // when the UI supplies none, and the supervisor dispatches it on its next
+  // tick. It is never a second execution path.
+  const startResidentNow = async (prompt?: string): Promise<boolean> => {
+    const accepted = await runtime.dispatch({
+      type: "resident_run_now",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+      ...(prompt === undefined ? {} : { prompt }),
+    });
+    if (accepted) await resident.refresh();
+    return accepted;
+  };
+  // Restart is one confirmed action: the core stops the current pass, creates a
+  // fresh Run from the current configuration and selects it in the navigation
+  // index. The workspace then follows that selection; it never refreshes or
+  // navigates by itself.
+  const restartResident = async (): Promise<void> => {
+    if (confirm !== undefined) {
+      const accepted = await confirm(
+        "Restart Resident?",
+        "Stop the current pass, start a fresh Run with the current workflow and tools, and keep the previous conversation as restarted history.",
+      );
+      if (!accepted) return;
+    }
+    await runtime.dispatch(
+      commandIds.createIntent("resident_restart", chat.chatId),
+    );
+  };
+  // A superseded Run records its successor on its own stream. The link is
+  // offered only when that fact is inside the loaded window: an absent event
+  // means the successor is unknown, never a guessed Chat.
+  const residentSuccessorChatId = (() => {
+    for (let index = runtime.events.length - 1; index >= 0; index -= 1) {
+      const event = runtime.events[index];
+      if (event === undefined || event.kind !== "chat.resident-restarted")
+        continue;
+      const newChatId = (event.payload as { newChatId?: unknown } | null)
+        ?.newChatId;
+      return typeof newChatId === "string" && newChatId !== ""
+        ? newChatId
+        : null;
+    }
+    return null;
+  })();
+  const openResidentSuccessor = (chatId: string) => {
+    void runtime.dispatch(commandIds.createIntent("select_chat", chatId));
+  };
+  // Source and settings edits cross the same ordinary command surface as every
+  // other Resident action. The panel reports a refusal and keeps its values,
+  // and a committed write is re-read before the next poll would show it.
+  const updateResidentSource = async (
+    source: ResidentSourceInput,
+  ): Promise<boolean> => {
+    const accepted = await runtime.dispatch({
+      type: "resident_source_upsert",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+      source,
+    });
+    if (accepted) await resident.refresh();
+    return accepted;
+  };
+  const deleteResidentSource = async (
+    sourceId: string,
+  ): Promise<boolean> => {
+    const accepted = await runtime.dispatch({
+      type: "resident_source_delete",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+      sourceId,
+    });
+    if (accepted) await resident.refresh();
+    return accepted;
+  };
+  const updateResidentSettings = async (
+    settings: ResidentSettingsPayload,
+  ): Promise<boolean> => {
+    const accepted = await runtime.dispatch({
+      type: "resident_settings_update",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+      settings,
+    });
+    if (accepted) await resident.refresh();
+    return accepted;
+  };
+  // Deletion reuses the ordinary Chat command; the Resident store is removed
+  // before the stream head by the existing delete path.
+  const deleteResident = () => {
+    void runtime.dispatch(commandIds.createIntent("delete_chat", chat.chatId));
+  };
+  const createResident = async (payload: NewResidentPayload): Promise<void> => {
+    const accepted = await runtime.dispatch({
+      type: "new_resident",
+      commandId: createDurableCommandId("chat"),
+      resident: payload,
+    });
+    if (!accepted)
+      throw new Error(
+        "The Resident was not created; the core's reason is reported in the status bar.",
+      );
+  };
   const runFailure = (() => {
     const failed = runtime.events.filter(
       (event) => event.kind === "execution.failed" && event.eventId !== dismissedRunFailure,
@@ -710,6 +910,18 @@ export function ChatWorkspaceScreen({
     setSelectedTimelineId(id);
     setInspectorOpen(true);
   };
+  // A pass marker's "Show result" opens the activity its range starts at. A
+  // result outside the loaded window clears the selection, which is the
+  // whole-Run summary rather than a stale activity.
+  const revealResult = (sequence: number) => {
+    const match = [...timelineItems]
+      .reverse()
+      .find(
+        (item) => item.sequence !== undefined && item.sequence <= sequence,
+      );
+    setSelectedTimelineId(match?.id ?? null);
+    setInspectorOpen(true);
+  };
   const chatContext = chatHeaderContext(chat);
   return (
     <section
@@ -749,6 +961,26 @@ export function ChatWorkspaceScreen({
             </button>
           </div>
         </header>
+        {isResident && (
+          <ResidentHeader
+            confirm={confirm}
+            error={resident.error}
+            loading={resident.loading}
+            pending={residentPending}
+            snapshot={resident.snapshot}
+            successorChatId={
+              resident.snapshot?.resident.state === "superseded"
+                ? residentSuccessorChatId
+                : null
+            }
+            visible={active !== false}
+            onDelete={deleteResident}
+            onOpenPanel={() => setResidentPanelOpen(true)}
+            onOpenSuccessor={openResidentSuccessor}
+            onRestart={restartResident}
+            onStartNow={() => startResidentNow()}
+          />
+        )}
         {runFailure !== null ? (
           <ChatNoticeCard
             label="Run stopped"
@@ -818,6 +1050,7 @@ export function ChatWorkspaceScreen({
               onAction={cardAction}
               subagentForCall={childForCall}
               onOpenSubagent={openChildTab}
+              onShowResult={revealResult}
               hasOlder={runtime.hasOlderEvents}
               olderLoading={runtime.olderLoading}
               olderError={runtime.olderError}
@@ -833,6 +1066,18 @@ export function ChatWorkspaceScreen({
             } as React.CSSProperties
           }
         >
+          {isResident && resident.snapshot !== null && (
+            <ResidentControlStrip
+              confirm={confirm}
+              pending={residentPending}
+              queueDepth={resident.snapshot.queue.pendingCount}
+              state={resident.snapshot.resident.state}
+              onClearQueue={clearResidentQueue}
+              onPause={() => dispatchResident("resident_pause")}
+              onResume={() => dispatchResident("resident_resume")}
+              onStopPass={() => dispatchResident("resident_stop_pass")}
+            />
+          )}
           <PaneSplitter
             className="composer-splitter"
             label="Resize chat input"
@@ -895,6 +1140,15 @@ export function ChatWorkspaceScreen({
           workflowReadinessError={workflowReadinessError}
           nextCommandId={() => commandIds.createIntent("enqueue").commandId}
           onWorkflowChange={setSelectedWorkflowId}
+          residentBinding={
+            isResident && !chat.lockedWorkflow
+              ? {
+                  workflowId: resident.snapshot?.resident.workflowId ?? null,
+                  projectId: resident.snapshot?.resident.projectId ?? null,
+                }
+              : undefined
+          }
+          residentPauseGate={residentGate}
           onCreateProject={createProjectFromComposer}
           pickFolder={
             pickPath === undefined
@@ -919,6 +1173,42 @@ export function ChatWorkspaceScreen({
             setInspectorWidth(width);
             onInspectorWidthChange?.(width);
           }}
+        />
+      )}
+      {isResident && residentPanelOpen && resident.snapshot !== null && (
+        <ResidentPanel
+          confirm={confirm}
+          pickFolder={
+            pickPath === undefined
+              ? undefined
+              : async () => await pickPath("folder", [])
+          }
+          pending={residentPending}
+          refusal={runtime.error?.message ?? null}
+          snapshot={resident.snapshot}
+          successorChatId={
+            resident.snapshot.resident.state === "superseded"
+              ? residentSuccessorChatId
+              : null
+          }
+          onClose={() => setResidentPanelOpen(false)}
+          onDelete={deleteResident}
+          onDeleteSource={deleteResidentSource}
+          onOpenSuccessor={openResidentSuccessor}
+          onRestart={restartResident}
+          onStartNow={() => startResidentNow()}
+          onUpdateSettings={updateResidentSettings}
+          onUpsertSource={updateResidentSource}
+        />
+      )}
+      {newResidentOpen && (
+        <NewResidentDialog
+          defaultWorkflowId={defaultWorkflowId}
+          projects={snapshot.projects}
+          workflows={workflows}
+          create={createResident}
+          onCancel={() => setNewResidentOpen(false)}
+          onCreated={() => setNewResidentOpen(false)}
         />
       )}
       {dialogQuestion !== null && (

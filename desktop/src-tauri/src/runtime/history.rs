@@ -7,7 +7,7 @@ use std::{
 
 use aworkit_capability_host::{McpServerManifestV1, ModelToolDefinitionV1};
 use aworkit_local_store::{
-    CommitBatch, CommitOutcome, Deduplication, Event, LocalHistoryStore, OutboxEntry,
+    CommitBatch, CommitOutcome, Deduplication, Event, LocalHistoryStore, OutboxEntry, ResidentStore,
 };
 use aworkit_protocol::StableId;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,9 @@ use super::dto::{
     ChatHistoryEntryDto, ChatProjectionDto, EvidenceRecordDto, RuntimeSnapshot, UiCommandInput,
     UiCommandReceipt,
 };
-use super::history_index::{self, ChatSummaryProjection, HistoryIndex, HistoryIndexState, IndexedChat};
+use super::history_index::{
+    self, ChatSummaryProjection, HistoryIndex, HistoryIndexState, IndexedChat,
+};
 use super::project_scope::{FrozenProjectScopeV1, validate_frozen_project_scope};
 use super::semantic_events::{
     CommittedChatEventPort, CoreEventEnvelope, SemanticEventCommitter, SemanticEventDraft,
@@ -334,6 +336,8 @@ pub(crate) struct ConversationMessage {
 #[derive(Clone)]
 pub(crate) struct ChatHistory {
     store: LocalHistoryStore,
+    /// Shared handle to the Resident operational rows in this same database.
+    residents: ResidentStore,
     bound_identity: Option<ChatIdentityV1>,
     metadata_lock: Arc<Mutex<()>>,
     navigation: Arc<HistoryIndex>,
@@ -354,8 +358,10 @@ impl ChatHistory {
     ) -> Result<Self, String> {
         let store = LocalHistoryStore::open(data_root.join("history").join("aworkit.sqlite3"))
             .map_err(|error| format!("cannot open desktop Chat history: {error}"))?;
+        let residents = store.resident_store();
         let history = Self {
             store,
+            residents,
             bound_identity: None,
             metadata_lock: Arc::new(Mutex::new(())),
             navigation: Arc::default(),
@@ -375,6 +381,11 @@ impl ChatHistory {
         self.head_for_chat(&chat_id)
     }
 
+    /// Shared handle to the Resident operational rows in this database.
+    pub(crate) fn resident_store(&self) -> ResidentStore {
+        self.residents.clone()
+    }
+
     /// Execution uses an immutable stream binding, independent of shell selection.
     pub(crate) fn for_chat(&self, chat_id: &str) -> Result<Self, String> {
         Ok(Self {
@@ -382,6 +393,20 @@ impl ChatHistory {
             stream: self.streams.get(chat_id),
             ..self.clone()
         })
+    }
+
+    /// Binds a Chat identity that has no navigation-index entry yet.
+    ///
+    /// Resident creation writes the stream facts before the sidebar row exists,
+    /// so it cannot resolve the identity through the index. The caller supplies
+    /// the identity derived from the command ID; it is the same identity the
+    /// index row records afterwards.
+    pub(crate) fn for_identity(&self, identity: ChatIdentityV1) -> Self {
+        Self {
+            stream: self.streams.get(identity.chat_id.as_str()),
+            bound_identity: Some(identity),
+            ..self.clone()
+        }
     }
 
     /// Read queries share the incrementally maintained decoded stream. Binding the
@@ -448,7 +473,8 @@ impl ChatHistory {
         command_id: &str,
         command_hash: &str,
     ) -> Result<Option<UiCommandReceipt>, String> {
-        self.navigation.replay(&self.store, command_id, command_hash)
+        self.navigation
+            .replay(&self.store, command_id, command_hash)
     }
 
     /// Commits the terminal facts of one Chat command under its own
@@ -913,7 +939,9 @@ impl ChatHistory {
             let Some(value) = event.payload.get("record") else {
                 return Err("stored pending Chat command is incomplete".into());
             };
-            let hash = value.get("frozenContextHash").and_then(Value::as_str)
+            let hash = value
+                .get("frozenContextHash")
+                .and_then(Value::as_str)
                 .ok_or("stored pending Chat command is invalid")?;
             if !context_hashes.contains(hash) {
                 if unrelated_context_hashes.contains(hash) {
@@ -1156,14 +1184,20 @@ impl ChatHistory {
         let mut summaries = Vec::with_capacity(missing.len());
         for entry in missing {
             let events = self.events_for_chat(&entry.chat_id)?;
-            summaries.push((
-                entry.chat_id.clone(),
-                sidebar_summary(
-                    &events,
-                    frozen.get(entry.chat_id.as_str()),
-                    &entry.created_at,
-                ),
-            ));
+            let mut summary = sidebar_summary(
+                &events,
+                frozen.get(entry.chat_id.as_str()),
+                &entry.created_at,
+            );
+            // A Resident row owns its title even when the stream has no turn.
+            if let Some(resident) = self
+                .residents
+                .load_resident(entry.chat_id.as_str(), BRANCH_ID)
+                .map_err(|error| error.to_string())?
+            {
+                summary.title = resident.title;
+            }
+            summaries.push((entry.chat_id.clone(), summary));
         }
         history_index::append_summaries(&self.store, summaries)
     }
@@ -1363,7 +1397,8 @@ impl ChatHistory {
     }
 
     fn index(&self) -> Result<HistoryIndexState, String> {
-        self.navigation.load(&self.store)?
+        self.navigation
+            .load(&self.store)?
             .ok_or_else(|| "Chat history index is not initialized".to_owned())
     }
 
@@ -1456,6 +1491,72 @@ impl ChatHistory {
                 }),
             )],
         )
+    }
+
+    /// Publishes the sidebar row for a Resident created before its first turn.
+    ///
+    /// `createdAt` is the Resident row's creation time, so a retried creation
+    /// reproduces the same index fact under the same deduplication key.
+    /// Creation also selects the new Resident, exactly like `new_chat`.
+    pub(crate) fn create_resident_chat(
+        &self,
+        command_id: &str,
+        command_hash: &str,
+        identity: &ChatIdentityV1,
+        summary: ChatSummaryProjection,
+    ) -> Result<UiCommandReceipt, String> {
+        let _metadata = self
+            .metadata_lock
+            .lock()
+            .map_err(|_| "Chat metadata lock unavailable")?;
+        let created_at = summary.updated_at.clone();
+        history_index::append_command(
+            &self.store,
+            command_id,
+            command_hash,
+            0,
+            vec![
+                (
+                    "history.chat-created",
+                    json!({
+                        "chatId": identity.chat_id,
+                        "runId": identity.run_id,
+                        "createdAt": created_at,
+                        "summary": summary,
+                    }),
+                ),
+                (
+                    "history.chat-selected",
+                    json!({"chatId": identity.chat_id, "createdAt": created_at}),
+                ),
+            ],
+        )
+    }
+
+    /// Rewrites one Resident's sidebar title without waiting for a snapshot.
+    pub(crate) fn update_resident_summary(&self, chat_id: &str, title: &str) -> Result<(), String> {
+        let _metadata = self
+            .metadata_lock
+            .lock()
+            .map_err(|_| "Chat metadata lock unavailable")?;
+        let index = self.index()?;
+        let Some(entry) = index
+            .entries
+            .iter()
+            .find(|entry| entry.chat_id.as_str() == chat_id && !entry.deleted)
+        else {
+            return Ok(());
+        };
+        let mut summary = entry
+            .summary
+            .clone()
+            .unwrap_or_else(|| ChatSummaryProjection::draft(&entry.created_at));
+        if summary.title == title {
+            return Ok(());
+        }
+        summary.title = title.to_owned();
+        summary.updated_at = now_label();
+        history_index::append_summaries(&self.store, vec![(entry.chat_id.clone(), summary)])
     }
 
     pub(crate) fn select_chat(
@@ -1656,6 +1757,8 @@ impl ChatHistory {
         &self,
         index: HistoryIndexState,
     ) -> Result<Vec<ChatHistoryEntryDto>, String> {
+        // One read for every Resident row; an ordinary Chat is simply absent.
+        let residents = super::resident::chat_summaries(&self.residents)?;
         let mut entries = Vec::new();
         for entry in index.entries {
             if entry.deleted {
@@ -1664,7 +1767,8 @@ impl ChatHistory {
             if self.head_for_chat(&entry.chat_id)? == 0 {
                 continue;
             }
-            entries.push(Self::history_entry(entry));
+            let resident = residents.get(entry.chat_id.as_str()).cloned();
+            entries.push(Self::history_entry(entry, resident));
         }
         entries.sort_by(|left, right| {
             sortable_time(&right.updated_at)
@@ -1674,7 +1778,10 @@ impl ChatHistory {
         Ok(entries)
     }
 
-    fn history_entry(entry: IndexedChat) -> ChatHistoryEntryDto {
+    fn history_entry(
+        entry: IndexedChat,
+        resident: Option<super::resident::ResidentChatSummaryDto>,
+    ) -> ChatHistoryEntryDto {
         let summary = entry
             .summary
             .unwrap_or_else(|| ChatSummaryProjection::draft(&entry.created_at));
@@ -1689,6 +1796,12 @@ impl ChatHistory {
             parent_chat_id: entry.parent_chat_id.map(|value| value.to_string()),
             created_at: entry.created_at,
             updated_at: summary.updated_at,
+            mode: if resident.is_some() {
+                "resident".into()
+            } else {
+                "chat".into()
+            },
+            resident,
         }
     }
 
@@ -1729,21 +1842,35 @@ impl ChatHistory {
                 .collect(),
         );
         let frozen = self.frozen_context(&identity.chat_id)?;
+        let resident = self
+            .residents
+            .load_resident(identity.chat_id.as_str(), BRANCH_ID)
+            .map_err(|error| error.to_string())?;
         let evidence = evidence(&current);
         let started = current.iter().any(|event| event.kind == "chat.started");
-        let title = current
-            .iter()
-            .find(|event| event.kind == "message.user")
-            .and_then(|event| event.payload.get("body"))
-            .and_then(Value::as_str)
-            .map(compact_title)
-            .unwrap_or_else(|| "New Chat".into());
+        let title = resident
+            .as_ref()
+            .map(|resident| resident.title.clone())
+            .unwrap_or_else(|| {
+                current
+                    .iter()
+                    .find(|event| event.kind == "message.user")
+                    .and_then(|event| event.payload.get("body"))
+                    .and_then(Value::as_str)
+                    .map(compact_title)
+                    .unwrap_or_else(|| "New Chat".into())
+            });
         let phase = projected_phase(&current);
         let chat = ChatProjectionDto {
             approval_mode: Default::default(),
             chat_id: identity.chat_id.to_string(),
             run_id: identity.run_id.to_string(),
             title,
+            mode: if resident.is_some() {
+                "resident".into()
+            } else {
+                "chat".into()
+            },
             scope: frozen
                 .as_ref()
                 .and_then(|record| record.context.project.as_ref())
@@ -1785,6 +1912,10 @@ impl ChatHistory {
         }))?;
         let mut summary = sidebar_summary(&current, frozen.as_ref(), &indexed.created_at);
         summary.head_sequence = head;
+        // A Resident's configured title, not its first prompt, names its row.
+        if let Some(resident) = &resident {
+            summary.title = resident.title.clone();
+        }
         // The row timestamp is a store scalar read, not a payload decode, and both
         // the metadata and the delta snapshot resolve it the same way. Deriving it
         // from the decoded set instead made the two paths disagree by the newest
@@ -1883,6 +2014,23 @@ impl ChatHistory {
             .map_err(|error| format!("cannot read desktop Chat history: {error}"))
     }
 
+    /// The Chat a Restart of this Run started, when the old stream records one.
+    ///
+    /// A superseded Run refuses every action with a message naming its
+    /// successor. The successor is authoritative only when the restart fact was
+    /// committed, so an interrupted restart reports that no Run is available
+    /// rather than guessing one.
+    pub(crate) fn resident_restart_target(&self) -> Result<Option<String>, String> {
+        let events = self.events()?;
+        Ok(events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "chat.resident-restarted")
+            .and_then(|event| event.payload.get("newChatId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
     fn lock_stream(&self) -> std::sync::MutexGuard<'_, StreamCache> {
         self.stream
             .lock()
@@ -1957,7 +2105,10 @@ impl ChatHistory {
 
     /// Share immutable session facts across reads and load only the committed tail.
     fn session_events(&self) -> Result<Arc<Vec<Arc<Event>>>, String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "Chat session cache unavailable")?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| "Chat session cache unavailable")?;
         sessions.synchronize(&self.store, SESSION_AGGREGATE_ID, self.session_head()?)?;
         Ok(sessions.decoded.events.clone())
     }

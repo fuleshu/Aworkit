@@ -15,3 +15,6 @@ desktop/src-tauri/target/
 !/.adashi/text/
 !/.adashi/text/**
 /.adashi/text/**/.adashi-publish-*.tmp
+
+# Local packaged build output (release bundles are produced, not committed)
+/release/

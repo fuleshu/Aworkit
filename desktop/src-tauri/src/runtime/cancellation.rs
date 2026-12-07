@@ -22,11 +22,21 @@ struct CancellationState {
     active: BTreeMap<String, ActiveWorkflow>,
     pending: BTreeMap<String, PendingStopRequestV1>,
     requested: BTreeMap<String, StopRequestV1>,
+    /// The pass currently expected to register for this Chat.
+    ///
+    /// A Resident binds its queued item here before it dispatches, so a Stop
+    /// that arrives before the pipeline registers can name the pass it targets
+    /// instead of cancelling whichever pass registers next. An ordinary Chat
+    /// pass has no binding.
+    pass_bindings: BTreeMap<String, String>,
 }
 
 struct PendingStopRequestV1 {
     command_id: String,
     chat_id: String,
+    /// The pass this Stop was requested for. `None` keeps the ordinary Chat
+    /// meaning: cancel the pass that registers next.
+    pass_id: Option<String>,
 }
 
 struct ActiveWorkflow {
@@ -46,6 +56,16 @@ pub(crate) struct ActiveWorkflowGuard {
     controller: WorkflowCancellationController,
     chat_id: String,
     run_id: String,
+}
+
+/// Marks one Resident pass as the pass a Chat's pending Stop targets.
+///
+/// Dropping it removes the binding, so a Stop for the settled pass can never
+/// be consumed by the pass that follows.
+pub(crate) struct ResidentPassBinding {
+    controller: WorkflowCancellationController,
+    chat_id: String,
+    pass_id: String,
 }
 
 impl WorkflowCancellationController {
@@ -72,15 +92,27 @@ impl WorkflowCancellationController {
             cancellation: cancellation.clone(),
         });
         if let Some(request) = state.pending.remove(chat_id) {
-            cancellation.cancel();
-            state.requested.insert(
-                run_id.to_owned(),
-                StopRequestV1 {
-                    command_id: request.command_id,
-                    chat_id: request.chat_id,
-                    run_id: run_id.to_owned(),
-                },
-            );
+            // A Stop names the pass it was requested for. A marker whose pass
+            // is no longer the bound pass belongs to settled work: consuming it
+            // here would cancel a pass nobody asked to stop.
+            let targets_this_pass = match request.pass_id.as_deref() {
+                None => true,
+                Some(target) => state
+                    .pass_bindings
+                    .get(chat_id)
+                    .is_some_and(|bound| bound == target),
+            };
+            if targets_this_pass {
+                cancellation.cancel();
+                state.requested.insert(
+                    run_id.to_owned(),
+                    StopRequestV1 {
+                        command_id: request.command_id,
+                        chat_id: request.chat_id,
+                        run_id: run_id.to_owned(),
+                    },
+                );
+            }
         }
         Ok(ActiveWorkflowGuard {
             controller: self.clone(),
@@ -89,11 +121,59 @@ impl WorkflowCancellationController {
         })
     }
 
+    /// Binds the pass a Resident is about to dispatch.
+    ///
+    /// The pass driver holds the returned value for exactly one pass, so the
+    /// binding (and with it any unconsumed targeted Stop) cannot outlive it.
+    pub(crate) fn bind_pass(
+        &self,
+        chat_id: &str,
+        pass_id: &str,
+    ) -> Result<ResidentPassBinding, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "workflow cancellation state is unavailable".to_owned())?;
+        if let Some(bound) = state.pass_bindings.get(chat_id)
+            && bound != pass_id
+        {
+            return Err(format!(
+                "this Chat already has a bound Resident pass '{bound}'"
+            ));
+        }
+        state
+            .pass_bindings
+            .insert(chat_id.to_owned(), pass_id.to_owned());
+        Ok(ResidentPassBinding {
+            controller: self.clone(),
+            chat_id: chat_id.to_owned(),
+            pass_id: pass_id.to_owned(),
+        })
+    }
+
+    /// Requests cancellation for one named pass.
+    ///
+    /// When no pipeline has registered yet the request is queued with its pass
+    /// identity, so registration can tell it apart from a request aimed at a
+    /// different pass.
+    pub(crate) fn request_stop_for_pass(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        pass_id: &str,
+    ) -> Result<bool, String> {
+        let (active, stop_jobs) = self.signal_stop(chat_id, command_id, Some(pass_id))?;
+        if let Some(stop) = stop_jobs {
+            stop(chat_id);
+        }
+        Ok(active)
+    }
+
     /// Requests cancellation only when the UI targets the exact active Chat.
     /// `false` means no workflow was active; suspended approvals are settled by
     /// the normal runtime command after it acquires the mutex.
     pub fn request_stop(&self, chat_id: &str, command_id: &str) -> Result<bool, String> {
-        let (active, stop_jobs) = self.signal_stop(chat_id, command_id)?;
+        let (active, stop_jobs) = self.signal_stop(chat_id, command_id, None)?;
         if let Some(stop) = stop_jobs {
             stop(chat_id);
         }
@@ -102,7 +182,12 @@ impl WorkflowCancellationController {
 
     /// Signal the live pass before entering the job registry, with no
     /// cancellation-controller lock held during process cleanup.
-    fn signal_stop(&self, chat_id: &str, command_id: &str) -> Result<(bool, Option<JobStopper>), String> {
+    fn signal_stop(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        pass_id: Option<&str>,
+    ) -> Result<(bool, Option<JobStopper>), String> {
         let mut state = self
             .state
             .lock()
@@ -123,6 +208,7 @@ impl WorkflowCancellationController {
             state.pending.insert(chat_id.to_owned(), PendingStopRequestV1 {
                 command_id: command_id.to_owned(),
                 chat_id: chat_id.to_owned(),
+                pass_id: pass_id.map(str::to_owned),
             });
             return Ok((false, stop_jobs));
         };
@@ -137,6 +223,17 @@ impl WorkflowCancellationController {
         Ok((true, stop_jobs))
     }
 
+    /// Removes every unclaimed Stop marker for a Chat.
+    ///
+    /// Called when a Resident pass settles: whatever it left unclaimed was
+    /// aimed at that pass and must not cancel the next one. A request a live
+    /// pass already claimed lives under its Run identity and is untouched.
+    pub(crate) fn clear_pending_stops(&self, chat_id: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.pending.remove(chat_id);
+        }
+    }
+
     /// Removes an unclaimed early request after the ordinary Stop command has
     /// settled or failed validation. Requests already claimed by a run are
     /// consumed by `take_request` and are unaffected.
@@ -146,6 +243,29 @@ impl WorkflowCancellationController {
             state
                 .requested
                 .retain(|_, request| request.command_id != command_id);
+        }
+    }
+
+    /// Removes a stop marker that belongs to no live pass.
+    ///
+    /// A Resident Stop is signalled from a command that already holds the
+    /// runtime lock, so it can return before the pass settles. When the durable
+    /// Resident state shows that no pass is running, neither the early pending
+    /// request nor an unclaimed requested entry may survive: either would
+    /// cancel the Resident's next pass. A request that a live pass has already
+    /// claimed is consumed by `take_request` and is left untouched here.
+    pub fn discard_stop_request(&self, chat_id: &str, command_id: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            if state
+                .pending
+                .get(chat_id)
+                .is_some_and(|request| request.command_id == command_id)
+            {
+                state.pending.remove(chat_id);
+            }
+            state.requested.retain(|_, request| {
+                !(request.chat_id == chat_id && request.command_id == command_id)
+            });
         }
     }
 
@@ -171,6 +291,19 @@ impl WorkflowCancellationController {
 impl Drop for ActiveWorkflowGuard {
     fn drop(&mut self) {
         self.controller.unregister(&self.chat_id, &self.run_id);
+    }
+}
+
+impl Drop for ResidentPassBinding {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.controller.state.lock()
+            && state
+                .pass_bindings
+                .get(&self.chat_id)
+                .is_some_and(|bound| bound == &self.pass_id)
+        {
+            state.pass_bindings.remove(&self.chat_id);
+        }
     }
 }
 
@@ -265,5 +398,74 @@ mod tests {
         controller.set_job_stopper(Arc::new(move |owner| sink.lock().unwrap().push(owner.to_owned())));
         assert!(!controller.request_stop("chat.suspended", "stop.suspended").unwrap());
         assert_eq!(*observed.lock().unwrap(), ["chat.suspended"]);
+    }
+
+    /// A Resident Stop names the pass it was requested for. When the pass
+    /// settles before its pipeline registers, the leftover marker must not
+    /// cancel the next pass of the same Resident.
+    #[test]
+    fn a_stop_for_a_settled_resident_pass_never_cancels_the_next_pass() {
+        let controller = WorkflowCancellationController::default();
+        let first = controller.bind_pass("chat.resident", "pass.1").unwrap();
+        assert!(
+            !controller
+                .request_stop_for_pass("chat.resident", "stop.1", "pass.1")
+                .expect("queue the targeted stop")
+        );
+        // The pass settled before the pipeline could register.
+        drop(first);
+        controller.clear_pending_stops("chat.resident");
+
+        let _second = controller.bind_pass("chat.resident", "pass.2").unwrap();
+        let cancellation = CancellationToken::default();
+        let _active = controller
+            .register("chat.resident", "run.2", cancellation.clone())
+            .expect("register the next pass");
+        assert!(
+            !cancellation.is_cancelled(),
+            "a Stop aimed at the settled pass must not cancel the next one"
+        );
+    }
+
+    /// Even without the settlement cleanup, registration compares the marker's
+    /// pass identity with the bound pass and discards a stale one.
+    #[test]
+    fn registration_discards_a_marker_whose_pass_is_no_longer_bound() {
+        let controller = WorkflowCancellationController::default();
+        let first = controller.bind_pass("chat.resident", "pass.1").unwrap();
+        controller
+            .request_stop_for_pass("chat.resident", "stop.1", "pass.1")
+            .expect("queue the targeted stop");
+        drop(first);
+        let _second = controller.bind_pass("chat.resident", "pass.2").unwrap();
+        let cancellation = CancellationToken::default();
+        let _active = controller
+            .register("chat.resident", "run.2", cancellation.clone())
+            .expect("register the next pass");
+        assert!(!cancellation.is_cancelled());
+    }
+
+    /// A Stop for the pass that actually registers still cancels it.
+    #[test]
+    fn a_stop_bound_to_the_registering_pass_cancels_it() {
+        let controller = WorkflowCancellationController::default();
+        let _binding = controller.bind_pass("chat.resident", "pass.1").unwrap();
+        assert!(
+            !controller
+                .request_stop_for_pass("chat.resident", "stop.1", "pass.1")
+                .expect("queue the targeted stop")
+        );
+        let cancellation = CancellationToken::default();
+        let _active = controller
+            .register("chat.resident", "run.1", cancellation.clone())
+            .expect("register");
+        assert!(cancellation.is_cancelled());
+        assert_eq!(
+            controller
+                .take_request("chat.resident", "run.1")
+                .expect("claimed")
+                .command_id,
+            "stop.1"
+        );
     }
 }

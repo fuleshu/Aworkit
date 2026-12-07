@@ -58,17 +58,34 @@ pub(super) fn preview_mcp_definitions(
     workflow: &Value,
     settings: &SettingsConfigurationV2,
 ) -> Result<BTreeMap<String, DiscoveredMcpDefinition>, String> {
-    Ok(graph_mcp_tool_ids(workflow).into_iter().filter_map(|id| {
-        let (server_id, name) = split_mcp_capability(&id).ok()?;
-        let server = settings.mcp_servers.iter().find(|server| server.id == server_id && server.enabled)
-            ?;
-        let tool = server.tools.iter().find(|tool| tool.name == name && tool.enabled)
-            ?;
-        Some((id.clone(), DiscoveredMcpDefinition {
-            definition: ModelToolDefinitionV1 { capability_id: id.clone(), name: mcp_provider_name(server_id, &server.name, name),
-                description: if tool.description.is_empty() { format!("Call MCP tool '{name}'.") } else { tool.description.clone() },
-                input_schema: tool.input_schema.clone() },
-            annotations: tool.annotations.clone(),
-        }))
-    }).collect())
+    Ok(graph_mcp_tool_ids(workflow)
+        .into_iter()
+        .filter_map(|id| {
+            let (server_id, name) = split_mcp_capability(&id).ok()?;
+            let server = settings
+                .mcp_servers
+                .iter()
+                .find(|server| server.id == server_id && server.enabled)?;
+            let tool = server
+                .tools
+                .iter()
+                .find(|tool| tool.name == name && tool.enabled)?;
+            Some((
+                id.clone(),
+                DiscoveredMcpDefinition {
+                    definition: ModelToolDefinitionV1 {
+                        capability_id: id.clone(),
+                        name: mcp_provider_name(server_id, &server.name, name),
+                        description: if tool.description.is_empty() {
+                            format!("Call MCP tool '{name}'.")
+                        } else {
+                            tool.description.clone()
+                        },
+                        input_schema: tool.input_schema.clone(),
+                    },
+                    annotations: tool.annotations.clone(),
+                },
+            ))
+        })
+        .collect())
 }

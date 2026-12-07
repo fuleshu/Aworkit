@@ -1,4 +1,5 @@
 import type { ImageAttachment } from "./images";
+import type { NewResidentPayload, ChatMode, ResidentChatSummary } from "./resident";
 /** Aworkit-owned, immutable models consumed by the desktop Chat features. */
 export type RunPhase =
   | "draft"
@@ -16,6 +17,11 @@ export interface ChatProjection {
   readonly approvalMode?: import("./approvals").ApprovalMode;
   readonly chatId: string;
   readonly runId: string;
+  /**
+   * `chat` for an ordinary Chat, `resident` for a Resident Run. The core
+   * defaults it to `chat` for older projections.
+   */
+  readonly mode?: ChatMode;
   readonly title: string;
   readonly scope: string;
   readonly workflowId: string | null;
@@ -51,6 +57,10 @@ export interface ChatHistoryEntry {
   readonly busy?: boolean;
   readonly chatId: string;
   readonly runId: string;
+  /** `chat` or `resident`; older projections omit it and mean `chat`. */
+  readonly mode?: ChatMode;
+  /** Present only for a Resident row; carries its compact state summary. */
+  readonly resident?: ResidentChatSummary;
   readonly title: string;
   readonly projectId: string | null;
   readonly projectName: string | null;
@@ -81,6 +91,8 @@ export type TimelineKind =
   | "error"
   | "verification"
   | "repair"
+  /** A compact Resident pass or system marker, never message content. */
+  | "resident"
   | "unknown";
 
 export type TimelineActor = "model" | "subagent";
@@ -185,6 +197,66 @@ export type ChatIntent = { readonly targetId?: string } & (
       readonly commandId: string;
       readonly targetId: string;
       readonly pinned: boolean;
+    }
+  | {
+      /** Creates one Resident: the Chat stream, its row and its initial sources. */
+      readonly type: "new_resident";
+      readonly commandId: string;
+      readonly resident: NewResidentPayload;
+    }
+  | {
+      /** Dispatch control. `stop_all` addresses no single Resident. */
+      readonly type:
+        | "resident_pause"
+        | "resident_resume"
+        | "resident_stop_pass"
+        | "resident_stop_all";
+      readonly commandId: string;
+      readonly targetId?: string;
+    }
+  | {
+      /**
+       * Creates a fresh Run from this one and supersedes the old Run. It carries
+       * no payload: the core copies the configuration and selects the new Chat.
+       */
+      readonly type: "resident_restart";
+      readonly commandId: string;
+      readonly targetId: string;
+    }
+  | {
+      /** Admits one manual pass; the core renders the prompt when none is given. */
+      readonly type: "resident_run_now";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly prompt?: string;
+    }
+  | {
+      /** Drops pending prompts; a running pass is never touched. */
+      readonly type: "resident_clear_queue";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly origin?: import("./resident").ResidentQueueOrigin;
+    }
+  | {
+      /** Inserts or replaces one trigger source of the targeted Resident. */
+      readonly type: "resident_source_upsert";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly source: import("./resident").ResidentSourceInput;
+    }
+  | {
+      /** Removes one trigger source the targeted Resident owns. */
+      readonly type: "resident_source_delete";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly sourceId: string;
+    }
+  | {
+      /** Title, daily ceiling and provider retry limit of one Resident. */
+      readonly type: "resident_settings_update";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly settings: import("./resident").ResidentSettingsPayload;
     }
   | {
       /**

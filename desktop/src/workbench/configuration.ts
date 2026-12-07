@@ -60,6 +60,11 @@ export const modelConfigurationSchema = z
     contextWindow: z.number().int().positive().nullable().optional(),
     compaction: z.record(z.string(), z.unknown()).nullable().optional(),
     maxOutputTokens: z.number().int().positive().nullable().optional(),
+    // Optional per-model pricing, in US dollars per one million tokens. An
+    // absent price stays absent: only a complete pair prices a model, and a
+    // model without one is reported unpriced instead of free.
+    inputUsdPerMillion: z.number().finite().nonnegative().nullable().optional(),
+    outputUsdPerMillion: z.number().finite().nonnegative().nullable().optional(),
     capabilities: z.array(stableIdSchema),
     parameters: z.record(z.string(), z.unknown()),
   })

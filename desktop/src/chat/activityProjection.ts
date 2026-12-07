@@ -1,4 +1,11 @@
 import type { RuntimeEvent } from "./corePort";
+import {
+  formatResidentCost,
+  formatResidentDuration,
+  formatResidentTime,
+  residentOriginLabel,
+  residentPauseReasonLabel,
+} from "./resident";
 import { todosFromFact } from "./todoProjection";
 import { imageAttachmentsSchema } from "./images";
 import type { TimelineItem, TimelineKind } from "./types";
@@ -74,6 +81,18 @@ export function projectSemanticTimeline(
   const facts: TimelineItem[] = [];
   const approvalResolutions = new Map<string, boolean>();
   const questionAnswers = new Map<string, FactPayload>();
+  // A pass marker states its own duration, so the finish pairs with the start
+  // of the same queue item. Reading the whole window is enough: a pass that
+  // started before the loaded range has no duration and says so by omission.
+  const residentStarts = new Map<string, number>();
+  for (const event of ordered) {
+    if (event.kind !== "chat.resident-pass-started") continue;
+    const fact = payload(event);
+    const itemId = string(fact.itemId);
+    const startedAt = epochSeconds(fact.startedAt ?? fact.createdAt);
+    if (itemId !== undefined && startedAt !== undefined)
+      residentStarts.set(itemId, startedAt);
+  }
   const terminalEvents = ordered.filter(
     (event) =>
       event.kind === "execution.failed" || event.kind === "chat.cancelled" || event.kind === "chat.turn_stopped" || event.kind === "context.compaction-ended",
@@ -106,6 +125,7 @@ export function projectSemanticTimeline(
       approvalResolutions,
       questionAnswers,
       terminalEvents,
+      residentStarts,
     );
     if (item !== undefined) facts.push(item);
   }
@@ -475,7 +495,10 @@ function projectFact(
   approvalResolutions: ReadonlyMap<string, boolean>,
   questionAnswers: ReadonlyMap<string, FactPayload>,
   terminalEvents: readonly RuntimeEvent[],
+  residentStarts: ReadonlyMap<string, number>,
 ): TimelineItem | undefined {
+  if (event.kind.startsWith("chat.resident-"))
+    return residentItem(event, fact, residentStarts);
   if (event.kind === "context.edited") {
     return baseItem(event, fact, { kind: "step", title: "Context edited", status: "completed" });
   }
@@ -635,6 +658,249 @@ function projectLegacyActivity(
     });
   }
   return undefined;
+}
+
+/**
+ * Resident events that become a compact marker in the transcript.
+ *
+ * A Resident pass is ordinary Chat activity between its two boundaries, so the
+ * markers must not restate the answer or the pass prompt: they name the
+ * boundary and its outcome, and the answer keeps its own message.
+ */
+const RESIDENT_MARKER_KINDS: ReadonlySet<string> = new Set([
+  "chat.resident-pass-started",
+  "chat.resident-pass-finished",
+  "chat.resident-trigger-accepted",
+  "chat.resident-queue-cleared",
+  "chat.resident-state-changed",
+  "chat.resident-restarted",
+  "chat.resident-completed",
+  "chat.resident-budget-warning",
+]);
+
+/**
+ * Resident audit facts the panel already states, which add no transcript row.
+ *
+ * Creation and source edits are visible in the Resident panel; a dropped
+ * trigger is visible as queue depth. Rendering them here would bury the pass
+ * boundaries the timeline exists to show.
+ */
+const RESIDENT_QUIET_KINDS: ReadonlySet<string> = new Set([
+  "chat.resident-created",
+  "chat.resident-source-changed",
+  "chat.resident-trigger-dropped",
+]);
+
+interface ResidentMarker {
+  readonly kind: "pass-started" | "pass-finished" | "system";
+  readonly title: string;
+  readonly status: string;
+  readonly body?: string;
+  readonly createdAt: string;
+}
+
+/**
+ * One `chat.resident-*` fact as a compact timeline entry.
+ *
+ * A kind this build does not know degrades to the existing unknown-item
+ * renderer instead of vanishing, so a newer host event still reaches Run
+ * details with its exact payload.
+ */
+function residentItem(
+  event: RuntimeEvent,
+  fact: FactPayload,
+  residentStarts: ReadonlyMap<string, number>,
+): TimelineItem | undefined {
+  if (RESIDENT_QUIET_KINDS.has(event.kind)) return undefined;
+  if (!RESIDENT_MARKER_KINDS.has(event.kind))
+    return baseItem(event, fact, {
+      kind: "unknown",
+      title: event.kind,
+      status: "completed",
+    });
+  const marker = residentMarker(event.kind, fact, residentStarts);
+  return {
+    ...baseItem(event, fact, {
+      kind: "resident",
+      title: marker.title,
+      status: marker.status,
+    }),
+    body: marker.body,
+    createdAt: marker.createdAt,
+    metadata: {
+      ...fact,
+      residentKind: event.kind,
+      residentMarker: marker.kind,
+    },
+  };
+}
+
+function residentMarker(
+  kind: string,
+  fact: FactPayload,
+  residentStarts: ReadonlyMap<string, number>,
+): ResidentMarker {
+  const createdAt = residentClockLabel(fact.createdAt);
+  if (kind === "chat.resident-pass-started") {
+    const origin = string(fact.origin) ?? "interval";
+    return {
+      kind: "pass-started",
+      title: `Pass started by ${residentOriginLabel(origin)}`,
+      status: "running",
+      createdAt: residentClockLabel(fact.startedAt ?? fact.createdAt),
+    };
+  }
+  if (kind === "chat.resident-pass-finished") {
+    const status = string(fact.status) ?? "completed";
+    const itemId = string(fact.itemId);
+    const startedSeconds = itemId === undefined ? undefined : residentStarts.get(itemId);
+    const finishedSeconds = epochSeconds(fact.createdAt);
+    const parts: string[] = [];
+    if (
+      startedSeconds !== undefined &&
+      finishedSeconds !== undefined &&
+      finishedSeconds >= startedSeconds
+    )
+      parts.push(formatResidentDuration(finishedSeconds - startedSeconds));
+    const error = string(fact.error);
+    if (status === "failed") {
+      if (error !== undefined && error !== "") parts.push(error);
+    } else if (fact.resultTruncated === true) parts.push("result truncated");
+    else if (fact.hasResult === true) parts.push("result available");
+    return {
+      kind: "pass-finished",
+      title:
+        status === "failed"
+          ? "Pass failed"
+          : status === "cancelled"
+            ? "Pass cancelled"
+            : "Pass completed",
+      status,
+      ...(parts.length === 0 ? {} : { body: parts.join(" · ") }),
+      createdAt,
+    };
+  }
+  if (kind === "chat.resident-trigger-accepted") {
+    const origin = string(fact.origin) ?? "interval";
+    const coalesced = Array.isArray(fact.coalescedItemIds)
+      ? fact.coalescedItemIds.length
+      : 0;
+    const missed =
+      typeof fact.missedIntervals === "number" ? fact.missedIntervals : 0;
+    const paths = typeof fact.paths === "number" ? fact.paths : undefined;
+    const parts: string[] = [];
+    if (coalesced > 0)
+      parts.push(
+        `${coalesced} earlier ${coalesced === 1 ? "prompt" : "prompts"} coalesced`,
+      );
+    if (paths !== undefined && paths > 0)
+      parts.push(`${paths} changed ${paths === 1 ? "path" : "paths"}`);
+    if (missed > 0)
+      parts.push(
+        `${missed} missed ${missed === 1 ? "boundary" : "boundaries"} collapsed`,
+      );
+    return {
+      kind: "system",
+      title: `Trigger accepted · ${residentOriginLabel(origin)}`,
+      status: "completed",
+      ...(parts.length === 0 ? {} : { body: parts.join(" · ") }),
+      createdAt,
+    };
+  }
+  if (kind === "chat.resident-queue-cleared") {
+    const dropped = typeof fact.dropped === "number" ? fact.dropped : 0;
+    const origin = string(fact.origin);
+    return {
+      kind: "system",
+      title: "Queue cleared",
+      status: "completed",
+      body:
+        dropped === 0
+          ? "No pending prompt was waiting."
+          : `${dropped} pending ${dropped === 1 ? "prompt" : "prompts"} dropped${
+              origin === undefined ? "" : ` · ${residentOriginLabel(origin)}`
+            }`,
+      createdAt,
+    };
+  }
+  if (kind === "chat.resident-restarted") {
+    return {
+      kind: "system",
+      title: "Resident restarted",
+      status: "completed",
+      body: "A fresh Run continues with this Run's workflow and tools; this conversation stays as history.",
+      createdAt,
+    };
+  }
+  if (kind === "chat.resident-completed") {
+    return {
+      kind: "system",
+      title: "Resident completed",
+      status: "completed",
+      body: "Reached its completion node; its trigger sources are stopped.",
+      createdAt,
+    };
+  }
+  if (kind === "chat.resident-budget-warning") {
+    const spent = typeof fact.spentMicros === "number" ? fact.spentMicros : 0;
+    const budget = typeof fact.budgetMicros === "number" ? fact.budgetMicros : 0;
+    const percent = typeof fact.percent === "number" ? fact.percent : 0;
+    return {
+      kind: "system",
+      title: `Budget warning · ${percent}%`,
+      status: "warning",
+      body: `${formatResidentCost(spent)} of ${formatResidentCost(budget)} used today${
+        fact.unpriced === true
+          ? " · unpriced model calls are not counted"
+          : ""
+      }`,
+      createdAt,
+    };
+  }
+  // `chat.resident-state-changed`.
+  const state = string(fact.state) ?? "idle";
+  const reason = string(fact.reason);
+  const label = residentPauseReasonLabel(reason);
+  const detail = string(fact.detail);
+  const cause = string(fact.cause);
+  return {
+    kind: "system",
+    title: label === null ? `Resident ${state}` : `Resident ${state} · ${label}`,
+    status:
+      state === "paused"
+        ? reason === undefined || reason === "user"
+          ? "paused"
+          : reason === "budget"
+            ? "warning"
+            : "failed"
+        : state,
+    ...(detail !== undefined && detail !== ""
+      ? { body: detail }
+      : cause === undefined
+        ? {}
+        : { body: `Cause: ${cause.replaceAll("_", " ")}` }),
+    createdAt,
+  };
+}
+
+/** Resident facts carry epoch seconds as text; a label needs milliseconds. */
+function epochSeconds(value: unknown): number | undefined {
+  if (typeof value === "number")
+    return Number.isFinite(value)
+      ? value > 100_000_000_000
+        ? Math.round(value / 1000)
+        : value
+      : undefined;
+  if (typeof value === "string" && /^\d+$/u.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function residentClockLabel(value: unknown): string {
+  const seconds = epochSeconds(value);
+  return seconds === undefined ? (string(value) ?? "") : formatResidentTime(seconds * 1000);
 }
 
 function baseItem(

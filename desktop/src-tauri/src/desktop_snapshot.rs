@@ -52,6 +52,21 @@ pub async fn desktop_chat_events(
     .map_err(|e| e.to_string())?
 }
 
+/// Full read model for one Resident: lifecycle, settings, sources, queue and
+/// today's accrual. Reads only the operational tables; it never runs a pass.
+#[tauri::command]
+pub async fn desktop_resident_snapshot(
+    runtime: tauri::State<'_, SharedRuntime>,
+    chat_id: String,
+) -> Result<aworkit_desktop::runtime::ResidentSnapshotDto, String> {
+    runtime_worker(
+        Arc::clone(runtime.inner()),
+        "resident snapshot",
+        move |runtime| runtime.resident_snapshot(&chat_id),
+    )
+    .await
+}
+
 #[tauri::command]
 pub async fn desktop_snapshot(
     runtime: tauri::State<'_, SharedRuntime>,

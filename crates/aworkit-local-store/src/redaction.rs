@@ -395,7 +395,10 @@ mod tests {
     fn denies_explicitly_excluded_fields_in_json_and_text() {
         let payload = br#"{"authorization":"Bearer value"}"#;
         assert_eq!(
-            RedactionSet::default().redact_payload(payload).unwrap().as_bytes(),
+            RedactionSet::default()
+                .redact_payload(payload)
+                .unwrap()
+                .as_bytes(),
             payload
         );
         let set = RedactionSet::new(1, vec![], vec!["authorization".into()]).unwrap();
@@ -433,9 +436,12 @@ mod tests {
 
     #[test]
     fn camel_case_credential_fields_are_normalized_before_matching() {
-        let set =
-            RedactionSet::new(1, vec![], vec!["access_token".into(), "client_secret".into()])
-                .unwrap();
+        let set = RedactionSet::new(
+            1,
+            vec![],
+            vec!["access_token".into(), "client_secret".into()],
+        )
+        .unwrap();
         assert!(matches!(
             set.redact_payload(br#"{"accessToken":"unknown"}"#),
             Err(RedactionError::ForbiddenField(_))

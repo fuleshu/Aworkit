@@ -105,7 +105,6 @@ impl DesktopRuntime {
     }
 }
 
-
 /// Parses one typed user answer from a question command payload. The answer is
 /// only a value: whether it is acceptable for the question it answers is
 /// decided against the durable question, never by the renderer.

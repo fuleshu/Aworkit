@@ -292,3 +292,47 @@ fn a_chosen_folder_is_delivered_as_the_answer_value() {
     assert_eq!(observed.len(), 1);
     assert_eq!(observed[0]["path"], "/home/user/reports");
 }
+
+#[test]
+fn a_resident_question_is_a_reported_tool_error_and_the_pass_continues() {
+    let root = TempDir::new().expect("root");
+    let project = project(&root);
+    let (pipeline, _store, metadata, calls, observed) =
+        setup_tool_pipeline(&root, ToolScriptV1::Question);
+    // The offered tool list still names the capability, which is exactly the
+    // stale-list case the guard exists for: a frozen continuation or a delegated
+    // definition can hand a Resident a question tool it must never use.
+    let mut request = question_request(&pipeline, metadata, &project, ASK_USER_CAPABILITY_ID);
+    request.resident = true;
+
+    let result = pipeline.execute(request).expect("the pass continues");
+    assert_eq!(
+        result.status,
+        WorkflowExecutionStatusV1::Succeeded,
+        "{:?}",
+        result.error
+    );
+    assert!(
+        result.approval.is_none(),
+        "a Resident never suspends for a question"
+    );
+    let observed = observed.lock().expect("results");
+    let rendered = observed
+        .iter()
+        .map(|result| result.to_string())
+        .collect::<String>();
+    assert!(
+        rendered.contains("not available in a Resident pass"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("unattended"), "{rendered}");
+    assert!(
+        rendered.contains("tool.ask_user"),
+        "the refusal names the capability: {rendered}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one turn proposed the call and one answered after the reported error"
+    );
+}

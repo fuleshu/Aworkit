@@ -34,7 +34,7 @@ deletes the chats.
 Identity is deliberately flat: one Chat is one Run is one stored session, so
 `chat_id` is the durable identity, `branch_id` selects a branch of it, and every
 row is keyed by that pair. The database is SQLite in WAL mode with foreign keys
-on, schema `user_version` 3.
+on, schema `user_version` 5.
 
 The exact tables and their columns are documented, and checked against the
 build, in `references/schema.md`. In outline:
@@ -59,6 +59,23 @@ build, in `references/schema.md`. In outline:
 - **`prepared_artifacts`**, **`artifacts`**, **`artifact_references`** - content
   addressed files (images, large payloads) with size, media type, availability
   and the event that produced them; `store_state` holds store metadata.
+
+Residents store operational rows in this same database; the conversation stays
+in `semantic_events`. A Resident is an ordinary stream whose `chat_streams.mode`
+is `resident`, so it keeps one Chat, one Run and one canonical history. Beside
+it live `residents` (lifecycle state, pause reason and detail, workflow and
+project reference, title, provider-failure streak and retry limit, optional
+daily budget, pass timestamps and outcome, plus the accounting
+`usage_cursor_sequence`, the per-day `budget_warning_day` marker and the
+`unpriced_usage` flag - the usage cursor belongs to the resident row, so a
+restart can never price one model call twice), `resident_sources` (instance-level
+interval/watch/api trigger configuration, enabled flag, prompt and cursors),
+`resident_queue` (admitted prompts with origin, namespaced group key, status,
+supersede pointer, result text and semantic sequence range) and `resident_usage`
+(per-local-day model and tool micro-dollars plus pass count). Resident audit
+events (`chat.resident-*`) are appended to the Chat's own stream like every other
+fact; the resident tables, never a replay of those events, are the lifecycle
+truth.
 
 The event kinds group by prefix: `chat.*` for lifecycle (started, turn stopped,
 cancelled, execution context frozen), `span.*` for activities

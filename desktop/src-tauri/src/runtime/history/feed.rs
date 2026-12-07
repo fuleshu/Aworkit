@@ -22,7 +22,14 @@ impl ChatHistory {
             .min(head);
         let rows = self
             .store
-            .event_window(chat, BRANCH_ID, after.min(through), through, after == 0, limit)
+            .event_window(
+                chat,
+                BRANCH_ID,
+                after.min(through),
+                through,
+                after == 0,
+                limit,
+            )
             .map_err(|e| e.to_string())?;
         let first = rows.first().map_or(through.saturating_add(1), |row| row.0);
         let last = rows.last().map_or(through, |row| row.0);
@@ -280,7 +287,13 @@ mod tests {
             recovered = older;
         }
         assert_eq!(recovered, full.events);
-        assert!(history.feed_page(305, None, 305, 128).unwrap().events.is_empty());
+        assert!(
+            history
+                .feed_page(305, None, 305, 128)
+                .unwrap()
+                .events
+                .is_empty()
+        );
         assert!(history.feed_page(0, None, 307, 128).is_err());
         assert!(history.feed_page(306, None, 305, 128).is_err());
     }
@@ -347,9 +360,7 @@ mod tests {
 
         // The child read is child-scoped: one query returns child.a's own newest
         // page directly, however far back its facts are among parent activity.
-        let page = history
-            .subagent_feed_page("child.a", None, 206)
-            .unwrap();
+        let page = history.subagent_feed_page("child.a", None, 206).unwrap();
         assert_eq!(
             page.events
                 .iter()
@@ -368,9 +379,7 @@ mod tests {
         assert!(older.events.is_empty());
         assert!(!older.window.has_more);
         // A sibling child is never part of child.a's scope.
-        let other = history
-            .subagent_feed_page("child.b", None, 6)
-            .unwrap();
+        let other = history.subagent_feed_page("child.b", None, 6).unwrap();
         assert_eq!(
             other
                 .events

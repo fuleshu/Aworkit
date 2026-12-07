@@ -25,7 +25,10 @@ const MAXIMUM_WORKFLOW_BYTES: u64 = 2 * 1024 * 1024;
 const LOCAL_START_WAIT: Duration = Duration::from_secs(90);
 impl DesktopRuntime {
     /// Probes a ComfyUI endpoint. This never starts anything.
-    pub fn settings_v2_comfyui_probe(&mut self, request: ComfyUiProbeRequestV2) -> ComfyUiProbeResultV2 {
+    pub fn settings_v2_comfyui_probe(
+        &mut self,
+        request: ComfyUiProbeRequestV2,
+    ) -> ComfyUiProbeResultV2 {
         let probe = crate::runtime::comfyui::server::probe(&request.endpoint);
         ComfyUiProbeResultV2 {
             ok: probe.reachable,
@@ -38,7 +41,10 @@ impl DesktopRuntime {
     }
 
     /// Starts the configured local ComfyUI server and waits for readiness.
-    pub fn settings_v2_comfyui_start(&mut self, request: ComfyUiStartRequestV2) -> ComfyUiStartResultV2 {
+    pub fn settings_v2_comfyui_start(
+        &mut self,
+        request: ComfyUiStartRequestV2,
+    ) -> ComfyUiStartResultV2 {
         let endpoint = normalized_endpoint(&request.endpoint);
         let log_directory = self
             .documents
@@ -209,9 +215,7 @@ impl DesktopRuntime {
                 &messages,
                 parameters.clone(),
             )
-            .map_err(|error| {
-                format!("the ComfyUI parameter authoring call failed: {error}")
-            })?;
+            .map_err(|error| format!("the ComfyUI parameter authoring call failed: {error}"))?;
         match crate::runtime::comfyui::authoring::parse_authoring_output(&first.text) {
             Ok(parsed) => Ok((first, parsed)),
             Err(reason) => {
@@ -266,7 +270,10 @@ fn read_workflow_json(path: &Path) -> Result<Value, String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("cannot read the workflow {}: {error}", path.display()))?;
     if !metadata.is_file() {
-        return Err(format!("the workflow path is not a file: {}", path.display()));
+        return Err(format!(
+            "the workflow path is not a file: {}",
+            path.display()
+        ));
     }
     if metadata.len() > MAXIMUM_WORKFLOW_BYTES {
         return Err(format!(
@@ -323,7 +330,11 @@ fn fallback_tool_id(workflow_path: &str) -> String {
         }
     }
     let id = id.trim_matches('-');
-    let id = if id.is_empty() { "comfyui-workflow" } else { id };
+    let id = if id.is_empty() {
+        "comfyui-workflow"
+    } else {
+        id
+    };
     id.chars().take(64).collect()
 }
 

@@ -40,6 +40,31 @@ impl BoundFileToolAuthorityV1 {
         self.steering_node = node;
         self
     }
+
+    /// The retained-tail cut for this pass.
+    ///
+    /// A Chat keeps the policy it has always had: `select_prefix` walks the tail
+    /// back until it reaches the retain budget. A Resident extends that cut back
+    /// to the user message that opened the pass containing it, so a summary never
+    /// starts in the middle of a pass or between a tool call and its result, and
+    /// drops a pass it cannot retain whole instead of splitting it. `budget` is
+    /// the room the declared window leaves for the retained tail; a model that
+    /// declares no window has no extra bound beyond the pass rule.
+    fn retained_cut(
+        &self,
+        surface: &[c::Unit],
+        retain: u64,
+        window: Option<u64>,
+        fixed: u64,
+    ) -> Option<usize> {
+        let cut = c::select_prefix(surface, retain)?;
+        if !self.resident {
+            return Some(cut);
+        }
+        let budget = window.map_or(u64::MAX, |window| window.saturating_sub(fixed));
+        c::resident_pass_boundary(surface, cut, budget)
+    }
+
     pub(crate) fn compact_existing(
         &self,
         gateway: &FrozenModelGateway,
@@ -778,7 +803,7 @@ impl BoundFileToolAuthorityV1 {
             if metadata.policy.prune_tool_results && trigger != c::Trigger::Manual {
                 let before = request.clone();
                 let surface = c::units(request)?;
-                let retained = match c::select_prefix(&surface, retain) {
+                let retained = match self.retained_cut(&surface, retain, window, fixed) {
                     // No prefix can be shadowed, so every result is inside the
                     // retained tail and none of them is a pruning candidate.
                     None => request.exchanges.len(),
@@ -835,7 +860,7 @@ impl BoundFileToolAuthorityV1 {
                     break;
                 }
                 let surface = c::units(request)?;
-                let Some(cut) = c::select_prefix(&surface, retain) else {
+                let Some(cut) = self.retained_cut(&surface, retain, window, fixed) else {
                     break;
                 };
                 let before_hash = c::hash(request);

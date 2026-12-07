@@ -793,7 +793,7 @@ pre {
 }
 .chat-main {
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
   min-width: 0;
@@ -805,26 +805,31 @@ pre {
   position: relative;
   z-index: 2;
 }
+.chat-main > .resident-header {
+  grid-row: 2;
+  position: relative;
+  z-index: 2;
+}
 .chat-main > .stale-banner,
 .chat-main > .command-banner,
 .chat-main > .chat-notice-card--failure {
-  grid-row: 2;
+  grid-row: 3;
 }
 .chat-main > .subagent-tabs {
-  grid-row: 3;
+  grid-row: 4;
   position: relative;
   z-index: 1;
 }
 .chat-main > .chat-tabpanel {
   display: grid;
-  grid-row: 4;
+  grid-row: 5;
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
   overflow: hidden;
 }
-.chat-main > .composer-shell {
-  grid-row: 5;
+.chat-main > .chat-compose-area {
+  grid-row: 6;
 }
 .chat-compose-area {
   display: flex;
@@ -1585,6 +1590,16 @@ pre {
   align-items: center;
   display: flex;
   gap: 6px;
+}
+/* A Resident's stored workflow and project: a locked value, never a selector. */
+.composer-bound {
+  align-items: baseline;
+  display: flex;
+  gap: 6px;
+}
+.composer-bound strong {
+  color: var(--aw-secondary);
+  font-weight: 500;
 }
 .composer-meta select {
   border: 0;
