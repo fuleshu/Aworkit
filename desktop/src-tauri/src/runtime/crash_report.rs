@@ -70,7 +70,14 @@ fn write_panic_report(info: &std::panic::PanicHookInfo<'_>) {
         .to_owned();
     if let Some(path) = REPORT_PATH.get() {
         let sequence = LAST_COMMITTED_SEQUENCE.load(Ordering::Relaxed);
-        let _ = write_report_at(path, "panic", &detail, location.as_deref(), &thread, sequence);
+        let _ = write_report_at(
+            path,
+            "panic",
+            &detail,
+            location.as_deref(),
+            &thread,
+            sequence,
+        );
     }
 }
 

@@ -70,6 +70,9 @@ pub fn start(app: &tauri::AppHandle, root: PathBuf) {
             // passes. It recovers crash residue before its first tick and then
             // pumps queued prompts; nothing else in the application dequeues.
             aworkit_desktop::runtime::ResidentSupervisor::start(Arc::clone(&runtime));
+            // One delivery thread owns every Telegram request, so a pass and
+            // the supervisor tick never wait on the network.
+            aworkit_desktop::runtime::telegram::start_delivery_worker(Arc::downgrade(&runtime));
             Ok(runtime)
         })();
         if let Err(error) = &result {

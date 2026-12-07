@@ -136,8 +136,13 @@ fn large_catalog_reaches_the_model_in_new_and_continued_chats() {
             }),
         });
     }
-    large.workflow_snapshot["nodes"][1]["configuration"]["toolIds"] =
-        json!(large.tools.iter().map(|tool| &tool.capability_id).collect::<Vec<_>>());
+    large.workflow_snapshot["nodes"][1]["configuration"]["toolIds"] = json!(
+        large
+            .tools
+            .iter()
+            .map(|tool| &tool.capability_id)
+            .collect::<Vec<_>>()
+    );
 
     pipeline.execute(large.clone()).unwrap();
     assert_eq!(control.offered_descriptions.lock().unwrap().len(), 274);
@@ -225,7 +230,10 @@ fn later_pass_re_resolves_the_interface_and_keeps_saved_authority() {
     drifted.provider.model = "another-model".into();
     drifted.frozen_context_hash = format!("sha256:{}", "c".repeat(64));
     let (kept, _) = pipeline.validated_prepared(&drifted).unwrap();
-    assert_eq!(kept.tool_bindings[0].options, old_catalog.tool_bindings[0].options);
+    assert_eq!(
+        kept.tool_bindings[0].options,
+        old_catalog.tool_bindings[0].options
+    );
     assert_eq!(kept.provider, old_catalog.provider);
     assert_eq!(kept.snapshot, old_catalog.snapshot);
 

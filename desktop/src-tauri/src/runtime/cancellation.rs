@@ -71,7 +71,9 @@ pub(crate) struct ResidentPassBinding {
 impl WorkflowCancellationController {
     /// Job control remains available while a model pass is suspended for approval.
     pub(crate) fn set_job_stopper(&self, stop: JobStopper) {
-        if let Ok(mut state) = self.state.lock() { state.stop_jobs = Some(stop); }
+        if let Ok(mut state) = self.state.lock() {
+            state.stop_jobs = Some(stop);
+        }
     }
     pub(crate) fn register(
         &self,
@@ -86,11 +88,14 @@ impl WorkflowCancellationController {
         if state.active.contains_key(chat_id) {
             return Err("this Chat already has a workflow registered for cancellation".into());
         }
-        state.active.insert(chat_id.to_owned(), ActiveWorkflow {
-            chat_id: chat_id.to_owned(),
-            run_id: run_id.to_owned(),
-            cancellation: cancellation.clone(),
-        });
+        state.active.insert(
+            chat_id.to_owned(),
+            ActiveWorkflow {
+                chat_id: chat_id.to_owned(),
+                run_id: run_id.to_owned(),
+                cancellation: cancellation.clone(),
+            },
+        );
         if let Some(request) = state.pending.remove(chat_id) {
             // A Stop names the pass it was requested for. A marker whose pass
             // is no longer the bound pass belongs to settled work: consuming it
@@ -205,11 +210,14 @@ impl WorkflowCancellationController {
             // Queue this exact target across that narrow registration window;
             // the Tauri command removes it again if normal command validation
             // later proves that no workflow was running.
-            state.pending.insert(chat_id.to_owned(), PendingStopRequestV1 {
-                command_id: command_id.to_owned(),
-                chat_id: chat_id.to_owned(),
-                pass_id: pass_id.map(str::to_owned),
-            });
+            state.pending.insert(
+                chat_id.to_owned(),
+                PendingStopRequestV1 {
+                    command_id: command_id.to_owned(),
+                    chat_id: chat_id.to_owned(),
+                    pass_id: pass_id.map(str::to_owned),
+                },
+            );
             return Ok((false, stop_jobs));
         };
         let request = StopRequestV1 {
@@ -239,7 +247,9 @@ impl WorkflowCancellationController {
     /// consumed by `take_request` and are unaffected.
     pub fn discard_request(&self, command_id: &str) {
         if let Ok(mut state) = self.state.lock() {
-            state.pending.retain(|_, request| request.command_id != command_id);
+            state
+                .pending
+                .retain(|_, request| request.command_id != command_id);
             state
                 .requested
                 .retain(|_, request| request.command_id != command_id);
@@ -279,9 +289,10 @@ impl WorkflowCancellationController {
 
     fn unregister(&self, chat_id: &str, run_id: &str) {
         if let Ok(mut state) = self.state.lock()
-            && state.active.get(chat_id).is_some_and(|active| {
-                active.chat_id == chat_id && active.run_id == run_id
-            })
+            && state
+                .active
+                .get(chat_id)
+                .is_some_and(|active| active.chat_id == chat_id && active.run_id == run_id)
         {
             state.active.remove(chat_id);
         }
@@ -319,7 +330,11 @@ mod tests {
             .register("chat.active", "run.active", cancellation.clone())
             .expect("register");
 
-        assert!(!controller.request_stop("chat.other", "chat.other-stop").unwrap());
+        assert!(
+            !controller
+                .request_stop("chat.other", "chat.other-stop")
+                .unwrap()
+        );
         assert!(!cancellation.is_cancelled());
         controller.discard_request("chat.other-stop");
         assert!(
@@ -379,15 +394,31 @@ mod tests {
         let b = CancellationToken::default();
         let ga = controller.register("chat.a", "run.a", a.clone()).unwrap();
         let _gb = controller.register("chat.b", "run.b", b.clone()).unwrap();
-        assert!(controller.register("chat.a", "run.a", CancellationToken::default()).is_err());
+        assert!(
+            controller
+                .register("chat.a", "run.a", CancellationToken::default())
+                .is_err()
+        );
         assert!(controller.request_stop("chat.a", "stop.a").unwrap());
         assert!(a.is_cancelled());
         assert!(!b.is_cancelled());
         drop(ga);
         assert!(controller.request_stop("chat.b", "stop.b").unwrap());
         assert!(b.is_cancelled());
-        assert_eq!(controller.take_request("chat.a", "run.a").unwrap().command_id, "stop.a");
-        assert_eq!(controller.take_request("chat.b", "run.b").unwrap().command_id, "stop.b");
+        assert_eq!(
+            controller
+                .take_request("chat.a", "run.a")
+                .unwrap()
+                .command_id,
+            "stop.a"
+        );
+        assert_eq!(
+            controller
+                .take_request("chat.b", "run.b")
+                .unwrap()
+                .command_id,
+            "stop.b"
+        );
     }
 
     #[test]
@@ -395,8 +426,14 @@ mod tests {
         let controller = WorkflowCancellationController::default();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = observed.clone();
-        controller.set_job_stopper(Arc::new(move |owner| sink.lock().unwrap().push(owner.to_owned())));
-        assert!(!controller.request_stop("chat.suspended", "stop.suspended").unwrap());
+        controller.set_job_stopper(Arc::new(move |owner| {
+            sink.lock().unwrap().push(owner.to_owned())
+        }));
+        assert!(
+            !controller
+                .request_stop("chat.suspended", "stop.suspended")
+                .unwrap()
+        );
         assert_eq!(*observed.lock().unwrap(), ["chat.suspended"]);
     }
 

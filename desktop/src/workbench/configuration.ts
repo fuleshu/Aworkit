@@ -665,6 +665,18 @@ export const comfyUiConfigurationSchema = z
   .strict()
   .default(DEFAULT_COMFYUI_CONFIGURATION);
 
+export const telegramConfigurationSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    credentialRef: stableIdSchema.optional(),
+    botUsername: z.string().min(1).max(256).optional(),
+    notificationChatId: z.string().min(1).max(256).optional(),
+    notificationChatLabel: z.string().min(1).max(256).optional(),
+    pairedUserId: z.string().min(1).max(256).optional(),
+  })
+  .strict()
+  .default({ enabled: false });
+
 export const settingsConfigurationV2Schema = z
   .object({
     approvals: z.object({ defaultMode: z.enum(["ask_for_approval", "approve_for_me", "full_access"]).default("ask_for_approval") }).strict().default({ defaultMode: "ask_for_approval" }),
@@ -684,6 +696,7 @@ export const settingsConfigurationV2Schema = z
     subagents: subagentViewConfigurationSchema.optional(),
     desktop: desktopConfigurationSchema,
     comfyui: comfyUiConfigurationSchema,
+    telegram: telegramConfigurationSchema,
     /*
      * Marker for the one-time "bundled tools are available by default" step.
      * The core owns it; the editor only round-trips it.
@@ -930,6 +943,9 @@ export type ComfyUiWorkflowTool = z.infer<
 export type ComfyUiConfiguration = z.infer<
   typeof comfyUiConfigurationSchema
 >;
+export type TelegramConfiguration = z.infer<
+  typeof telegramConfigurationSchema
+>;
 export type ProviderHealthSnapshotV2 = z.infer<
   typeof providerHealthSnapshotV2Schema
 >;
@@ -957,7 +973,8 @@ export type SettingsValidationIssue = {
     | "projects"
     | "appearance"
     | "desktop"
-    | "comfyui";
+    | "comfyui"
+    | "telegram";
   readonly path: string;
   readonly message: string;
 };

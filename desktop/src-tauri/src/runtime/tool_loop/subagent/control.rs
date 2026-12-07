@@ -42,7 +42,11 @@ fn owned(dispatcher: &FileToolDispatcherV1) -> Result<Vec<SubagentChildFrameV1>,
         .into_iter()
         .filter(|frame| frame.chat_id == dispatcher.context.chat_id && frame.node_id == node)
         .map(|mut frame| {
-            frame.status = effective_status(&frame, &dispatcher.runtime.jobs, &dispatcher.context.chat_id);
+            frame.status = effective_status(
+                &frame,
+                &dispatcher.runtime.jobs,
+                &dispatcher.context.chat_id,
+            );
             frame
         })
         .collect())
@@ -62,7 +66,11 @@ fn find_owned(
         .map_err(|error| error.to_string())?
         .filter(|frame| frame.chat_id == dispatcher.context.chat_id && frame.node_id == node)
         .map(|mut frame| {
-            frame.status = effective_status(&frame, &dispatcher.runtime.jobs, &dispatcher.context.chat_id);
+            frame.status = effective_status(
+                &frame,
+                &dispatcher.runtime.jobs,
+                &dispatcher.context.chat_id,
+            );
             frame
         })
         .ok_or_else(|| format!("subagent {child_id} is not owned by this Agent in this Run"))
@@ -125,7 +133,9 @@ fn message(
             let value = dispatcher.start_continuation_job(envelope, frame, message)?;
             Ok((
                 value,
-                format!("Subagent {child_id} continues in the background; observe it with job_output."),
+                format!(
+                    "Subagent {child_id} continues in the background; observe it with job_output."
+                ),
             ))
         }
         _ => dispatcher.run_continuation_now(envelope, frame, message, cancellation),

@@ -48,8 +48,7 @@ pub(super) fn result_images(
     failed: bool,
 ) -> Result<Vec<ImageAttachmentV1>, WorkflowPipelineError> {
     if failed
-        || !(matches!(id, READ | SCREENSHOT)
-            || crate::runtime::comfyui::is_comfyui_capability(id))
+        || !(matches!(id, READ | SCREENSHOT) || crate::runtime::comfyui::is_comfyui_capability(id))
     {
         return Ok(Vec::new());
     }
@@ -89,7 +88,10 @@ impl FileToolDispatcherV1 {
             let path = Path::new(args["path"].as_str().ok_or("Image path is required")?);
             let bytes = if let Some(access) = &self.record.file_access {
                 let access = access.as_ref().map_err(Clone::clone)?;
-                files.read_image_source_v1(&access.path, cancellation).map_err(|e| e.to_string())?.bytes
+                files
+                    .read_image_source_v1(&access.path, cancellation)
+                    .map_err(|e| e.to_string())?
+                    .bytes
             } else if matches!(
                 self.record.binding.limit,
                 StoredFileToolLimitV1::LocalImageRead

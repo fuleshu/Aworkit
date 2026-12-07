@@ -79,6 +79,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDefinition[] = [
     description: "ComfyUI server, workflow tools and parameter authoring",
   },
   {
+    id: "telegram",
+    label: "Telegram",
+    description: "Notification bot, pairing and the one-way notify tool",
+  },
+  {
     id: "data",
     label: "Data & sessions",
     description: "Local retention and portable session policy",
@@ -114,6 +119,7 @@ const sectionFields = {
   appearance: "appearance",
   desktop: "desktop",
   comfyui: "comfyui",
+  telegram: "telegram",
 } as const satisfies Record<
   Exclude<SettingsSectionId, "tool_plugins">,
   keyof SettingsConfigurationV2
@@ -284,6 +290,12 @@ export function reconcileCredentialReplacementDraft(
           : agent.capabilities,
       };
     }),
+    // The Telegram bot keeps its chat and pairing; only the vault reference
+    // moved, so a replaced token stays bound to the same notification channel.
+    telegram:
+      draft.telegram.credentialRef === previousCredentialRef
+        ? { ...draft.telegram, credentialRef: replacementCredentialRef }
+        : draft.telegram,
   };
 }
 
@@ -319,6 +331,8 @@ export function credentialReferencePaths(
         paths.push(`external agent ${agent.name} binding ${binding.name}`);
     }
   }
+  if (draft.telegram.credentialRef === credentialRef)
+    paths.push(`Telegram bot ${draft.telegram.botUsername ?? ""}`.trim());
   return paths;
 }
 
@@ -469,6 +483,8 @@ function sectionFromSchemaPath(
       return "external_agents";
     case "comfyui":
       return "comfyui";
+    case "telegram":
+      return "telegram";
     case "credentials":
     case "approvals":
     case "tools":

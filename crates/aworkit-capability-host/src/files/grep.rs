@@ -190,7 +190,8 @@ impl ProjectFiles {
         // treated as no deadline rather than as an immediately expired one.
         let deadline = Instant::now().checked_add(budget);
         let plan = self.plan_search(request, deadline, cancellation)?;
-        let scan = self.scan_candidates(&plan, &pattern, request, deadline, cancellation, workers)?;
+        let scan =
+            self.scan_candidates(&plan, &pattern, request, deadline, cancellation, workers)?;
         Ok(FileGrepResultV1 {
             effect: FileEffectDescriptorV1 {
                 kind: FileEffectKindV1::Grep,
@@ -247,7 +248,14 @@ impl ProjectFiles {
         self.reject_symlinks(scope, true)?;
         if metadata.is_dir() {
             let mut rules = IgnoreRules::for_search(self, &self.authority.root, scope);
-            self.walk(scope, &mut rules, request, &mut plan, deadline, cancellation)?;
+            self.walk(
+                scope,
+                &mut rules,
+                request,
+                &mut plan,
+                deadline,
+                cancellation,
+            )?;
         } else if metadata.is_file() {
             // An explicitly named file is searched whatever its name or size
             // convention says: the caller already chose it.
@@ -371,8 +379,12 @@ impl ProjectFiles {
                 break;
             }
             check_cancelled(cancellation)?;
-            match self.read_candidate(candidate, request.maximum_file_bytes, deadline, cancellation)?
-            {
+            match self.read_candidate(
+                candidate,
+                request.maximum_file_bytes,
+                deadline,
+                cancellation,
+            )? {
                 CandidateRead::Text(text) => {
                     outcome.files_scanned = outcome.files_scanned.saturating_add(1);
                     collect_matches(
@@ -467,8 +479,7 @@ impl ProjectFiles {
                                 cancellation,
                             ) {
                                 Ok(CandidateRead::Text(text)) => {
-                                    outcome.files_scanned =
-                                        outcome.files_scanned.saturating_add(1);
+                                    outcome.files_scanned = outcome.files_scanned.saturating_add(1);
                                     collect_matches(
                                         &text,
                                         candidate,
@@ -478,10 +489,8 @@ impl ProjectFiles {
                                     );
                                 }
                                 Ok(CandidateRead::Skipped) => {
-                                    outcome.files_scanned =
-                                        outcome.files_scanned.saturating_add(1);
-                                    outcome.skipped_files =
-                                        outcome.skipped_files.saturating_add(1);
+                                    outcome.files_scanned = outcome.files_scanned.saturating_add(1);
+                                    outcome.skipped_files = outcome.skipped_files.saturating_add(1);
                                 }
                                 Ok(CandidateRead::Expired) => {
                                     expired_scan.store(true, Ordering::Relaxed);

@@ -1,7 +1,7 @@
 # Aworkit chat history schema
 
 The canonical chat history database (`history/aworkit.sqlite3`) as this build
-creates it: SQLite `user_version` 5, WAL journal, foreign keys on, every table
+creates it: SQLite `user_version` 7, WAL journal, foreign keys on, every table
 `STRICT`.
 
 The table list below is the authority the drift check compares against the real
@@ -22,7 +22,9 @@ removed, this file must change with it.
 | `resident_queue` | `item_id`, `chat_id`, `branch_id`, `source_id`, `origin`, `group_key`, `prompt`, `payload`, `status`, `superseded_by`, `prompt_id`, `idempotency_key`, `callback_url`, `created_at_epoch_ms`, `started_at_epoch_ms`, `finished_at_epoch_ms`, `result_text`, `result_sequence_start`, `result_sequence_end`, `error` |
 | `resident_sources` | `source_id`, `chat_id`, `branch_id`, `kind`, `enabled`, `config`, `prompt`, `next_due_at_epoch_ms`, `last_fired_at_epoch_ms`, `created_at_epoch_ms` |
 | `resident_usage` | `chat_id`, `branch_id`, `local_day`, `model_micros`, `tool_micros`, `passes` |
-| `residents` | `chat_id`, `branch_id`, `title`, `workflow_id`, `project_id`, `state`, `pause_reason`, `pause_detail`, `provider_failure_streak`, `daily_budget_micros`, `provider_retry_limit`, `created_at_epoch_ms`, `updated_at_epoch_ms`, `last_pass_started_at_epoch_ms`, `last_pass_finished_at_epoch_ms`, `last_pass_outcome`, `usage_cursor_sequence`, `budget_warning_day`, `unpriced_usage` |
+| `residents` | `chat_id`, `branch_id`, `title`, `workflow_id`, `project_id`, `state`, `pause_reason`, `pause_detail`, `provider_failure_streak`, `daily_budget_micros`, `provider_retry_limit`, `created_at_epoch_ms`, `updated_at_epoch_ms`, `last_pass_started_at_epoch_ms`, `last_pass_finished_at_epoch_ms`, `last_pass_outcome`, `usage_cursor_sequence`, `budget_warning_day`, `unpriced_usage`, `prompt`, `telegram_credential_ref`, `telegram_bot_username`, `telegram_chat_id`, `telegram_paired_user_id`, `telegram_enabled` |
+| `telegram_delivery` | `delivery_id`, `bot_key`, `chat_id`, `text`, `attempts`, `next_attempt_at_epoch_ms`, `created_at_epoch_ms`, `state`, `last_error` |
+| `telegram_poll_state` | `bot_key`, `next_offset`, `last_error`, `updated_at_epoch_ms` |
 | `store_state` | `key`, `value` |
 
 ## Keys, indexes and constraints

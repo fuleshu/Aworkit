@@ -19,6 +19,7 @@ import { describeSettingsProblems, settingsProblems } from "./configuration";
 import { AppearanceSection } from "./settings-v2/AppearanceSection";
 import { DesktopSection } from "./settings-v2/DesktopSection";
 import { ComfyUiSection } from "./settings-v2/ComfyUiSection";
+import { TelegramSection } from "./settings-v2/TelegramSection";
 import { SubagentViewSection } from "./settings-v2/SubagentViewSection";
 import type { SubagentViewPreferencePort, SubagentViewPreference } from "../chat/subagentViewPreference";
 import { ApprovalsSection } from "./settings-v2/ApprovalsSection";
@@ -578,6 +579,7 @@ export function SettingsScreen({
         );
         if (!recovered) throw refreshFailure;
       }
+      return receipt.credentialMutation.freshCredentialRef;
     } finally {
       settingsMutationInFlightRef.current = false;
       setBusy(null);
@@ -942,7 +944,9 @@ export function SettingsScreen({
                   credentials={draft.credentials}
                   providers={snapshot.settings.providers}
                   confirm={draftScopedConfirm}
-                  onStore={storeCredential}
+                  onStore={async (secretDraft) => {
+                    await storeCredential(secretDraft);
+                  }}
                   onDelete={deleteCredential}
                 />
               </SettingsPanel>
@@ -1226,6 +1230,38 @@ export function SettingsScreen({
                     return result;
                   })}
                   onPickWorkflow={draftScopedPickFile}
+                />
+              </SettingsPanel>
+              <SettingsPanel id="telegram" selected={section}>
+                <TelegramSection
+                  active={active && section === "telegram"}
+                  value={draft.telegram}
+                  onChange={(update) =>
+                    updateRenderedDraft((current) => ({
+                      ...current,
+                      telegram: update(current.telegram),
+                    }))
+                  }
+                  storeToken={(token) =>
+                    storeCredential({
+                      replaceCredentialRef:
+                        draft.telegram.credentialRef ?? null,
+                      label: "Telegram bot",
+                      kind: "telegram_bot",
+                      boundProviderId: null,
+                      boundEndpoint: null,
+                      fields: { token },
+                    }).then((credentialRef) => {
+                      // Bind the vault reference to the draft at once, so the
+                      // following Verify names this token and Save configuration
+                      // persists the reference with the verified username.
+                      updateRenderedDraft((current) => ({
+                        ...current,
+                        telegram: { ...current.telegram, credentialRef },
+                      }));
+                      return credentialRef;
+                    })
+                  }
                 />
               </SettingsPanel>
               <SettingsPanel id="data" selected={section}>

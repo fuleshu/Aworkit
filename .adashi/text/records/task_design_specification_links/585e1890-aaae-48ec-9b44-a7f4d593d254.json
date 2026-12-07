@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-07 10:54:57",
+    "design_external_id": "aworkit.desktop_ui.telegram_settings",
+    "id": 121022442628,
+    "sort_order": 2,
+    "target_type": "element",
+    "task_id": {
+      "ref": "fc8442a3-ba26-4d68-ae3f-5f5b2293ea47"
+    }
+  },
+  "deleted": false,
+  "identity": "585e1890-aaae-48ec-9b44-a7f4d593d254",
+  "schemaVersion": 1
+}

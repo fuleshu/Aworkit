@@ -99,7 +99,12 @@ fn wait_for_io<T>(
 ) -> Result<T, BoundedJsonError> {
     static RUNTIME: OnceLock<Result<Runtime, io::Error>> = OnceLock::new();
     let runtime = RUNTIME
-        .get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build())
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+        })
         .as_ref()
         .map_err(|_| BoundedJsonError::ClientConstruction)?;
     runtime.block_on(async {
@@ -161,13 +166,20 @@ impl<'a> ProviderResponse<'a> {
                 }
             });
         }
-        if self.response.content_length().is_some_and(|bytes| bytes > limit as u64) {
+        if self
+            .response
+            .content_length()
+            .is_some_and(|bytes| bytes > limit as u64)
+        {
             return Err(BoundedJsonError::ResponseTooLarge);
         }
         Ok(self)
     }
 
-    pub(crate) fn decode_json<T: for<'de> Deserialize<'de>>(self, limit: usize) -> Result<T, BoundedJsonError> {
+    pub(crate) fn decode_json<T: for<'de> Deserialize<'de>>(
+        self,
+        limit: usize,
+    ) -> Result<T, BoundedJsonError> {
         let bytes = self.success(limit)?.read_bounded(limit)?;
         serde_json::from_slice(&bytes).map_err(|_| BoundedJsonError::InvalidJson)
     }
@@ -197,12 +209,15 @@ impl Read for ProviderResponse<'_> {
         if copied != 0 || output.is_empty() {
             return Ok(copied);
         }
-        let chunk = wait_for_io(self.cancellation, self.response.chunk()).map_err(|error| match error {
-            BoundedJsonError::Cancelled => io::ErrorKind::ConnectionAborted,
-            BoundedJsonError::RequestTimedOut => io::ErrorKind::TimedOut,
-            _ => io::ErrorKind::Other,
-        })?;
-        let Some(chunk) = chunk else { return Ok(0); };
+        let chunk =
+            wait_for_io(self.cancellation, self.response.chunk()).map_err(|error| match error {
+                BoundedJsonError::Cancelled => io::ErrorKind::ConnectionAborted,
+                BoundedJsonError::RequestTimedOut => io::ErrorKind::TimedOut,
+                _ => io::ErrorKind::Other,
+            })?;
+        let Some(chunk) = chunk else {
+            return Ok(0);
+        };
         let copied = output.len().min(chunk.len());
         output[..copied].copy_from_slice(&chunk[..copied]);
         self.remainder = io::Cursor::new(chunk[copied..].to_vec());
@@ -284,7 +299,9 @@ fn provider_error_excerpt(bytes: &[u8]) -> Option<String> {
 
 /// The suffix one HTTP status error carries: empty, or the provider's own words.
 pub(crate) fn http_status_detail(detail: Option<&str>) -> String {
-    detail.map(|detail| format!(": {detail}")).unwrap_or_default()
+    detail
+        .map(|detail| format!(": {detail}"))
+        .unwrap_or_default()
 }
 
 /// The delay a provider asked for through `Retry-After`, in whole seconds.

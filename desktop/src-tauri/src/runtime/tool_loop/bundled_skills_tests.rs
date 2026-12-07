@@ -112,8 +112,16 @@ fn every_standard_skill_ships_as_a_readable_skill_folder() {
             "{name} must declare a description"
         );
     }
-    assert!(shipped.join("aworkit-workflows/references/nodes.md").is_file());
-    assert!(shipped.join("aworkit-chat-storage/references/schema.md").is_file());
+    assert!(
+        shipped
+            .join("aworkit-workflows/references/nodes.md")
+            .is_file()
+    );
+    assert!(
+        shipped
+            .join("aworkit-chat-storage/references/schema.md")
+            .is_file()
+    );
 }
 
 #[test]

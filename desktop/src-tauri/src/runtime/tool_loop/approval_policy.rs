@@ -143,12 +143,21 @@ impl BoundFileToolAuthorityV1 {
                         .as_ref()
                         .ok_or(WorkflowPipelineError::IncompleteEvidence)?;
                     let records = &self.runtime.records;
-                    let exchanges = records.cache.recent(&records.store, TOOL_RECORD_CHAT_ID, STORE_BRANCH_ID,
-                        "pipeline.model-tool-exchange", approvals::review_context::RECENT_EXCHANGES, |event| {
-                            let record = event.payload.get("record")?;
-                            (record["outerInvocationId"] == outer_invocation_id.as_str())
-                                .then(|| approvals::review_context::exchange_evidence(record))
-                        }).map_err(WorkflowPipelineError::Store)?;
+                    let exchanges = records
+                        .cache
+                        .recent(
+                            &records.store,
+                            TOOL_RECORD_CHAT_ID,
+                            STORE_BRANCH_ID,
+                            "pipeline.model-tool-exchange",
+                            approvals::review_context::RECENT_EXCHANGES,
+                            |event| {
+                                let record = event.payload.get("record")?;
+                                (record["outerInvocationId"] == outer_invocation_id.as_str())
+                                    .then(|| approvals::review_context::exchange_evidence(record))
+                            },
+                        )
+                        .map_err(WorkflowPipelineError::Store)?;
                     let review = approvals::review_action(
                         gateway,
                         self.context

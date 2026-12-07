@@ -80,11 +80,7 @@ pub(super) struct IgnoreRules {
 impl IgnoreRules {
     /// Rules for a search that starts at `scope`, relative to `capability_root`
     /// (`""` when the search starts at the root itself).
-    pub(super) fn for_search(
-        files: &ProjectFiles,
-        capability_root: &Path,
-        scope: &Path,
-    ) -> Self {
+    pub(super) fn for_search(files: &ProjectFiles, capability_root: &Path, scope: &Path) -> Self {
         let mut frames = Vec::new();
         // Above the capability the walk cannot go, so these declarations are read
         // through the ambient filesystem: they are configuration, never search

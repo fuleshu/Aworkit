@@ -4,8 +4,8 @@
 //! only a final answer, cancellation, or an unrecoverable authority denial ends
 //! an Agent node.
 
-use super::*;
 use super::super::super::compaction::{Preparation, Trigger};
+use super::*;
 use aworkit_capability_host::{
     ModelEventV1, ModelRequestV1, ModelToolEventV1, ProviderAcceptanceV1, ProviderEnginePortV1,
 };
@@ -115,7 +115,9 @@ impl ProviderEnginePortV1 for Provider {
             // The model asks for the tool whose result pushes the request past
             // the frozen bound.
             0 => {
-                emit(ModelToolEventV1::ToolCall { call: call("read0") })?;
+                emit(ModelToolEventV1::ToolCall {
+                    call: call("read0"),
+                })?;
             }
             2 if self.stop_during_correction => {
                 cancellation.cancel();
@@ -125,8 +127,16 @@ impl ProviderEnginePortV1 for Provider {
                 return Err(ProviderError::InvalidToolCall("missing function name"));
             }
             // Distinct provider refusals, each the model's to handle.
-            1 => return Err(ProviderError::Failed("the provider rejected the request".into())),
-            2 => return Err(ProviderError::Failed("upstream rejected the request".into())),
+            1 => {
+                return Err(ProviderError::Failed(
+                    "the provider rejected the request".into(),
+                ));
+            }
+            2 => {
+                return Err(ProviderError::Failed(
+                    "upstream rejected the request".into(),
+                ));
+            }
             // The model answers after being told.
             _ => {
                 emit(ModelToolEventV1::AssistantOutput {
@@ -293,12 +303,7 @@ impl ModelToolInvocationPortV1 for Stuck {
             activity: activity(call),
         })
     }
-    fn commit_exchange(
-        &self,
-        _: &StableId,
-        _: u32,
-        _: &ModelToolExchangeV1,
-    ) -> Result<(), String> {
+    fn commit_exchange(&self, _: &StableId, _: u32, _: &ModelToolExchangeV1) -> Result<(), String> {
         Ok(())
     }
 }
@@ -349,12 +354,7 @@ impl ModelToolInvocationPortV1 for CompactionProviderFailure {
             activity: activity(call),
         })
     }
-    fn commit_exchange(
-        &self,
-        _: &StableId,
-        _: u32,
-        _: &ModelToolExchangeV1,
-    ) -> Result<(), String> {
+    fn commit_exchange(&self, _: &StableId, _: u32, _: &ModelToolExchangeV1) -> Result<(), String> {
         Ok(())
     }
 }
@@ -422,7 +422,8 @@ fn malformed_calls_retry_once_then_request_text_with_settled_history() {
         tool_request(&id, user_input()),
         &Stuck,
         &CancellationToken::default(),
-    ).expect("text-only recovery must reach the model with its history");
+    )
+    .expect("text-only recovery must reach the model with its history");
     let ModelToolLoopRunV1::Completed(outcome) = result else {
         panic!("expected completion");
     };
@@ -430,9 +431,21 @@ fn malformed_calls_retry_once_then_request_text_with_settled_history() {
     let turns = observed.lock().unwrap();
     assert_eq!(turns.len(), 4);
     assert_eq!(turns[2].tools.len(), 1);
-    assert!(turns[2].retry_notice.as_deref().unwrap().contains("missing function name"));
+    assert!(
+        turns[2]
+            .retry_notice
+            .as_deref()
+            .unwrap()
+            .contains("missing function name")
+    );
     assert!(turns[3].tools.is_empty());
-    assert!(turns[3].retry_notice.as_deref().unwrap().contains("No tools from either failed attempt ran"));
+    assert!(
+        turns[3]
+            .retry_notice
+            .as_deref()
+            .unwrap()
+            .contains("No tools from either failed attempt ran")
+    );
     assert_eq!(turns[3].exchanges.len(), 1);
     assert_eq!(turns[3].exchanges[0].results[0].call_id, "read0");
 }
@@ -454,7 +467,10 @@ fn stop_during_malformed_call_recovery_retains_the_diagnostic() {
     ) else {
         panic!("expected cancellation")
     };
-    assert!(matches!(failure.error, ModelToolLoopErrorV1::Provider(ProviderError::Cancelled)));
+    assert!(matches!(
+        failure.error,
+        ModelToolLoopErrorV1::Provider(ProviderError::Cancelled)
+    ));
     assert_eq!(failure.malformed_call_reason, Some("missing function name"));
     assert_eq!(failure.settled_tool_calls, 1);
 }
@@ -470,7 +486,9 @@ fn a_provider_failure_is_reported_to_the_model_and_the_agent_finishes() {
         &Stuck,
         &CancellationToken::default(),
     )
-    .unwrap_or_else(|failure| panic!("a reported provider failure must not end the node: {failure}"));
+    .unwrap_or_else(|failure| {
+        panic!("a reported provider failure must not end the node: {failure}")
+    });
     let ModelToolLoopRunV1::Completed(outcome) = result else {
         panic!("expected completion")
     };
@@ -558,7 +576,10 @@ fn an_identically_repeating_provider_failure_ends_the_pass_instead_of_spinning()
         Err(failure) => failure,
     };
     assert!(
-        failure.error.to_string().contains("the provider rejected the request"),
+        failure
+            .error
+            .to_string()
+            .contains("the provider rejected the request"),
         "the provider's own failure is what gets reported: {failure}"
     );
 
@@ -569,7 +590,10 @@ fn an_identically_repeating_provider_failure_ends_the_pass_instead_of_spinning()
         "the class streak stops at the threshold instead of dispatching again"
     );
     assert!(
-        failure.error.to_string().contains("repeated 10 times in a row"),
+        failure
+            .error
+            .to_string()
+            .contains("repeated 10 times in a row"),
         "the reported failure explains why the pass stopped: {failure}"
     );
 }
@@ -638,7 +662,10 @@ fn every_failure_is_reported_and_no_report_budget_can_end_the_node() {
     );
     // No number of reports exhausts the ledger or removes the notice.
     for index in 0..MAXIMUM_ERROR_RECOVERIES.saturating_add(8) {
-        let notice = ledger.note(&ProviderError::Failed(format!("failure {index}")), &mut request);
+        let notice = ledger.note(
+            &ProviderError::Failed(format!("failure {index}")),
+            &mut request,
+        );
         assert!(!notice.is_empty(), "a report is always available");
     }
     assert!(
@@ -669,7 +696,10 @@ fn an_interrupted_provider_stream_is_retried_with_a_notice_instead_of_ending_the
     let ModelToolLoopRunV1::Completed(outcome) = result else {
         panic!("expected completion")
     };
-    assert_eq!(outcome.assistant_text, "The stream came back and the task is done.");
+    assert_eq!(
+        outcome.assistant_text,
+        "The stream came back and the task is done."
+    );
 
     let turns = observed.lock().unwrap();
     assert_eq!(
@@ -726,12 +756,7 @@ impl ModelToolInvocationPortV1 for BrokenContext {
             activity: activity(call),
         })
     }
-    fn commit_exchange(
-        &self,
-        _: &StableId,
-        _: u32,
-        _: &ModelToolExchangeV1,
-    ) -> Result<(), String> {
+    fn commit_exchange(&self, _: &StableId, _: u32, _: &ModelToolExchangeV1) -> Result<(), String> {
         Ok(())
     }
 }
@@ -775,12 +800,7 @@ impl ModelToolInvocationPortV1 for FailingTool {
     ) -> Result<SettledModelToolCallV1, String> {
         Err("the shell host is unavailable".into())
     }
-    fn commit_exchange(
-        &self,
-        _: &StableId,
-        _: u32,
-        _: &ModelToolExchangeV1,
-    ) -> Result<(), String> {
+    fn commit_exchange(&self, _: &StableId, _: u32, _: &ModelToolExchangeV1) -> Result<(), String> {
         Ok(())
     }
 }
@@ -822,7 +842,9 @@ impl ProviderEnginePortV1 for ToolCallingThenAnswering {
     ) -> Result<ProviderAcceptanceV1, ProviderError> {
         self.observed.lock().unwrap().push(request.clone());
         match self.dispatches.fetch_add(1, Ordering::SeqCst) {
-            0 => emit(ModelToolEventV1::ToolCall { call: call("read0") })?,
+            0 => emit(ModelToolEventV1::ToolCall {
+                call: call("read0"),
+            })?,
             _ => emit(ModelToolEventV1::AssistantOutput {
                 text: "Recovered from the failed tool.".into(),
             })?,

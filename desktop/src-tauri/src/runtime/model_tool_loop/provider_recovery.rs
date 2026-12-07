@@ -67,7 +67,10 @@ mod tests {
         assert!(provider_recovery_notice(&ProviderError::RequestTimedOut).is_some());
         assert!(provider_recovery_notice(&ProviderError::StreamInterrupted).is_some());
         assert!(provider_recovery_notice(&ProviderError::TransportFailed).is_some());
-        assert!(provider_recovery_notice(&ProviderError::InvalidToolCall("missing function name")).is_some());
+        assert!(
+            provider_recovery_notice(&ProviderError::InvalidToolCall("missing function name"))
+                .is_some()
+        );
         // A provider's own refusal or failure is reported with its diagnostic.
         let refused = provider_recovery_notice(&ProviderError::Failed("quota exceeded".into()))
             .expect("a provider failure is the model's to handle");

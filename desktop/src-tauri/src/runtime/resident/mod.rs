@@ -28,10 +28,12 @@ pub(crate) use capabilities::{
     is_forbidden as is_forbidden_capability, refusal as capability_refusal, reject_approval_nodes,
     retain_allowed,
 };
+pub(crate) use commands::dispatch as dispatch_resident_command;
 pub(crate) use commands::{bind_start_to_resident, gate_manual_input};
 pub(crate) use snapshot::chat_summaries;
 pub(crate) use sources::{HttpRegistry, WatchRegistry};
 pub use supervisor::ResidentSupervisor;
+pub(crate) use types::RESIDENT_BRANCH_ID;
 pub use types::{
     ResidentChatSummaryDto, ResidentQueueItemViewDto, ResidentQueueViewDto, ResidentSnapshotDto,
     ResidentSourceViewDto, ResidentUsageViewDto, ResidentViewDto,
@@ -56,6 +58,7 @@ pub(crate) fn is_resident_action(action: &str) -> bool {
             | "resident_source_upsert"
             | "resident_source_delete"
             | "resident_settings_update"
+            | "resident_telegram_update"
             | "resident_restart"
     )
 }

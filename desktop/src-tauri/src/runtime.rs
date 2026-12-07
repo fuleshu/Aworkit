@@ -24,8 +24,8 @@ mod history;
 mod history_retention;
 mod path_actions;
 pub use history_retention::{
-    HistoryPayloadKindV1, HistoryStoreReader, HistoryStoreStatusV1, ReclaimOutcomeV1, ReclaimProgressV1,
-    ReclaimReportV1,
+    HistoryPayloadKindV1, HistoryStoreReader, HistoryStoreStatusV1, ReclaimOutcomeV1,
+    ReclaimProgressV1, ReclaimReportV1,
 };
 mod history_index;
 mod image_files;
@@ -47,6 +47,7 @@ mod run_events;
 mod screen_capture;
 mod semantic_events;
 mod service;
+pub mod telegram;
 mod workflow_capabilities;
 pub use concurrency::dispatch_chat_command;
 mod settings_diagnostics;
@@ -84,23 +85,27 @@ pub use dto::*;
 pub use external_agent::{ExternalAgentProbeRequestV2, ExternalAgentProbeResultV2};
 pub use graph_pass::{GraphApprovalRequestV1, GraphNodeActivityV1};
 pub use images::ChatImageStore;
-pub use path_actions::{PathActionOutcomeV1, PathActionRequestV1};
 pub(crate) use path_actions::reveal;
+pub use path_actions::{PathActionOutcomeV1, PathActionRequestV1};
 pub use pipeline::{
     WorkflowExecutionPipeline, WorkflowExecutionRequestV1, WorkflowExecutionResultV1,
     WorkflowExecutionStatusV1, WorkflowMessageV1, WorkflowPipelineError, WorkflowProviderBindingV1,
     WorkflowReasoningActivityV1,
 };
-pub use semantic_events::{CommittedChatEventPort, CoreEventEnvelope};
-pub use service::ChatFeedReader;
-pub use service::DesktopRuntime;
+pub use resident::ResidentSupervisor;
 pub use resident::{
     ResidentChatSummaryDto, ResidentQueueItemViewDto, ResidentQueueViewDto, ResidentSnapshotDto,
     ResidentSourceViewDto, ResidentUsageViewDto, ResidentViewDto,
 };
-pub use resident::ResidentSupervisor;
+pub use semantic_events::{CommittedChatEventPort, CoreEventEnvelope};
+pub use service::ChatFeedReader;
+pub use service::DesktopRuntime;
 pub use settings_diagnostics::{
     ProjectProbeRequestV2, ProjectProbeResultV2, ToolProbeRequestV2, ToolProbeResultV2,
 };
 pub use settings_v2::*;
+pub use telegram::{
+    TelegramBotHealth, TelegramBotStatus, TelegramPairingCode, TelegramPairingRequest,
+    TelegramVerifyInput,
+};
 pub use tool_loop::{WorkflowToolActivityV1, WorkflowToolBindingV1};

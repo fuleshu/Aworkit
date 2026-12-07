@@ -259,6 +259,13 @@ export type ChatIntent = { readonly targetId?: string } & (
       readonly settings: import("./resident").ResidentSettingsPayload;
     }
   | {
+      /** One Resident's own Telegram bot: enabled flag and any verified token. */
+      readonly type: "resident_telegram_update";
+      readonly commandId: string;
+      readonly targetId: string;
+      readonly telegram: import("./resident").ResidentTelegramPayload;
+    }
+  | {
       /**
        * One answer to a model question. It is not an approval decision: the
        * core validates it against the durable question before it is delivered.

@@ -31,6 +31,21 @@ pub(crate) const MAX_PAUSE_DETAIL_BYTES: usize = 4 * 1024;
 pub(crate) const MAX_PASS_OUTCOME_BYTES: usize = 128;
 /// Maximum accepted local-day key length, measured in bytes.
 pub(crate) const MAX_LOCAL_DAY_BYTES: usize = 32;
+/// Maximum accepted Telegram delivery text, measured in UTF-8 bytes.
+///
+/// Telegram's own message bound is 4096 characters, but a delivery may carry a
+/// multi-byte answer the sender already split; the row keeps one bounded chunk.
+pub const MAX_TELEGRAM_TEXT_BYTES: usize = 16 * 1024;
+/// Maximum recorded delivery attempts before a row must be marked failed.
+pub const MAX_TELEGRAM_ATTEMPTS: u32 = 100;
+/// Maximum accepted bot key length, measured in bytes.
+pub(crate) const MAX_TELEGRAM_BOT_KEY_BYTES: usize = 256;
+/// Maximum accepted Telegram chat id length, measured in bytes.
+pub(crate) const MAX_TELEGRAM_CHAT_ID_BYTES: usize = 64;
+/// Maximum accepted stored Telegram error detail, measured in bytes.
+pub(crate) const MAX_TELEGRAM_ERROR_BYTES: usize = 4 * 1024;
+/// Maximum accepted Telegram bot username length, measured in bytes.
+pub(crate) const MAX_TELEGRAM_BOT_USERNAME_BYTES: usize = 64;
 
 /// Lifecycle state of one Resident.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -163,6 +178,7 @@ pub enum QueueOrigin {
     Watch,
     Api,
     Manual,
+    Telegram,
 }
 
 impl QueueOrigin {
@@ -172,6 +188,7 @@ impl QueueOrigin {
             Self::Watch => "watch",
             Self::Api => "api",
             Self::Manual => "manual",
+            Self::Telegram => "telegram",
         }
     }
 
@@ -181,6 +198,7 @@ impl QueueOrigin {
             "watch" => Ok(Self::Watch),
             "api" => Ok(Self::Api),
             "manual" => Ok(Self::Manual),
+            "telegram" => Ok(Self::Telegram),
             other => Err(invalid_stored("resident_queue.origin", other)),
         }
     }
@@ -310,6 +328,20 @@ pub struct ResidentRecord {
     /// The standing prompt every trigger uses when it has no template of its
     /// own. `None` means the trigger's deterministic default applies.
     pub prompt: Option<String>,
+    /// Opaque vault reference of the bot token bound to this Run.
+    ///
+    /// The token itself never reaches the store; only this binding does.
+    pub telegram_credential_ref: Option<String>,
+    /// The bound bot's username, for display and for recognising its own
+    /// messages in an inbound update.
+    pub telegram_bot_username: Option<String>,
+    /// The paired Telegram DM chat id deliveries are sent to.
+    pub telegram_chat_id: Option<String>,
+    /// The single Telegram user id allowed to talk to the bot.
+    pub telegram_paired_user_id: Option<String>,
+    /// True when this Run delivers to Telegram. A binding may be recorded
+    /// while delivery stays off.
+    pub telegram_enabled: bool,
     pub created_at_epoch_ms: i64,
     pub updated_at_epoch_ms: i64,
     pub last_pass_started_at_epoch_ms: Option<i64>,
@@ -325,6 +357,83 @@ pub struct ResidentRecord {
     /// True when a usage row priced this day named a model without a complete
     /// price pair, so the accrued total cannot account for it.
     pub unpriced_usage: bool,
+}
+
+/// The per-Run Telegram binding, as one value the settings command replaces.
+///
+/// The struct exists so [`ResidentStore::update_resident_telegram`] keeps a
+/// readable signature, and so the UI can serialize the binding on its own.
+/// `deny_unknown_fields` makes a renamed or misspelled key a parse error rather
+/// than a silently dropped setting.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResidentTelegramSettings {
+    pub telegram_credential_ref: Option<String>,
+    pub telegram_bot_username: Option<String>,
+    pub telegram_chat_id: Option<String>,
+    pub telegram_paired_user_id: Option<String>,
+    pub telegram_enabled: bool,
+}
+
+/// Durable state of one Telegram delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramDeliveryState {
+    /// Waiting for its `next_attempt_at_epoch_ms`.
+    Pending,
+    /// Telegram accepted the message; the row is prunable history.
+    Delivered,
+    /// The retry bound was exhausted or the error is terminal.
+    Failed,
+}
+
+impl TelegramDeliveryState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self, StoreError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "delivered" => Ok(Self::Delivered),
+            "failed" => Ok(Self::Failed),
+            other => Err(invalid_stored("telegram_delivery.state", other)),
+        }
+    }
+}
+
+/// A delivery proposed for the queue. The store assigns nothing from the clock.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewTelegramDelivery {
+    pub delivery_id: String,
+    /// The bot this row belongs to, e.g. `resident:<chat>/<branch>`.
+    pub bot_key: String,
+    pub chat_id: String,
+    pub text: String,
+    pub next_attempt_at_epoch_ms: i64,
+    pub created_at_epoch_ms: i64,
+}
+
+/// One queued or settled delivery row.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramDeliveryRow {
+    pub delivery_id: String,
+    pub bot_key: String,
+    pub chat_id: String,
+    pub text: String,
+    pub attempts: u32,
+    /// When the row becomes due again; on a settled row it records when that
+    /// terminal transition happened.
+    pub next_attempt_at_epoch_ms: i64,
+    pub created_at_epoch_ms: i64,
+    pub state: TelegramDeliveryState,
+    pub last_error: Option<String>,
 }
 
 /// One instance-level trigger source.
@@ -630,6 +739,96 @@ pub(crate) fn normalize_resident_prompt(
         ));
     }
     Ok(Some(prompt.to_owned()))
+}
+
+/// Normalizes and validates one optional Telegram binding value.
+fn validate_telegram_field(
+    field: &'static str,
+    value: Option<&str>,
+    max_bytes: usize,
+) -> Result<(), StoreError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.is_empty() {
+        return Err(invalid_value(field, "must not be empty when present"));
+    }
+    if value.contains('\0') {
+        return Err(invalid_value(field, "must not contain a NUL byte"));
+    }
+    if value.len() > max_bytes {
+        return Err(invalid_value(
+            field,
+            format!("must be at most {max_bytes} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a per-Run Telegram binding before it is stored.
+pub(crate) fn validate_telegram_settings(
+    settings: &ResidentTelegramSettings,
+) -> Result<(), StoreError> {
+    validate_telegram_field(
+        "telegram_credential_ref",
+        settings.telegram_credential_ref.as_deref(),
+        MAX_TELEGRAM_BOT_KEY_BYTES,
+    )?;
+    validate_telegram_field(
+        "telegram_bot_username",
+        settings.telegram_bot_username.as_deref(),
+        MAX_TELEGRAM_BOT_USERNAME_BYTES,
+    )?;
+    validate_telegram_field(
+        "telegram_chat_id",
+        settings.telegram_chat_id.as_deref(),
+        MAX_TELEGRAM_CHAT_ID_BYTES,
+    )?;
+    validate_telegram_field(
+        "telegram_paired_user_id",
+        settings.telegram_paired_user_id.as_deref(),
+        MAX_TELEGRAM_CHAT_ID_BYTES,
+    )
+}
+
+/// Validates the bot key that scopes poll state and delivery rows.
+///
+/// The key is a caller-composed name such as `resident:<chat>/<branch>`, so it
+/// is only bounded, never restricted to the identifier character set.
+pub(crate) fn validate_telegram_bot_key(bot_key: &str) -> Result<(), StoreError> {
+    validate_telegram_field("bot_key", Some(bot_key), MAX_TELEGRAM_BOT_KEY_BYTES)
+}
+
+/// Validates the DM chat id a delivery is addressed to.
+pub(crate) fn validate_telegram_chat_id(chat_id: &str) -> Result<(), StoreError> {
+    validate_telegram_field("chat_id", Some(chat_id), MAX_TELEGRAM_CHAT_ID_BYTES)
+}
+
+/// Validates one delivery's text.
+///
+/// The bound is enforced here so no caller can store an unbounded answer. This
+/// function never inspects the content for secrets: keeping bot tokens out of
+/// delivery text is the sender's responsibility, and a false positive here
+/// would silently drop a legitimate message.
+pub(crate) fn validate_telegram_text(text: &str) -> Result<(), StoreError> {
+    if text.is_empty() {
+        return Err(invalid_value("text", "must not be empty"));
+    }
+    if text.contains('\0') {
+        return Err(invalid_value("text", "must not contain a NUL byte"));
+    }
+    if text.len() > MAX_TELEGRAM_TEXT_BYTES {
+        return Err(invalid_value(
+            "text",
+            format!("must be at most {MAX_TELEGRAM_TEXT_BYTES} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates an optional stored delivery error detail.
+pub(crate) fn validate_telegram_error(error: Option<&str>) -> Result<(), StoreError> {
+    validate_telegram_field("last_error", error, MAX_TELEGRAM_ERROR_BYTES)
 }
 
 pub(crate) fn validate_pause_detail(detail: Option<&str>) -> Result<(), StoreError> {

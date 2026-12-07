@@ -257,10 +257,7 @@ mod tests {
         ] {
             let name = mcp_provider_name(server, "Adashi", tool);
             assert_eq!(name, tool, "a self-naming function keeps its own name");
-            assert!(
-                name.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            );
+            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
             assert_eq!(name, mcp_provider_name(server, "Adashi", tool));
         }
     }
@@ -336,7 +333,10 @@ mod tests {
         let label = server_label("unused", padding);
         assert_eq!(label.qualified, "another-server-label-tha");
         assert_eq!(label.unqualified, padding.to_lowercase().replace(' ', "-"));
-        assert!(label.folded, "a truncated label must announce that it folded");
+        assert!(
+            label.folded,
+            "a truncated label must announce that it folded"
+        );
         assert_eq!(long.len(), 60, "the fixture must exceed the tool budget");
         // "adashi_design_set_element_descriptions" is a real Adashi function name
         // and a strict prefix of `long`, so the pair also pins the boundary where
@@ -347,11 +347,19 @@ mod tests {
             ("server", "Adashi", "a__read"),
             ("server", "Adashi", "ab"),
             ("server", "Adashi", "adashi_design_set_element_descriptions"),
-            ("server", "Adashi", "adashi_design_set_element_something_else"),
+            (
+                "server",
+                "Adashi",
+                "adashi_design_set_element_something_else",
+            ),
             ("server", "Adashi", "读取"),
             ("server", "Adashi", long),
             ("server", "Adashi", &format!("{}x", &long[..long.len() - 1])),
-            ("server", "Another Server Label That Is Far Too Long", "adashi_memory"),
+            (
+                "server",
+                "Another Server Label That Is Far Too Long",
+                "adashi_memory",
+            ),
         ];
         let names: BTreeSet<_> = cases
             .iter()
@@ -403,9 +411,11 @@ mod tests {
         assert!(first.len() <= 64, "{first}");
         assert!(second.len() <= 64, "{second}");
         assert_ne!(first, second);
-        assert!(first
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
+        assert!(
+            first
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        );
         assert!(mcp_provider_name("mcp.one", label, "adashi_design").len() <= 64);
     }
 

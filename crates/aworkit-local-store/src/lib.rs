@@ -110,11 +110,13 @@ pub use repository::{
 };
 pub use residents::{
     AdmitError, AdmitOutcome, CommittedUsage, CreateResidentRequest, InterruptedRecovery,
-    IntervalSchedule, InvalidSchedule, MAX_JITTER_SECONDS, NewQueueItem, PauseReason, QueueItem,
+    IntervalSchedule, InvalidSchedule, MAX_JITTER_SECONDS, MAX_TELEGRAM_ATTEMPTS,
+    MAX_TELEGRAM_TEXT_BYTES, NewQueueItem, NewTelegramDelivery, PauseReason, QueueItem,
     QueueOrigin, QueueSnapshot, QueueStatus, ResidentRecord, ResidentSource,
-    ResidentSourceIdMapping, ResidentSourceKind, ResidentState, ResidentStore, ResidentUsage,
-    RestartOutcome, RestartResidentRequest, ScheduleUnit, UsageAccrual, UsageAccrualRequest,
-    UsageScan, interval_schedule, jitter_seconds, normalize_interval_config, now_epoch_ms,
+    ResidentSourceIdMapping, ResidentSourceKind, ResidentState, ResidentStore,
+    ResidentTelegramSettings, ResidentUsage, RestartOutcome, RestartResidentRequest, ScheduleUnit,
+    TelegramDeliveryRow, TelegramDeliveryState, UsageAccrual, UsageAccrualRequest, UsageScan,
+    interval_schedule, jitter_seconds, normalize_interval_config, now_epoch_ms,
 };
 pub use storage::{
     IntegrityReport, MigrationReceipt, RestoreReceipt, StorageCoordinator, StorageMode,

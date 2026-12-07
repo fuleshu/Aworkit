@@ -1,0 +1,36 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.telegram_gateway",
+    "created_at": "2026-12-07 10:54:50",
+    "diagram_type": "state",
+    "id": 27051955307,
+    "key": "telegram-bot-state",
+    "kind": "mermaid",
+    "sort_order": 68,
+    "source": {
+      "lines": [
+        "stateDiagram-v2\n",
+        "  [*] --> Disabled\n",
+        "  Disabled --> Verifying: token submitted\n",
+        "  Verifying --> NotPaired: getMe ok\n",
+        "  Verifying --> InvalidToken: 401 or 403\n",
+        "  NotPaired --> Connected: start with pairing code\n",
+        "  Connected --> Degraded: transport or rate failure\n",
+        "  Degraded --> Connected: retry succeeds\n",
+        "  Connected --> Stopped: repeated failures\n",
+        "  Stopped --> Verifying: token replaced\n",
+        "  InvalidToken --> Verifying: token replaced\n",
+        "  Connected --> Disabled: bot removed"
+      ]
+    },
+    "title": "Resident bot lifecycle",
+    "updated_at": "2026-12-07 10:54:50",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "2d6279c2-031c-4460-89cb-dccb5e41f30e",
+  "schemaVersion": 1
+}

@@ -1367,6 +1367,19 @@ export interface ResidentSettingsPayload {
   readonly prompt: string | null;
 }
 
+/**
+ * The Resident's own Telegram bot, as the panel writes it.
+ *
+ * `credentialRef` and `botUsername` are omitted when this panel has not just
+ * verified a token: the core then keeps the stored reference, so enabling an
+ * already-configured bot never asks for its token a second time.
+ */
+export interface ResidentTelegramPayload {
+  readonly enabled: boolean;
+  readonly credentialRef?: string;
+  readonly botUsername?: string;
+}
+
 export interface ResidentSettingsDraft {
   readonly title: string;
   /** Free text so an empty field means "no ceiling" instead of `0`. */

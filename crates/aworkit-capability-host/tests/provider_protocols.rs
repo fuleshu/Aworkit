@@ -423,12 +423,14 @@ fn new_provider_adapters_redact_keys_deny_redirects_and_enforce_bounds() {
 fn an_anthropic_refusal_keeps_the_providers_own_message() {
     // A refusal body is the most actionable diagnostic a run can carry, and it
     // used to be read and then discarded, leaving the bare status.
-    let (origin, server) = start_fixture(1, |_request| FixtureResponse {
+    let (origin, server) = start_fixture(1, |_request| {
+        FixtureResponse {
         status: 400,
         headers: Vec::new(),
         body: br#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0.content: field required"}}"#
             .to_vec(),
         delay: Duration::ZERO,
+    }
     });
     let config = AnthropicMessagesProviderConfig::new(
         "binding.anthropic-refusal",
@@ -460,12 +462,14 @@ fn an_anthropic_refusal_keeps_the_providers_own_message() {
 
 #[test]
 fn a_gemini_refusal_keeps_the_providers_own_message() {
-    let (origin, server) = start_fixture(1, |_request| FixtureResponse {
+    let (origin, server) = start_fixture(1, |_request| {
+        FixtureResponse {
         status: 400,
         headers: Vec::new(),
         body: br#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#
             .to_vec(),
         delay: Duration::ZERO,
+    }
     });
     let config = GoogleGeminiProviderConfig::new(
         "binding.gemini-refusal",

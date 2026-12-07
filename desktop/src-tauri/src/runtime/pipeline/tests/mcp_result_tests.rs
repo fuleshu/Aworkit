@@ -35,7 +35,10 @@ fn duplicate_structured_result_reaches_provider_once_and_respects_configured_lim
         } else {
             assert!(results[0].to_string().len() <= maximum_bytes);
             assert_eq!(results[0]["aworkitOutput"]["truncated"], true);
-            assert_eq!(results[0]["preview"]["result"]["structuredContent"]["tail"], "complete");
+            assert_eq!(
+                results[0]["preview"]["result"]["structuredContent"]["tail"],
+                "complete"
+            );
             assert_eq!(results[0]["preview"]["result"]["content"], json!([]));
         }
     }

@@ -58,9 +58,11 @@ pub(super) fn execute_child_turns(
     // that writes its model spans into that stream. Handing a child the
     // delegating pass's frozen observer would attribute its activity to the
     // parent rather than to the child.
-    let observer = Some(Arc::new(
-        crate::runtime::run_events::ModelRunEventObserver::new(request.run_events.clone()),
-    ) as Arc<dyn aworkit_capability_host::ModelEventObserverV1>);
+    let observer = Some(
+        Arc::new(crate::runtime::run_events::ModelRunEventObserver::new(
+            request.run_events.clone(),
+        )) as Arc<dyn aworkit_capability_host::ModelEventObserverV1>,
+    );
     let child_authority = SubagentToolPortV1 {
         blocked: Mutex::new(Vec::new()),
         inner: BoundFileToolAuthorityV1 {
@@ -206,9 +208,7 @@ impl ModelToolInvocationPortV1 for SubagentToolPortV1 {
     fn legacy_context_identity(&self) -> bool {
         self.inner.legacy_context_identity()
     }
-    fn model_observer(
-        &self,
-    ) -> Option<Arc<dyn aworkit_capability_host::ModelEventObserverV1>> {
+    fn model_observer(&self) -> Option<Arc<dyn aworkit_capability_host::ModelEventObserverV1>> {
         self.observer.clone()
     }
     fn manage_model_context(
@@ -288,7 +288,8 @@ impl ModelToolInvocationPortV1 for SubagentToolPortV1 {
         Ok(messages)
     }
 
-    fn note_child_turn(&self, turn: u32, assistant_text: &str, calls: &[ModelToolCallV1]) {        let Some(job) = &self.job else {
+    fn note_child_turn(&self, turn: u32, assistant_text: &str, calls: &[ModelToolCallV1]) {
+        let Some(job) = &self.job else {
             return;
         };
         // The committed step is what a stall report counts. Recording it here

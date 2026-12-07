@@ -6,25 +6,25 @@
 //! authenticated capability-host gateway. Read/search outcomes are durably
 //! settled before they can be returned to the provider.
 
-#[path = "compaction/runtime.rs"]
-mod context_compaction;
-mod file_access;
-pub(crate) mod filesystem_permissions;
-mod file_edit_miss;
-mod file_operations;
-mod goal;
-pub(crate) mod question;
-mod image_tools;
-mod line_endings;
-mod comfyui_tool;
-#[path = "compression/runtime.rs"]
-mod result_compression;
 pub(crate) mod bundled_skills;
-pub(crate) mod skills;
 #[cfg(test)]
 mod bundled_skills_tests;
 #[cfg(test)]
 mod comfyui_tests;
+mod comfyui_tool;
+#[path = "compaction/runtime.rs"]
+mod context_compaction;
+mod file_access;
+mod file_edit_miss;
+mod file_operations;
+pub(crate) mod filesystem_permissions;
+mod goal;
+mod image_tools;
+mod line_endings;
+pub(crate) mod question;
+#[path = "compression/runtime.rs"]
+mod result_compression;
+pub(crate) mod skills;
 #[cfg(test)]
 mod skills_tests;
 mod state_context;
@@ -40,26 +40,23 @@ use std::{
 };
 
 pub(crate) mod approval_policy;
-mod mcp_approval;
 mod jobs;
+mod mcp_approval;
 pub(crate) mod subagent;
 
 use aworkit_capability_host::{
     AdmissionReceipt, AdmittedInvocationDispatcherV1, ApprovedInvocationEnvelopeV1,
     BuiltInProcessTools, CancellationToken, CapabilityDescriptor, CapabilityHost, CapabilityKind,
-    FileAuthority, FileGrepRequestV1, FileLinesRequestV1, FileListRequestV1,
-    FileReadRequestV1, FileSearchRequestV1,
-    FileWriteRequestV1, FrozenModelGateway, HostToolLimitsV1, InjectionTargetV1, McpCallKindV1,
-    McpCallOutcomeV1, McpCallV1, McpInputKindV1, McpInputResumeV1, McpPendingInputV1,
-    McpServerManifestV1, ModelAssistantContentV1, ModelToolCallV1,
-    ModelToolContextV1, ModelToolDefinitionV1,
-    ModelToolExchangeV1, ModelToolResultV1, NativeProcessPort, OutcomeDispositionV1,
-    ProjectFiles,
-    PythonInvocationV1, RedeemLeaseRequestV1 as HostRedeemLeaseRequestV1,
-    SecretDeliveryV1 as HostSecretDeliveryV1, SecretFieldPlanV1, SecretLeaseClientV1,
-    SecretLeaseHandleV1, SecretMaterializationError, SecretMaterializationPlanV1,
-    SecretMaterializer, ShellInvocationV1, SideEffectClass, ToolAuthorityModeV1,
-    WebSearchBackendV1, WebSearchConfigurationV1, WebSearchFreshnessModeV1,
+    FileAuthority, FileGrepRequestV1, FileLinesRequestV1, FileListRequestV1, FileReadRequestV1,
+    FileSearchRequestV1, FileWriteRequestV1, FrozenModelGateway, HostToolLimitsV1,
+    InjectionTargetV1, McpCallKindV1, McpCallOutcomeV1, McpCallV1, McpInputKindV1,
+    McpInputResumeV1, McpPendingInputV1, McpServerManifestV1, ModelAssistantContentV1,
+    ModelToolCallV1, ModelToolContextV1, ModelToolDefinitionV1, ModelToolExchangeV1,
+    ModelToolResultV1, NativeProcessPort, OutcomeDispositionV1, ProjectFiles, PythonInvocationV1,
+    RedeemLeaseRequestV1 as HostRedeemLeaseRequestV1, SecretDeliveryV1 as HostSecretDeliveryV1,
+    SecretFieldPlanV1, SecretLeaseClientV1, SecretLeaseHandleV1, SecretMaterializationError,
+    SecretMaterializationPlanV1, SecretMaterializer, ShellInvocationV1, SideEffectClass,
+    ToolAuthorityModeV1, WebSearchBackendV1, WebSearchConfigurationV1, WebSearchFreshnessModeV1,
     WebSearchProviderTierV1, WebTools,
 };
 use aworkit_local_store::{CommitBatch, Deduplication, Event, LocalHistoryStore, StoreError};
@@ -79,6 +76,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use aworkit_capability_host::telegram::{
+    MAX_MESSAGE_UNITS, ReqwestTransport, TelegramApi, redact_secret as redact_telegram_secret,
+    utf16_len as telegram_utf16_len,
+};
+
 use super::{
     PROJECT_FILE_READ_MAXIMUM_BYTES_V1, PROJECT_FILE_SEARCH_MAXIMUM_RESULTS_V1,
     WEB_SEARCH_MAXIMUM_RESULTS_V1,
@@ -87,8 +89,8 @@ use super::{
         mcp_fallback_label, mcp_provider_name, portable_frozen_name, split_mcp_capability,
     },
     model_tool_loop::{
-        ModelToolInvocationPortV1, PROVIDER_TIMEOUT_RECOVERIES_V1,
-        SettledModelToolCallV1, ToolInvokeV1, execute_model_tool_loop_v1,
+        ModelToolInvocationPortV1, PROVIDER_TIMEOUT_RECOVERIES_V1, SettledModelToolCallV1,
+        ToolInvokeV1, execute_model_tool_loop_v1,
     },
     pipeline::{CoreAuthenticationKey, LocalInvocationLedger, WorkflowPipelineError},
     project_scope::revalidate_git_branch,
@@ -99,6 +101,11 @@ pub(crate) const FILE_TOOL_ADAPTER_VERSION: &str = "1.0.0";
 const TODO_TOOL_ADAPTER_VERSION: &str = "1.1.0";
 const WEB_SEARCH_TOOL_ADAPTER_VERSION: &str = "2.1.0";
 const WEB_SEARCH_API_KEY_SECRET_SLOT: &str = "api_key";
+/// The one field of the Telegram bot credential a notification redeems.
+const TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT: &str = "token";
+/// Most characters one notification message may carry. Below Telegram's 4096
+/// UTF-16 unit bound so the urgent marker still fits an ASCII-length message.
+const MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS: usize = 4000;
 pub(crate) const FILE_READ_CAPABILITY_ID: &str = "tool.files.read";
 pub(crate) const FILE_SEARCH_CAPABILITY_ID: &str = "tool.files.search";
 pub(crate) const FILE_LIST_CAPABILITY_ID: &str = "tool.files.list";
@@ -115,6 +122,10 @@ pub(crate) const SKILL_CAPABILITY_ID: &str = "tool.skill";
 pub(crate) const WEB_SEARCH_CAPABILITY_ID: &str = "tool.web_search";
 pub(crate) const WEB_FETCH_CAPABILITY_ID: &str = "tool.web_fetch";
 pub(crate) const WEB_EXTRACT_CAPABILITY_ID: &str = "tool.web_extract";
+/// One-way notification through the system Aworkit Telegram bot. The tool owns
+/// no recipient of its own: the chat id is frozen from Settings at freeze, so a
+/// model can never choose who receives a message.
+pub(crate) const TELEGRAM_NOTIFY_CAPABILITY_ID: &str = "tool.telegram.notify";
 const FILE_READ_PROVIDER_NAME: &str = "read_file";
 const FILE_SEARCH_PROVIDER_NAME: &str = "search_file";
 const FILE_LIST_PROVIDER_NAME: &str = "list_files";
@@ -130,6 +141,7 @@ const BROWSE_PROVIDER_NAME: &str = "browse";
 const WEB_SEARCH_PROVIDER_NAME: &str = "web_search";
 const WEB_FETCH_PROVIDER_NAME: &str = "web_fetch";
 const WEB_EXTRACT_PROVIDER_NAME: &str = "web_extract";
+const TELEGRAM_NOTIFY_PROVIDER_NAME: &str = "notify";
 const FILE_READ_ADAPTER_ID: &str = "adapter.project-files.read";
 const FILE_SEARCH_ADAPTER_ID: &str = "adapter.project-files.search";
 const FILE_LIST_ADAPTER_ID: &str = "adapter.project-files.list";
@@ -145,6 +157,7 @@ const BROWSE_ADAPTER_ID: &str = "adapter.run-tools.browse";
 const WEB_SEARCH_ADAPTER_ID: &str = "adapter.web-tools.search";
 const WEB_FETCH_ADAPTER_ID: &str = "adapter.web-tools.fetch";
 const WEB_EXTRACT_ADAPTER_ID: &str = "adapter.web-tools.extract";
+const TELEGRAM_NOTIFY_ADAPTER_ID: &str = "adapter.telegram.notify";
 const FILE_READ_SCOPE: &str = "project.read";
 const FILE_SEARCH_SCOPE: &str = "project.search";
 const FILE_LIST_SCOPE: &str = "project.list";
@@ -160,6 +173,7 @@ const BROWSE_SCOPE: &str = "run.browse";
 const WEB_SEARCH_SCOPE: &str = "web.search";
 const WEB_FETCH_SCOPE: &str = "web.fetch";
 const WEB_EXTRACT_SCOPE: &str = "web.extract";
+const TELEGRAM_NOTIFY_SCOPE: &str = "telegram.notify";
 const TOOL_RECORD_CHAT_ID: &str = "pipeline.tool-invocations";
 const TOOL_BROKER_CHAT_ID: &str = "broker.tool-invocations";
 const TOOL_HOST_DESTINATION: &str = "aworkit.capability-host.tools";
@@ -272,6 +286,9 @@ pub(crate) fn approval_free_tool_ids() -> BTreeSet<&'static str> {
         WEB_SEARCH_CAPABILITY_ID,
         WEB_FETCH_CAPABILITY_ID,
         WEB_EXTRACT_CAPABILITY_ID,
+        // A notification writes to the one chat paired in Settings and holds no
+        // other authority, so it settles without a per-call decision.
+        TELEGRAM_NOTIFY_CAPABILITY_ID,
         SUBAGENT_LIST_CAPABILITY_ID,
         SUBAGENT_CANCEL_CAPABILITY_ID,
         // The ComfyUI authoring helpers only read the local catalog and a
@@ -539,7 +556,9 @@ pub(crate) enum StoredFileToolLimitV1 {
         timeout_seconds: usize,
         maximum_output_bytes: usize,
     },
-    Job { operation: String },
+    Job {
+        operation: String,
+    },
     Python {
         timeout_seconds: usize,
         maximum_output_bytes: usize,
@@ -579,6 +598,11 @@ pub(crate) enum StoredFileToolLimitV1 {
     },
     WebSearch {
         configuration: WebSearchConfigurationV1,
+    },
+    /// One-way notification through the system Telegram bot. The recipient and
+    /// the token are frozen from Settings; the model supplies only text.
+    TelegramNotify {
+        chat_id: String,
     },
     WebFetch {
         maximum_download_bytes: usize,
@@ -782,7 +806,9 @@ pub(crate) fn extend_implied_job_controls(
         .collect::<Vec<_>>();
     for implied in implied_job_control_ids(&bound) {
         if !bound.iter().any(|id| id == implied)
-            && let Some(binding) = frozen_tools.iter().find(|tool| tool.capability_id == implied)
+            && let Some(binding) = frozen_tools
+                .iter()
+                .find(|tool| tool.capability_id == implied)
         {
             node_tools.push(binding.clone());
         }
@@ -793,14 +819,70 @@ pub(crate) fn file_tool_descriptors()
 -> Result<BTreeMap<String, CapabilityDescriptor>, WorkflowPipelineError> {
     let mut descriptors = BTreeMap::new();
     for (capability_id, kind, scope, schema, side_effect, workspace) in [
-        (jobs::START, CapabilityKind::Shell, "host.jobs", jobs::schema(jobs::START), SideEffectClass::NonIdempotent, true),
-        (jobs::PYTHON_START, CapabilityKind::Python, "host.jobs", jobs::schema(jobs::PYTHON_START), SideEffectClass::NonIdempotent, true),
-        (jobs::OUTPUT, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::OUTPUT), SideEffectClass::ReadOnly, false),
-        (jobs::INPUT, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::INPUT), SideEffectClass::NonIdempotent, false),
-        (jobs::STOP, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::STOP), SideEffectClass::IdempotentWrite, false),
-        (jobs::LIST, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::LIST), SideEffectClass::ReadOnly, false),
-        (jobs::KEEP, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::KEEP), SideEffectClass::IdempotentWrite, false),
-        (jobs::RELEASE, CapabilityKind::Plugin, "host.jobs", jobs::schema(jobs::RELEASE), SideEffectClass::IdempotentWrite, false),
+        (
+            jobs::START,
+            CapabilityKind::Shell,
+            "host.jobs",
+            jobs::schema(jobs::START),
+            SideEffectClass::NonIdempotent,
+            true,
+        ),
+        (
+            jobs::PYTHON_START,
+            CapabilityKind::Python,
+            "host.jobs",
+            jobs::schema(jobs::PYTHON_START),
+            SideEffectClass::NonIdempotent,
+            true,
+        ),
+        (
+            jobs::OUTPUT,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::OUTPUT),
+            SideEffectClass::ReadOnly,
+            false,
+        ),
+        (
+            jobs::INPUT,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::INPUT),
+            SideEffectClass::NonIdempotent,
+            false,
+        ),
+        (
+            jobs::STOP,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::STOP),
+            SideEffectClass::IdempotentWrite,
+            false,
+        ),
+        (
+            jobs::LIST,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::LIST),
+            SideEffectClass::ReadOnly,
+            false,
+        ),
+        (
+            jobs::KEEP,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::KEEP),
+            SideEffectClass::IdempotentWrite,
+            false,
+        ),
+        (
+            jobs::RELEASE,
+            CapabilityKind::Plugin,
+            "host.jobs",
+            jobs::schema(jobs::RELEASE),
+            SideEffectClass::IdempotentWrite,
+            false,
+        ),
         (
             image_tools::READ,
             CapabilityKind::FileRead,
@@ -982,6 +1064,14 @@ pub(crate) fn file_tool_descriptors()
             false,
         ),
         (
+            TELEGRAM_NOTIFY_CAPABILITY_ID,
+            CapabilityKind::Notify,
+            TELEGRAM_NOTIFY_SCOPE,
+            native_tool_schema(TELEGRAM_NOTIFY_CAPABILITY_ID),
+            SideEffectClass::NonIdempotent,
+            false,
+        ),
+        (
             SUBAGENT_CAPABILITY_ID,
             CapabilityKind::Subagent,
             SUBAGENT_SCOPE,
@@ -1052,6 +1142,10 @@ pub(crate) fn file_tool_descriptors()
             // Credentialed providers redeem one invocation-scoped API key.
             // Keyless routes use the same descriptor with no lease handle.
             descriptor.secret_slots = vec![WEB_SEARCH_API_KEY_SECRET_SLOT.to_owned()];
+        }
+        if capability_id == TELEGRAM_NOTIFY_CAPABILITY_ID {
+            // The frozen bot token is redeemed for exactly one send.
+            descriptor.secret_slots = vec![TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned()];
         }
         descriptor.requires_workspace = workspace;
         descriptor.maximum_concurrency = if capability_id == image_tools::SCREENSHOT {
@@ -1187,13 +1281,11 @@ fn freeze_external_agent(
             "external delegation configuration does not match the installed adapter contract",
         ));
     }
-    let resolved: ResolvedExternalAgentTargetV1 = serde_json::from_value(
-        object
-            .get("resolvedTarget")
-            .cloned()
-            .ok_or_else(|| invalid_tool("external delegation target was not resolved at freeze"))?,
-    )
-    .map_err(|_| invalid_tool("external delegation target is malformed"))?;
+    let resolved: ResolvedExternalAgentTargetV1 =
+        serde_json::from_value(object.get("resolvedTarget").cloned().ok_or_else(|| {
+            invalid_tool("external delegation target was not resolved at freeze")
+        })?)
+        .map_err(|_| invalid_tool("external delegation target is malformed"))?;
     let (provider_name, backend) = match requested.capability_id.as_str() {
         SUBAGENT_CODEX_CAPABILITY_ID => (SUBAGENT_CODEX_PROVIDER_NAME, "codex"),
         SUBAGENT_CLAUDE_CODE_CAPABILITY_ID => (SUBAGENT_CLAUDE_CODE_PROVIDER_NAME, "claude-code"),
@@ -1504,6 +1596,14 @@ pub(crate) fn freeze_file_tool_bindings(
                 "Fetch and extract up to ten HTTPS pages independently, rendering JavaScript when needed. To read more, pass documentId, offset=nextOffset, and exactly the same single URL. Use this after web search before making current price, availability, news, score, or other live-data claims.".to_owned(),
                 web_extract_schema(),
                 web::freeze_web_configuration(&requested.configuration)?,
+            ),
+            "telegram.notify" => (
+                TELEGRAM_NOTIFY_PROVIDER_NAME.to_owned(),
+                "Send a one-way Telegram message to the notification chat paired in Settings. The recipient is fixed by Settings, so the call supplies only the text and its severity.".to_owned(),
+                native_tool_schema(TELEGRAM_NOTIFY_CAPABILITY_ID),
+                StoredFileToolLimitV1::TelegramNotify {
+                    chat_id: freeze_telegram_notify_chat_id(&requested.configuration)?,
+                },
             ),
             "subagent_codex" | "subagent_claude_code" => freeze_external_agent(requested)?,
             "subagent" => subagent::freeze(requested)?,
@@ -1857,6 +1957,7 @@ pub(crate) fn file_tool_capability_binding_with_nodes(
             WEB_SEARCH_CAPABILITY_ID => WEB_SEARCH_ADAPTER_ID,
             WEB_FETCH_CAPABILITY_ID => WEB_FETCH_ADAPTER_ID,
             WEB_EXTRACT_CAPABILITY_ID => WEB_EXTRACT_ADAPTER_ID,
+            TELEGRAM_NOTIFY_CAPABILITY_ID => TELEGRAM_NOTIFY_ADAPTER_ID,
             SUBAGENT_CAPABILITY_ID => SUBAGENT_ADAPTER_ID,
             id if is_subagent_tool(id) => SUBAGENT_ADAPTER_ID,
             id if id.starts_with(MCP_CAPABILITY_PREFIX) => MCP_ADAPTER_ID,
@@ -1903,7 +2004,11 @@ pub(crate) struct FileToolAuthorityRuntimeV1 {
 impl FileToolAuthorityRuntimeV1 {
     pub(crate) fn job_stopper(&self) -> super::cancellation::JobStopper {
         let jobs = Arc::downgrade(&self.jobs);
-        Arc::new(move |owner| { if let Some(jobs) = jobs.upgrade() { jobs.stop_all(owner); } })
+        Arc::new(move |owner| {
+            if let Some(jobs) = jobs.upgrade() {
+                jobs.stop_all(owner);
+            }
+        })
     }
     /// The account-scoped provider limit this Chat already observed.
     pub(crate) fn provider_limit(&self, chat_id: &str) -> Option<String> {
@@ -1959,7 +2064,13 @@ impl FileToolAuthorityRuntimeV1 {
             ),
             lease_authority: Arc::new(ToolLeaseAuthority::new(generation, credential_store)),
             mcp: Arc::new(McpToolRuntimeV1::new(generation)),
-            jobs: jobs::JobRegistry::open(database.parent().ok_or_else(|| invalid_tool("job root unavailable"))?.join("shell-jobs")).map_err(WorkflowPipelineError::Store)?,
+            jobs: jobs::JobRegistry::open(
+                database
+                    .parent()
+                    .ok_or_else(|| invalid_tool("job root unavailable"))?
+                    .join("shell-jobs"),
+            )
+            .map_err(WorkflowPipelineError::Store)?,
             provider_limits: super::provider_limits::ProviderLimitRegistryV1::default(),
             generation,
             core_key,
@@ -1986,7 +2097,8 @@ impl FileToolAuthorityRuntimeV1 {
         run_events: Arc<RunEventStream>,
     ) -> BoundFileToolAuthorityV1 {
         debug_assert!(run_events.belongs_to(context.request_id.as_str(), context.run_id.as_str()));
-        self.jobs.attach(&context.chat_id, context.cancellation.clone());
+        self.jobs
+            .attach(&context.chat_id, context.cancellation.clone());
         BoundFileToolAuthorityV1 {
             runtime: self.clone(),
             context,
@@ -2273,7 +2385,9 @@ impl ModelToolInvocationPortV1 for BoundFileToolAuthorityV1 {
     fn outstanding_jobs(&self) -> Result<Option<String>, String> {
         self.runtime.jobs.completion_notice(&self.context.chat_id)
     }
-    fn stop_unkept_jobs(&self) { self.runtime.jobs.stop_unkept(&self.context.chat_id); }
+    fn stop_unkept_jobs(&self) {
+        self.runtime.jobs.stop_unkept(&self.context.chat_id);
+    }
     fn pending_delegation_reports(&self) -> Result<Option<String>, String> {
         self.pending_child_reports()
     }
@@ -2473,8 +2587,7 @@ impl BoundFileToolAuthorityV1 {
         cancellation: &CancellationToken,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
         self.run_events.publish_tool_started(call);
-        let result =
-            self.invoke_v1_with_delivery(outer_invocation_id, turn, call, cancellation);
+        let result = self.invoke_v1_with_delivery(outer_invocation_id, turn, call, cancellation);
         self.publish_tool_outcome(call, &result);
         result.and_then(|settled| {
             self.compress_settlement(outer_invocation_id, call, settled, cancellation)
@@ -2518,7 +2631,8 @@ impl BoundFileToolAuthorityV1 {
                 &call.capability_id,
             )));
         }
-        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call, None)?;
+        let (broker, proposal, replayed) =
+            self.prepare_broker(outer_invocation_id, turn, call, None)?;
         let proposal_id = proposal.proposal_id.clone();
         let decision = broker
             .propose(
@@ -2595,7 +2709,8 @@ impl BoundFileToolAuthorityV1 {
         response: &ApprovalResponseV1,
         cancellation: &CancellationToken,
     ) -> Result<SettledModelToolCallV1, WorkflowPipelineError> {
-        let (broker, proposal, replayed) = self.prepare_broker(outer_invocation_id, turn, call, None)?;
+        let (broker, proposal, replayed) =
+            self.prepare_broker(outer_invocation_id, turn, call, None)?;
         let proposal_id = proposal.proposal_id.clone();
         let decision = broker
             .propose(
@@ -2788,18 +2903,13 @@ impl BoundFileToolAuthorityV1 {
         };
         let answer: question::QuestionAnswerV1 =
             serde_json::from_value(recorded).map_err(|error| {
-                WorkflowPipelineError::Store(format!("recorded question answer is invalid: {error}"))
+                WorkflowPipelineError::Store(format!(
+                    "recorded question answer is invalid: {error}"
+                ))
             })?;
-        question::validate_answer(&asked, &answer)
-            .map_err(WorkflowPipelineError::Store)?;
+        question::validate_answer(&asked, &answer).map_err(WorkflowPipelineError::Store)?;
         let (content, summary) = question::result(&asked, &answer);
-        self.records_settled_outcome(
-            &invocation_id,
-            call,
-            &content,
-            &summary,
-            false,
-        )?;
+        self.records_settled_outcome(&invocation_id, call, &content, &summary, false)?;
         Ok(SettledModelToolCallV1 {
             result: ModelToolResultV1 {
                 images: Vec::new(),
@@ -2911,9 +3021,8 @@ impl BoundFileToolAuthorityV1 {
             // per-invocation approval is approved on its own: answering the
             // peer's question is not consent to run the tool.
             BrokerDecisionV1::AwaitingApproval(challenge)
-                if approval.is_some_and(|approval| {
-                    approval.invocation_id == challenge.invocation_id
-                }) =>
+                if approval
+                    .is_some_and(|approval| approval.invocation_id == challenge.invocation_id) =>
             {
                 broker
                     .resolve_approval(
@@ -2923,9 +3032,9 @@ impl BoundFileToolAuthorityV1 {
                     .map_err(broker_error)?
             }
             BrokerDecisionV1::AwaitingApproval(challenge) => {
-                return Err(WorkflowPipelineError::ToolApproval(tool_approval_challenge(
-                    &challenge, call,
-                )));
+                return Err(WorkflowPipelineError::ToolApproval(
+                    tool_approval_challenge(&challenge, call),
+                ));
             }
             other => other,
         };
@@ -3302,7 +3411,9 @@ impl ApprovedHostDispatchPortV1 for FileToolHostPortV1 {
             || record.manifest_binding.adapter_version != descriptor.version
             || (record.manifest_binding.descriptor_hash != descriptor.version_hash
                 && !subagent::compatibility::accepts_legacy(
-                    &record.binding, descriptor, &record.manifest_binding.descriptor_hash,
+                    &record.binding,
+                    descriptor,
+                    &record.manifest_binding.descriptor_hash,
                 ))
         {
             return Err(BrokerError::IdentityConflict);
@@ -3430,7 +3541,10 @@ impl AdmittedInvocationDispatcherV1 for FileToolDispatcherV1 {
         let cancellation = cancellation.linked_to(&self.context.cancellation);
         let outcome = self.execute(envelope, &cancellation);
         self.records.record_outcome(&outcome)?;
-        self.runtime.jobs.acknowledge(&self.context.chat_id, &outcome.result).map_err(WorkflowPipelineError::Store)?;
+        self.runtime
+            .jobs
+            .acknowledge(&self.context.chat_id, &outcome.result)
+            .map_err(WorkflowPipelineError::Store)?;
         Ok(outcome)
     }
 }
@@ -3667,7 +3781,11 @@ impl FileToolDispatcherV1 {
             .unwrap_or("-")
             .to_owned();
         if cancellation.is_cancelled() {
-            return self.failed_outcome(envelope, path, "Tool invocation stopped before execution.".into());
+            return self.failed_outcome(
+                envelope,
+                path,
+                "Tool invocation stopped before execution.".into(),
+            );
         }
         let materialized = match self.materialize_secret(envelope) {
             Ok(value) => value,
@@ -3679,7 +3797,7 @@ impl FileToolDispatcherV1 {
                 );
             }
         };
-        let api_key = match self.api_key(&materialized) {
+        let credential_text = match self.credential_text(&materialized) {
             Ok(value) => value,
             Err(error) => return self.failed_outcome(envelope, path, error),
         };
@@ -3840,7 +3958,7 @@ impl FileToolDispatcherV1 {
                         .search_configured_with_freshness_v1(
                             query,
                             &invocation_configuration,
-                            api_key.as_deref().map(String::as_str),
+                            credential_text.as_deref().map(String::as_str),
                             freshness_mode,
                             cancellation,
                         )
@@ -3869,6 +3987,48 @@ impl FileToolDispatcherV1 {
                         )
                         .trim()
                         .to_owned(),
+                    ))
+                }
+                StoredFileToolLimitV1::TelegramNotify { chat_id } => {
+                    if chat_id.is_empty() {
+                        return Err(
+                            "Telegram notification is not configured: enable the bot and pair a chat in Settings → Telegram"
+                                .to_owned(),
+                        );
+                    }
+                    let text = telegram_notify_text(&self.record.call.arguments)?;
+                    let severity = self.record.call.arguments["severity"]
+                        .as_str()
+                        .unwrap_or("info")
+                        .to_owned();
+                    let token = credential_text.as_deref().ok_or_else(|| {
+                        "Telegram notification has no bot token: store the bot token in Settings → Telegram".to_owned()
+                    })?;
+                    if cancellation.is_cancelled() {
+                        return Err(
+                            "Telegram notification was cancelled before it was sent".to_owned()
+                        );
+                    }
+                    let transport = ReqwestTransport::new().map_err(|error| {
+                        format!("Telegram notification transport is unavailable: {error}")
+                    })?;
+                    // One synchronous send inside the call: a successful result
+                    // means Telegram accepted the message, and its id is evidence.
+                    let sent = TelegramApi::new(transport, token)
+                        .send_message(chat_id, &text)
+                        .map_err(|error| redact_telegram_secret(&error.to_string(), token))?;
+                    let value = json!({
+                        "chatId": chat_id,
+                        "messageId": sent.message_id,
+                        "severity": severity,
+                        "characters": text.chars().count(),
+                    });
+                    Ok((
+                        value,
+                        format!(
+                            "Sent a Telegram notification to the paired chat (message {}).",
+                            sent.message_id
+                        ),
                     ))
                 }
                 StoredFileToolLimitV1::WebFetch {
@@ -3938,9 +4098,10 @@ impl FileToolDispatcherV1 {
                     // failed invocation, not a command that merely returned non-zero;
                     // the model must be able to tell those apart.
                     StoredFileToolLimitV1::Job { .. } => !result["error"].is_null(),
-                    StoredFileToolLimitV1::Shell { .. }
-                    | StoredFileToolLimitV1::Python { .. } => {
-                        result["timedOut"] == true || result["cancelled"] == true || !result["error"].is_null()
+                    StoredFileToolLimitV1::Shell { .. } | StoredFileToolLimitV1::Python { .. } => {
+                        result["timedOut"] == true
+                            || result["cancelled"] == true
+                            || !result["error"].is_null()
                     }
                     _ => false,
                 },
@@ -3999,7 +4160,10 @@ impl FileToolDispatcherV1 {
             .map_err(|error| error.to_string())
     }
 
-    fn api_key(
+    /// The one materialized credential field of this invocation, when the
+    /// frozen adapter redeems one. Web search calls it an API key and the
+    /// Telegram notifier a bot token; the lease mechanics are identical.
+    fn credential_text(
         &self,
         materialized: &Option<aworkit_capability_host::SecretMaterializationV1>,
     ) -> Result<Option<Zeroizing<String>>, String> {
@@ -4068,23 +4232,23 @@ impl FileToolDispatcherV1 {
             .records
             .question_answer(origin.as_str())
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| {
-                format!("MCP continuation for '{tool_name}' has no recorded answer")
-            })?;
+            .ok_or_else(|| format!("MCP continuation for '{tool_name}' has no recorded answer"))?;
         let answer: question::QuestionAnswerV1 =
             serde_json::from_value(recorded).map_err(|error| error.to_string())?;
         let mut responses = BTreeMap::new();
         for request in &pending.requests {
             let response = match (request.kind, request.field.as_ref()) {
-                (McpInputKindV1::Elicitation, Some(field)) if !answer.cancelled => {
-                    match answer.option_id.clone().or_else(|| answer.free_text.clone()) {
-                        Some(value) => json!({
-                            "action": "accept",
-                            "content": { (field.clone()): value },
-                        }),
-                        None => json!({"action": "cancel"}),
-                    }
-                }
+                (McpInputKindV1::Elicitation, Some(field)) if !answer.cancelled => match answer
+                    .option_id
+                    .clone()
+                    .or_else(|| answer.free_text.clone())
+                {
+                    Some(value) => json!({
+                        "action": "accept",
+                        "content": { (field.clone()): value },
+                    }),
+                    None => json!({"action": "cancel"}),
+                },
                 // Every other request kind stays a refusal: the user cannot be
                 // asked something this surface cannot render.
                 _ => json!({"action": "cancel"}),
@@ -4207,7 +4371,6 @@ impl FileToolDispatcherV1 {
             )),
         }
     }
-
 }
 fn shell_program() -> Result<PathBuf, String> {
     #[cfg(windows)]
@@ -4573,16 +4736,19 @@ impl ToolRecordStore {
         proposal_id: &StableId,
     ) -> Result<Option<ToolInvocationRecordV1>, WorkflowPipelineError> {
         self.events_matching("pipeline.tool-invocation-prepared", |record| {
-            record.pointer("/proposal/proposal_id").and_then(Value::as_str) == Some(proposal_id.as_str())
+            record
+                .pointer("/proposal/proposal_id")
+                .and_then(Value::as_str)
+                == Some(proposal_id.as_str())
         })?
-            .into_iter()
-            .map(|value| serde_json::from_value(value).map_err(json_error))
-            .collect::<Result<Vec<ToolInvocationRecordV1>, _>>()
-            .map(|records| {
-                records
-                    .into_iter()
-                    .find(|record| &record.proposal.proposal_id == proposal_id)
-            })
+        .into_iter()
+        .map(|value| serde_json::from_value(value).map_err(json_error))
+        .collect::<Result<Vec<ToolInvocationRecordV1>, _>>()
+        .map(|records| {
+            records
+                .into_iter()
+                .find(|record| &record.proposal.proposal_id == proposal_id)
+        })
     }
 
     fn invocation_for_dispatch(
@@ -4596,15 +4762,17 @@ impl ToolRecordStore {
         &self,
         invocation_id: &StableId,
     ) -> Result<Option<ToolOutcomeRecordV1>, WorkflowPipelineError> {
-        self.events_matching("pipeline.tool-outcome", |record| record["invocationId"] == invocation_id.as_str())?
-            .into_iter()
-            .map(|value| serde_json::from_value(value).map_err(json_error))
-            .collect::<Result<Vec<ToolOutcomeRecordV1>, _>>()
-            .map(|records| {
-                records
-                    .into_iter()
-                    .find(|record| &record.invocation_id == invocation_id)
-            })
+        self.events_matching("pipeline.tool-outcome", |record| {
+            record["invocationId"] == invocation_id.as_str()
+        })?
+        .into_iter()
+        .map(|value| serde_json::from_value(value).map_err(json_error))
+        .collect::<Result<Vec<ToolOutcomeRecordV1>, _>>()
+        .map(|records| {
+            records
+                .into_iter()
+                .find(|record| &record.invocation_id == invocation_id)
+        })
     }
 
     fn events(&self, kind: &str) -> Result<Vec<Value>, WorkflowPipelineError> {
@@ -4619,42 +4787,60 @@ impl ToolRecordStore {
         run_id: &StableId,
         path: &str,
     ) -> Result<Option<FileObservationV1>, WorkflowPipelineError> {
-        let mut observations = self.cache.recent(
-            &self.store,
-            TOOL_RECORD_CHAT_ID,
-            STORE_BRANCH_ID,
-            "pipeline.tool-outcome",
-            1,
-            |event| {
-                let record = event.payload.get("record")?;
-                if record["runId"] != run_id.as_str() {
-                    return None;
-                }
-                let recorded = record
-                    .get("resolvedPath")
-                    .and_then(Value::as_str)
-                    .or_else(|| record.get("path").and_then(Value::as_str))?;
-                if recorded != path {
-                    return None;
-                }
-                let content_hash = record["result"]["contentHash"].as_str()?;
-                Some(FileObservationV1 {
-                    content_hash: content_hash.to_owned(),
-                    bytes: record["result"]["bytes"]
-                        .as_u64()
-                        .or_else(|| record["result"]["bytesWritten"].as_u64()),
-                })
-            },
-        )
-        .map_err(WorkflowPipelineError::Store)?;
+        let mut observations = self
+            .cache
+            .recent(
+                &self.store,
+                TOOL_RECORD_CHAT_ID,
+                STORE_BRANCH_ID,
+                "pipeline.tool-outcome",
+                1,
+                |event| {
+                    let record = event.payload.get("record")?;
+                    if record["runId"] != run_id.as_str() {
+                        return None;
+                    }
+                    let recorded = record
+                        .get("resolvedPath")
+                        .and_then(Value::as_str)
+                        .or_else(|| record.get("path").and_then(Value::as_str))?;
+                    if recorded != path {
+                        return None;
+                    }
+                    let content_hash = record["result"]["contentHash"].as_str()?;
+                    Some(FileObservationV1 {
+                        content_hash: content_hash.to_owned(),
+                        bytes: record["result"]["bytes"]
+                            .as_u64()
+                            .or_else(|| record["result"]["bytesWritten"].as_u64()),
+                    })
+                },
+            )
+            .map_err(WorkflowPipelineError::Store)?;
         Ok(observations.pop())
     }
 
     /// Borrow the cached kind index and clone only selected records.
-    fn events_matching(&self, kind: &str, predicate: impl Fn(&Value) -> bool) -> Result<Vec<Value>, WorkflowPipelineError> {
-        self.cache.select(&self.store, TOOL_RECORD_CHAT_ID, STORE_BRANCH_ID, Some(kind), |event| {
-            event.payload.get("record").filter(|record| predicate(record)).cloned()
-        }).map_err(WorkflowPipelineError::Store)
+    fn events_matching(
+        &self,
+        kind: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, WorkflowPipelineError> {
+        self.cache
+            .select(
+                &self.store,
+                TOOL_RECORD_CHAT_ID,
+                STORE_BRANCH_ID,
+                Some(kind),
+                |event| {
+                    event
+                        .payload
+                        .get("record")
+                        .filter(|record| predicate(record))
+                        .cloned()
+                },
+            )
+            .map_err(WorkflowPipelineError::Store)
     }
 
     fn append(
@@ -4730,7 +4916,9 @@ fn validate_call_arguments(
     binding: &StoredFileToolBindingV1,
     arguments: &Value,
 ) -> Result<(), WorkflowPipelineError> {
-    if let StoredFileToolLimitV1::Job { operation } = &binding.limit { return jobs::validate(operation, arguments); }
+    if let StoredFileToolLimitV1::Job { operation } = &binding.limit {
+        return jobs::validate(operation, arguments);
+    }
     let object = arguments
         .as_object()
         .ok_or_else(|| invalid_tool("tool arguments must be an object"))?;
@@ -4776,6 +4964,7 @@ fn validate_call_arguments(
         StoredFileToolLimitV1::Browse => BTreeSet::from(["prompt", "kind", "title"]),
         StoredFileToolLimitV1::Goal => BTreeSet::from(["operation", "goal", "note"]),
         StoredFileToolLimitV1::WebSearch { .. } => BTreeSet::from(["query", "limit", "freshness"]),
+        StoredFileToolLimitV1::TelegramNotify { .. } => BTreeSet::from(["message", "severity"]),
         StoredFileToolLimitV1::WebFetch { .. }
             if binding.capability_id == WEB_EXTRACT_CAPABILITY_ID =>
         {
@@ -4787,9 +4976,14 @@ fn validate_call_arguments(
         StoredFileToolLimitV1::ExternalAgent { .. } => {
             BTreeSet::from(["task", "model", "reasoningEffort", "runInBackground"])
         }
-        StoredFileToolLimitV1::Subagent { inherit_parent_tools: true, .. } => BTreeSet::from(["task", "context", "readOnly", "runInBackground"]),
+        StoredFileToolLimitV1::Subagent {
+            inherit_parent_tools: true,
+            ..
+        } => BTreeSet::from(["task", "context", "readOnly", "runInBackground"]),
         StoredFileToolLimitV1::Subagent { .. } => BTreeSet::from(["task", "context"]),
-        StoredFileToolLimitV1::SubagentFork { .. } => BTreeSet::from(["task", "context", "readOnly", "runInBackground"]),
+        StoredFileToolLimitV1::SubagentFork { .. } => {
+            BTreeSet::from(["task", "context", "readOnly", "runInBackground"])
+        }
         StoredFileToolLimitV1::SubagentControl { operation, .. } => match operation.as_str() {
             "list" => BTreeSet::new(),
             "message" => BTreeSet::from(["childId", "message", "runInBackground"]),
@@ -4849,6 +5043,11 @@ fn validate_call_arguments(
             // Hermes exposes `limit` as an optional call-level request. The
             // frozen Settings maximum remains the hard authority ceiling.
             observed_keys.is_subset(&expected_keys) && observed_keys.contains("query")
+        }
+        StoredFileToolLimitV1::TelegramNotify { .. } => {
+            // The text is required; the severity label is optional and defaults
+            // to info. The recipient is never an argument.
+            observed_keys.is_subset(&expected_keys) && observed_keys.contains("message")
         }
         StoredFileToolLimitV1::Read { .. } => {
             // `offset` and `limit` page a large file; the path is required and
@@ -5101,6 +5300,9 @@ fn validate_call_arguments(
                     .ok_or_else(|| invalid_tool("web fetch url is empty or oversized"))?;
             }
         }
+        StoredFileToolLimitV1::TelegramNotify { .. } => {
+            telegram_notify_text(arguments).map_err(|error| invalid_tool(&error))?;
+        }
         StoredFileToolLimitV1::ExternalAgent { .. } => {
             object
                 .get("task")
@@ -5135,7 +5337,9 @@ fn validate_call_arguments(
                 .get("runInBackground")
                 .is_some_and(|value| !value.is_boolean())
             {
-                return Err(invalid_tool("external delegation runInBackground must be boolean"));
+                return Err(invalid_tool(
+                    "external delegation runInBackground must be boolean",
+                ));
             }
         }
         StoredFileToolLimitV1::Subagent { .. } | StoredFileToolLimitV1::SubagentFork { .. } => {
@@ -5296,10 +5500,11 @@ fn validate_comfyui_authoring_arguments(
                     "ComfyUI node search must be a string of at most 4096 bytes",
                 ));
             }
-            if object
-                .get("limit")
-                .is_some_and(|value| value.as_u64().is_none_or(|limit| !(1..=200).contains(&limit)))
-            {
+            if object.get("limit").is_some_and(|value| {
+                value
+                    .as_u64()
+                    .is_none_or(|limit| !(1..=200).contains(&limit))
+            }) {
                 return Err(invalid_tool(
                     "ComfyUI node limit must be an integer from 1 through 200",
                 ));
@@ -5310,7 +5515,9 @@ fn validate_comfyui_authoring_arguments(
             if let Some(workflow) = object.get("workflow") {
                 workflow
                     .as_str()
-                    .filter(|value| !value.is_empty() && value.len() <= 128 && !value.contains('\0'))
+                    .filter(|value| {
+                        !value.is_empty() && value.len() <= 128 && !value.contains('\0')
+                    })
                     .ok_or_else(|| invalid_tool("ComfyUI workflow id must be a bounded string"))?;
             }
         }
@@ -5345,11 +5552,150 @@ fn freeze_web_search_configuration(
     Ok(configuration)
 }
 
+/// A Telegram chat id is a signed decimal integer. Bounding its shape here keeps
+/// a malformed Settings value from ever reaching the Bot API path.
+fn valid_telegram_chat_id(chat_id: &str) -> bool {
+    let digits = chat_id.strip_prefix('-').unwrap_or(chat_id);
+    !digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Reads the one authority-bearing value of a frozen notification binding.
+///
+/// The chat id is frozen into the tool configuration at freeze time and is the
+/// only recipient this capability can ever address; the model's arguments never
+/// contribute to it.
+fn freeze_telegram_notify_chat_id(configuration: &Value) -> Result<String, WorkflowPipelineError> {
+    let object = configuration
+        .as_object()
+        .ok_or_else(|| invalid_tool("Telegram notification configuration must be an object"))?;
+    // An empty configuration means the tool exists in Settings but no bot is
+    // paired yet. It freezes as an unconfigured capability whose call refuses
+    // with the setting to fix, instead of making the whole workflow unusable.
+    if object.is_empty() {
+        return Ok(String::new());
+    }
+    if object.len() != 1 {
+        return Err(invalid_tool(
+            "Telegram notification configuration accepts exactly the paired notification chat id",
+        ));
+    }
+    let chat_id = object
+        .get("chatId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|chat_id| valid_telegram_chat_id(chat_id))
+        .ok_or_else(|| {
+            invalid_tool(
+                "Telegram notification requires the numeric notification chat paired in Settings → Telegram",
+            )
+        })?;
+    Ok(chat_id.to_owned())
+}
+
+/// Freezes the system bot's recipient and token binding into the notify tool's
+/// Settings snapshot.
+///
+/// This is the one place the contract is checked, so a disabled, unpaired or
+/// tokenless Telegram refuses the tool with the exact Settings name to fix
+/// instead of offering a capability that cannot deliver. The secret itself is
+/// never copied here: the binding is only a reference, and the token is
+/// materialized per invocation through the credential vault.
+pub(crate) fn freeze_telegram_notify_settings(
+    tool: &mut super::settings_v2::BuiltInToolConfigurationV2,
+    telegram: &super::settings_v2::TelegramConfigurationV2,
+) -> Result<(), String> {
+    if !telegram.enabled {
+        return Err(
+            "Telegram is disabled; enable it in Settings → Telegram and pair your account".into(),
+        );
+    }
+    let credential_ref = telegram
+        .credential_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|reference| !reference.is_empty())
+        .ok_or_else(|| "Telegram has no bot token; store one in Settings → Telegram".to_owned())?;
+    let paired = telegram
+        .paired_user_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|user| !user.is_empty());
+    if !paired {
+        return Err(
+            "Telegram is not paired; pair your Telegram account in Settings → Telegram".into(),
+        );
+    }
+    let chat_id = telegram
+        .notification_chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|chat_id| valid_telegram_chat_id(chat_id))
+        .ok_or_else(|| {
+            "Telegram has no notification chat; pair your Telegram account in Settings → Telegram"
+                .to_owned()
+        })?;
+    tool.configuration
+        .insert("chatId".into(), Value::String(chat_id.to_owned()));
+    tool.credential_bindings = vec![super::settings_v2::NamedCredentialBindingV2 {
+        name: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned(),
+        credential_ref: credential_ref.to_owned(),
+        field: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned(),
+    }];
+    Ok(())
+}
+
+/// Builds the exact text one notification call sends.
+///
+/// Validation and dispatch share this function, so the bound the model is
+/// refused on is exactly the bound that would be sent: a message that leaves an
+/// urgent prefix no room is a recoverable tool error, never a silent truncation.
+fn telegram_notify_text(arguments: &Value) -> Result<String, String> {
+    let message = arguments
+        .get("message")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "telegram message must be text".to_owned())?;
+    let characters = message.chars().count();
+    if characters == 0
+        || characters > MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS
+        || message.trim().is_empty()
+        || message.contains('\0')
+    {
+        return Err(format!(
+            "telegram message must be from 1 through {MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS} characters of text"
+        ));
+    }
+    let urgent = match arguments.get("severity") {
+        None => false,
+        Some(Value::String(severity)) if severity == "info" || severity == "warning" => false,
+        Some(Value::String(severity)) if severity == "urgent" => true,
+        Some(_) => return Err("telegram severity must be info, warning, or urgent".to_owned()),
+    };
+    let text = if urgent {
+        format!("⚠️ {message}")
+    } else {
+        message.to_owned()
+    };
+    if telegram_utf16_len(&text) > MAX_MESSAGE_UNITS {
+        return Err(format!(
+            "telegram message exceeds the {MAX_MESSAGE_UNITS} character message limit once the urgent marker is added; shorten it"
+        ));
+    }
+    Ok(text)
+}
+
 fn freeze_tool_secret(
     requested: &WorkflowToolBindingV1,
     limit: &StoredFileToolLimitV1,
 ) -> Result<Option<StoredToolSecretBindingV1>, WorkflowPipelineError> {
-    let accepts_secret = matches!(limit, StoredFileToolLimitV1::WebSearch { .. });
+    // An unconfigured Telegram notifier has no recipient to protect and no
+    // token to lease; its call refuses until Settings pairs a bot.
+    if matches!(limit, StoredFileToolLimitV1::TelegramNotify { chat_id } if chat_id.is_empty()) {
+        return Ok(None);
+    }
+    let accepts_secret = matches!(
+        limit,
+        StoredFileToolLimitV1::WebSearch { .. } | StoredFileToolLimitV1::TelegramNotify { .. }
+    );
     if !accepts_secret && !requested.credential_bindings.is_empty() {
         return Err(invalid_tool(
             "the selected built-in adapter does not accept credential bindings",
@@ -5357,7 +5703,7 @@ fn freeze_tool_secret(
     }
     if requested.credential_bindings.len() > 1 {
         return Err(invalid_tool(
-            "web search accepts at most one credential binding",
+            "the selected built-in adapter accepts at most one credential binding",
         ));
     }
     let Some(binding) = requested.credential_bindings.first() else {
@@ -5367,19 +5713,37 @@ fn freeze_tool_secret(
                 "the selected paid web-search provider requires one api_key credential binding",
             ));
         }
+        if matches!(limit, StoredFileToolLimitV1::TelegramNotify { .. }) {
+            return Err(invalid_tool(
+                "the Telegram notifier requires one token credential binding",
+            ));
+        }
         return Ok(None);
     };
-    let StoredFileToolLimitV1::WebSearch { configuration } = limit else {
-        return Err(invalid_tool("unexpected tool credential binding"));
-    };
-    if web_search_forbids_key(configuration)
-        || binding.name != "api_key"
-        || binding.revision == 0
-        || !binding.field_names.contains(&binding.field)
-    {
-        return Err(invalid_tool(
-            "web-search credential metadata does not match the frozen adapter contract",
-        ));
+    match limit {
+        StoredFileToolLimitV1::WebSearch { configuration } => {
+            if web_search_forbids_key(configuration)
+                || binding.name != WEB_SEARCH_API_KEY_SECRET_SLOT
+                || binding.revision == 0
+                || !binding.field_names.contains(&binding.field)
+            {
+                return Err(invalid_tool(
+                    "web-search credential metadata does not match the frozen adapter contract",
+                ));
+            }
+        }
+        StoredFileToolLimitV1::TelegramNotify { .. } => {
+            if binding.name != TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT
+                || binding.field != TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT
+                || binding.revision == 0
+                || !binding.field_names.contains(&binding.field)
+            {
+                return Err(invalid_tool(
+                    "Telegram notification credential metadata does not match the frozen adapter contract",
+                ));
+            }
+        }
+        _ => return Err(invalid_tool("unexpected tool credential binding")),
     }
     Ok(Some(StoredToolSecretBindingV1 {
         name: binding.name.clone(),
@@ -5656,6 +6020,7 @@ fn scope_for(capability_id: &str) -> &'static str {
         WEB_SEARCH_CAPABILITY_ID => WEB_SEARCH_SCOPE,
         WEB_FETCH_CAPABILITY_ID => WEB_FETCH_SCOPE,
         WEB_EXTRACT_CAPABILITY_ID => WEB_EXTRACT_SCOPE,
+        TELEGRAM_NOTIFY_CAPABILITY_ID => TELEGRAM_NOTIFY_SCOPE,
         SUBAGENT_CAPABILITY_ID => SUBAGENT_SCOPE,
         id if is_external_agent_tool(id) => SUBAGENT_EXTERNAL_SCOPE,
         id if is_subagent_tool(id) => SUBAGENT_SCOPE,
@@ -5970,7 +6335,14 @@ mod tests {
             .cloned()
             .expect("manifest binding");
         let record = authority
-            .prepare_invocation_record(outer_invocation_id, 1, call, binding, manifest_binding, None)
+            .prepare_invocation_record(
+                outer_invocation_id,
+                1,
+                call,
+                binding,
+                manifest_binding,
+                None,
+            )
             .expect("invocation record");
         let proposal_id = record.proposal.proposal_id.clone();
         authority
@@ -6143,7 +6515,13 @@ mod tests {
                 .expect("sibling pending outcome")
                 .is_none()
         );
-        assert!(runtime.ledger.settlement(&pending_a).expect("sibling settlement").is_none());
+        assert!(
+            runtime
+                .ledger
+                .settlement(&pending_a)
+                .expect("sibling settlement")
+                .is_none()
+        );
 
         let settled_a = authority_a
             .invoke_v1(&outer_a, 1, &call_a, &CancellationToken::default())
@@ -6234,11 +6612,14 @@ mod tests {
         )
         .expect("branch switch");
         let broker = DurableInvocationBroker::new(runtime.ledger.clone(), TOOL_APPROVAL_TTL_MILLIS);
-        let _ = broker.deliver_pending_dispatch_for(&pending_c, &FileToolHostPortV1 {
-            runtime: runtime.clone(),
-            context: authority_c.context.clone(),
-            run_events: authority_c.run_events.clone(),
-        });
+        let _ = broker.deliver_pending_dispatch_for(
+            &pending_c,
+            &FileToolHostPortV1 {
+                runtime: runtime.clone(),
+                context: authority_c.context.clone(),
+                run_events: authority_c.run_events.clone(),
+            },
+        );
         assert!(
             runtime
                 .ledger
@@ -6421,6 +6802,245 @@ mod tests {
         );
     }
 
+    /// One frozen notifier binding with the token lease a real Chat freeze
+    /// produces, so argument validation can be exercised without a socket.
+    fn telegram_notify_binding(configuration: Value) -> StoredFileToolBindingV1 {
+        freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
+            options: Default::default(),
+            capability_id: TELEGRAM_NOTIFY_CAPABILITY_ID.into(),
+            configuration,
+            credential_bindings: vec![WorkflowToolCredentialBindingV1 {
+                name: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.into(),
+                credential_ref: stable("credential.telegram-test").expect("credential ID"),
+                field: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.into(),
+                field_names: BTreeSet::from([TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned()]),
+                revision: 1,
+            }],
+            definition: None,
+        }])
+        .expect("telegram notify binding")
+        .remove(0)
+    }
+
+    #[test]
+    fn telegram_notify_freezes_only_the_paired_chat_and_the_token_lease() {
+        let binding = telegram_notify_binding(json!({"chatId":"-1001234567890"}));
+        assert_eq!(binding.capability_id, TELEGRAM_NOTIFY_CAPABILITY_ID);
+        assert_eq!(binding.provider_name, TELEGRAM_NOTIFY_PROVIDER_NAME);
+        assert_eq!(
+            binding.limit,
+            StoredFileToolLimitV1::TelegramNotify {
+                chat_id: "-1001234567890".into()
+            }
+        );
+        assert!(
+            !binding.requires_approval,
+            "a notification is auto-approved"
+        );
+        let secret = binding.secret.as_ref().expect("frozen token lease");
+        assert_eq!(secret.field, TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT);
+        assert_eq!(secret.revision, 1);
+
+        let descriptor = file_tool_descriptors()
+            .expect("descriptors")
+            .remove(TELEGRAM_NOTIFY_CAPABILITY_ID)
+            .expect("telegram notify descriptor");
+        assert_eq!(descriptor.kind, CapabilityKind::Notify);
+        assert_eq!(descriptor.side_effect, SideEffectClass::NonIdempotent);
+        assert_eq!(
+            descriptor.allowed_scopes,
+            vec![TELEGRAM_NOTIFY_SCOPE.to_owned()]
+        );
+        assert_eq!(
+            descriptor.secret_slots,
+            vec![TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned()]
+        );
+        assert!(!descriptor.requires_workspace);
+    }
+
+    #[test]
+    fn an_unconfigured_notifier_freezes_without_a_recipient() {
+        let frozen = freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
+            options: Default::default(),
+            capability_id: TELEGRAM_NOTIFY_CAPABILITY_ID.into(),
+            configuration: json!({}),
+            credential_bindings: vec![],
+            definition: None,
+        }])
+        .expect("an unconfigured notifier still freezes");
+        assert!(matches!(
+            &frozen[0].limit,
+            StoredFileToolLimitV1::TelegramNotify { chat_id } if chat_id.is_empty()
+        ));
+    }
+
+    #[test]
+    fn telegram_notify_freezes_only_a_numeric_paired_chat() {
+        for invalid in [
+            json!({"chatId":"@"}),
+            json!({"chatId":"12a"}),
+            json!({"chatId":""}),
+            json!({"chatId":1234}),
+            json!({"chatId":"1","chatLabel":"Timo"}),
+        ] {
+            assert!(
+                freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
+                    options: Default::default(),
+                    capability_id: TELEGRAM_NOTIFY_CAPABILITY_ID.into(),
+                    configuration: invalid.clone(),
+                    credential_bindings: vec![WorkflowToolCredentialBindingV1 {
+                        name: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.into(),
+                        credential_ref: stable("credential.telegram-test").expect("credential ID"),
+                        field: TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.into(),
+                        field_names: BTreeSet::from([TELEGRAM_NOTIFY_TOKEN_SECRET_SLOT.to_owned()]),
+                        revision: 1,
+                    }],
+                    definition: None,
+                }])
+                .is_err(),
+                "{invalid} must be refused"
+            );
+        }
+        // Without a token lease the notifier would only fail later; refuse it
+        // at freeze and keep the model from seeing a capability that cannot send.
+        let error = freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
+            options: Default::default(),
+            capability_id: TELEGRAM_NOTIFY_CAPABILITY_ID.into(),
+            configuration: json!({"chatId":"42"}),
+            credential_bindings: Vec::new(),
+            definition: None,
+        }])
+        .expect_err("a token lease is required");
+        assert!(
+            error.to_string().contains("token credential binding"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn telegram_notify_accepts_one_bounded_message_and_a_severity() {
+        let binding = telegram_notify_binding(json!({"chatId":"42"}));
+        for valid in [
+            json!({"message":"Resident stopped"}),
+            json!({"message":"Resident stopped","severity":"info"}),
+            json!({"message":"Resident stopped","severity":"warning"}),
+            json!({"message":"Resident stopped","severity":"urgent"}),
+            json!({"message":"x".repeat(MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS)}),
+        ] {
+            validate_call_arguments(&binding, &valid)
+                .unwrap_or_else(|error| panic!("{valid} must be accepted: {error}"));
+        }
+        for invalid in [
+            // Missing text.
+            json!({}),
+            // Empty or whitespace-only text.
+            json!({"message":""}),
+            json!({"message":"   "}),
+            // Over the 4000-character bound.
+            json!({"message":"x".repeat(MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS + 1)}),
+            // A severity the contract does not define.
+            json!({"message":"hi","severity":"loud"}),
+            // The model may never choose the recipient.
+            json!({"message":"hi","chatId":"42"}),
+            json!({"message":"hi","chat_id":"42"}),
+            // Unknown arguments fail closed.
+            json!({"message":"hi","unexpected":true}),
+        ] {
+            assert!(
+                validate_call_arguments(&binding, &invalid).is_err(),
+                "{invalid} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn telegram_notify_urgent_prefixes_the_exact_sent_text() {
+        assert_eq!(
+            telegram_notify_text(&json!({"message":"Disk almost full"})).unwrap(),
+            "Disk almost full"
+        );
+        assert_eq!(
+            telegram_notify_text(&json!({"message":"Disk almost full","severity":"warning"}))
+                .unwrap(),
+            "Disk almost full"
+        );
+        assert_eq!(
+            telegram_notify_text(&json!({"message":"Disk almost full","severity":"urgent"}))
+                .unwrap(),
+            "⚠️ Disk almost full"
+        );
+        // The urgent marker still has to fit Telegram's own message bound.
+        assert!(
+            telegram_notify_text(&json!({
+                "message":"😀".repeat(MAXIMUM_TELEGRAM_MESSAGE_CHARACTERS),
+                "severity":"urgent"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn telegram_notify_freezes_settings_and_refuses_a_disabled_or_unpaired_bot() {
+        let tool = || {
+            super::super::tool_registry::native_defaults()
+                .into_iter()
+                .find(|tool| tool.id == TELEGRAM_NOTIFY_CAPABILITY_ID)
+                .expect("installed notify tool")
+        };
+        let ready = |telegram: &mut super::super::settings_v2::TelegramConfigurationV2| {
+            telegram.credential_ref = Some("credential.telegram".into());
+            telegram.paired_user_id = Some("424242".into());
+            telegram.notification_chat_id = Some("424242".into());
+        };
+
+        let mut disabled = super::super::settings_v2::TelegramConfigurationV2::default();
+        ready(&mut disabled);
+        disabled.enabled = false;
+        let error = freeze_telegram_notify_settings(&mut tool(), &disabled)
+            .expect_err("a disabled bot cannot notify");
+        assert!(error.contains("Settings → Telegram"), "{error}");
+        assert!(error.contains("disabled"), "{error}");
+
+        let mut tokenless = super::super::settings_v2::TelegramConfigurationV2 {
+            enabled: true,
+            ..Default::default()
+        };
+        ready(&mut tokenless);
+        tokenless.credential_ref = None;
+        let error = freeze_telegram_notify_settings(&mut tool(), &tokenless)
+            .expect_err("a bot without a token cannot notify");
+        assert!(error.contains("Settings → Telegram"), "{error}");
+        assert!(error.contains("bot token"), "{error}");
+
+        let mut unpaired = super::super::settings_v2::TelegramConfigurationV2 {
+            enabled: true,
+            ..Default::default()
+        };
+        ready(&mut unpaired);
+        unpaired.paired_user_id = None;
+        unpaired.notification_chat_id = None;
+        let error = freeze_telegram_notify_settings(&mut tool(), &unpaired)
+            .expect_err("an unpaired bot cannot notify");
+        assert!(error.contains("Settings → Telegram"), "{error}");
+        assert!(error.contains("not paired"), "{error}");
+
+        let mut ready_bot = super::super::settings_v2::TelegramConfigurationV2 {
+            enabled: true,
+            ..Default::default()
+        };
+        ready(&mut ready_bot);
+        let mut tool = tool();
+        freeze_telegram_notify_settings(&mut tool, &ready_bot).expect("ready bot freezes");
+        assert_eq!(tool.configuration["chatId"], json!("424242"));
+        assert_eq!(tool.credential_bindings.len(), 1);
+        assert_eq!(tool.credential_bindings[0].name, "token");
+        assert_eq!(tool.credential_bindings[0].field, "token");
+        assert_eq!(
+            tool.credential_bindings[0].credential_ref,
+            "credential.telegram"
+        );
+    }
+
     #[test]
     fn web_extract_contract_accepts_multiple_urls_and_keeps_web_fetch_legacy_shape() {
         let configuration = json!({
@@ -6534,7 +7154,11 @@ mod tests {
         let stored = serde_json::to_value(&binding).unwrap();
         assert!(stored["limit"].get("inherit_parent_tools").is_none());
         let restored: StoredFileToolBindingV1 = serde_json::from_value(stored.clone()).unwrap();
-        assert_eq!(serde_json::to_value(restored).unwrap(), stored, "old frozen authority must not change on reload");
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            stored,
+            "old frozen authority must not change on reload"
+        );
         assert!(matches!(
             freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
                 options: Default::default(),

@@ -1,0 +1,51 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-local-store/src/database.rs\",\"crates/aworkit-local-store/src/residents/model.rs\",\"crates/aworkit-local-store/src/residents/resident.rs\",\"crates/aworkit-local-store/src/residents/tests.rs\",\"crates/aworkit-local-store/src/lib.rs\",\"crates/aworkit-capability-host/src/lib.rs\",\"crates/aworkit-capability-host/src/registry.rs\",\"crates/aworkit-protocol/src/extension.rs\",\"desktop/tool-plugins/aworkit-native/tool-plugin.json\",\"desktop/src-tauri/src/runtime/settings_v2.rs\",\"desktop/src-tauri/src/runtime/tool_loop.rs\",\"desktop/src-tauri/src/runtime/tool_registry/tests.rs\",\"desktop/src-tauri/src/runtime/resident/pass.rs\",\"desktop/src-tauri/src/runtime/resident/commands.rs\",\"desktop/src-tauri/src/runtime/resident/supervisor.rs\",\"desktop/src-tauri/src/runtime/resident/mod.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime/service/concurrent.rs\",\"desktop/src-tauri/src/runtime.rs\",\"desktop/src-tauri/src/main.rs\",\"desktop/src-tauri/src/desktop_bootstrap.rs\",\"desktop/src/workbench/configuration.ts\",\"desktop/src/workbench/settings-v2/settingsDraft.ts\",\"desktop/src/workbench/SettingsScreen.tsx\",\"desktop/src/workbench/settingsV2Port.ts\",\"desktop/src/chat/ResidentPanel.tsx\",\"desktop/src/chat/resident.ts\",\"desktop/src/chat/types.ts\",\"desktop/src/chat/corePort.ts\",\"desktop/src/chat/ChatWorkspaceScreen.tsx\",\"desktop/src/chat/toolCallPresentation.ts\",\"desktop/skills/aworkit-chat-storage/references/schema.md\",\"desktop/user_help/features.md\",\"desktop/user_help/tools.md\"]",
+    "completed_at": "2026-12-07 11:38:47",
+    "completion_memo": {
+      "lines": [
+        "Implemented the whole Telegram integration specified in aworkit.telegram-integration; the deltas and v1 boundaries are recorded in aworkit.telegram-implementation.\n",
+        "\n",
+        "Delivered: (1) system bot in Settings with a write-only vault token, getMe verification, per-bot /start pairing, status and a test message; (2) a durable delivery queue drained by one paced worker with 429 retry_after, bounded backoff, redaction, 4096-unit splitting and fence rebalancing; (3) the auto-approved one-way tool.telegram.notify whose recipient is frozen from Settings and whose token is a credential lease, refusing visibly when unconfigured; (4) Resident failure and budget-pause alerts, with the Resident's own bot winning over the system bot; (5) one poller per enabled Resident bot, reconciled every eighth supervisor tick, with persisted offset, paired-user allowlist, /start /status /pause /resume /help and update_id idempotency through the existing queue admission; (6) settled answers and pause notices delivered to the originating chat after a typing indicator; (7) inbound photos downloaded under the 20 MiB cap, validated through the chat image store, attached to the pass through the existing attachments field, and refused with a stated reason when the workflow model lacks the vision capability; (8) schema v7 with telegram_delivery, telegram_poll_state and five Resident Telegram columns.\n",
+        "\n",
+        "Verification: cargo test -p aworkit-local-store (green), cargo test -p aworkit-capability-host --lib (228 passed), cargo test --lib in desktop/src-tauri (887 passed, 0 failed), npx tsc --noEmit (clean), npx vitest run src/workbench src/chat (807 passed). No test contacts Telegram.\n",
+        "\n",
+        "Remaining manual step: a live smoke test needs a dedicated bot token from @BotFather. The Hermes bot already on this machine cannot be reused because Telegram allows one getUpdates consumer per token and Aworkit pointing at it would break Hermes' polling (409 Conflict). The Settings → Telegram \"Send test message\" button is the smoke test once a token and pairing exist.\n",
+        "\n",
+        "Known v1 boundaries, recorded in the design: outbound text only (no outbound photos or streaming edits), albums admitted as separate prompts, no voice/STT, one bot per Resident."
+      ]
+    },
+    "confirmation_commit_id": null,
+    "confirmed_at": null,
+    "created_at": "2026-12-07 10:54:57",
+    "created_files": "[\"crates/aworkit-capability-host/src/telegram/mod.rs\",\"crates/aworkit-capability-host/src/telegram/api.rs\",\"crates/aworkit-capability-host/src/telegram/types.rs\",\"crates/aworkit-capability-host/src/telegram/split.rs\",\"crates/aworkit-capability-host/src/telegram/pacing.rs\",\"crates/aworkit-capability-host/src/telegram/redact.rs\",\"desktop/src-tauri/src/runtime/telegram/mod.rs\",\"desktop/src-tauri/src/runtime/telegram/delivery.rs\",\"desktop/src-tauri/src/runtime/telegram/poller.rs\",\"desktop/src-tauri/src/runtime/service/telegram.rs\",\"desktop/src/workbench/settings-v2/TelegramSection.tsx\",\"desktop/src/workbench/settings-v2/TelegramSection.test.tsx\",\"desktop/src/workbench/settings-v2/telegramPort.ts\",\"desktop/src/workbench/settings-v2/useTelegramBot.ts\",\"desktop/user_help/telegram.md\"]",
+    "description": {
+      "lines": [
+        "Implement the Telegram integration specified in markdown:aworkit.telegram-integration.\n",
+        "\n",
+        "Scope (all phases required, this is one long task):\n",
+        "1. System bot in Settings: enable, write-only token in the credential vault, Verify via getMe, verified @username, one-time /start pairing, Send test message.\n",
+        "2. Delivery queue: durable rows, one worker thread, per-chat pacing ~1/s and global ~30/s, 4096-char splitting on paragraph/code-fence boundaries, 1024-char captions, 429 retry_after honoured, bounded backoff, redacted errors, restart-safe.\n",
+        "3. notify tool: capability tool.telegram.notify, provider name notify, schema {message, severity}, adapter adapter.telegram.notify, scope telegram.notify, external side effect, auto approval, wired through descriptor, freeze, executor, OpenAI/Anthropic/Gemini mappings and the workflow editor tool picker. Refuses visibly when the system bot is disabled or unpaired.\n",
+        "4. Resident failure/pause alerts: a paused Resident with a bot sends to its own chat; an unbound Resident falls back to the system bot; no duplicate delivery.\n",
+        "5. Resident bot: one long poller per enabled Resident bot, reconciled by the supervisor tick, persisted offset, pairing and allowlist (paired user only), commands /start /status /pause /resume /help, every other message admitted through ResidentStore::admit with origin telegram and update_id idempotency.\n",
+        "6. Outbound Resident replies: a settled pass posts its final result once, after a typing indicator, to the chat that produced the pass or the paired chat; failures and pauses post their reason and the command that lifts them.\n",
+        "7. Inbound photos: getFile, 20 MB cap, validate real bytes through the chat image pipeline, content-addressed blob, attachments carried on the queue row and filled into synthesize_command's attachments array; refuse clearly when the model has no vision.\n",
+        "8. Hardening and docs: token never in settings JSON/ledger/logs, redaction tests, fake-transport tests for every limit above, restart/replay tests, settings and tool documentation.\n",
+        "\n",
+        "Constraints: no release bundle or installer build; keep testing focused on this feature. Must compile (cargo check/test for the workspace and the desktop crate) and pass existing tests. Follow the repo AGENTS.md conventions and existing resident/http source patterns; no second executor, no second history."
+      ]
+    },
+    "id": 183802749943,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "finished",
+    "title": "Telegram integration: system bot, notify tool, bidirectional Resident bots",
+    "updated_at": "2026-12-07 11:38:47"
+  },
+  "deleted": false,
+  "identity": "fc8442a3-ba26-4d68-ae3f-5f5b2293ea47",
+  "schemaVersion": 1
+}

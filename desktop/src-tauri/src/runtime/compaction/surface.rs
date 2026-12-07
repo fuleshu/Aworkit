@@ -235,11 +235,7 @@ pub(crate) fn select_prefix(surface: &[Unit], retain_tokens: u64) -> Option<usiz
 ///
 /// A whole pass is therefore always on one side of the boundary. Chats never
 /// call this: their policy is unchanged.
-pub(crate) fn resident_pass_boundary(
-    surface: &[Unit],
-    cut: usize,
-    budget: u64,
-) -> Option<usize> {
+pub(crate) fn resident_pass_boundary(surface: &[Unit], cut: usize, budget: u64) -> Option<usize> {
     let last = surface.len().saturating_sub(1);
     let start = (0..=cut.min(last)).rev().find(|index| {
         matches!(&surface[*index], Unit::Message(message)

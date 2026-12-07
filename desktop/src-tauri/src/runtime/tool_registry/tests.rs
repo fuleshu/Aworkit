@@ -234,9 +234,11 @@ fn installing_and_removing_a_package_is_inert_reversible_and_bounded() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].server.as_ref().unwrap().id, "plugin.example");
     // The package's own files are copied, including its optional skill folder.
-    assert!(plugin_root
-        .join("example/skills/example/SKILL.md")
-        .is_file());
+    assert!(
+        plugin_root
+            .join("example/skills/example/SKILL.md")
+            .is_file()
+    );
     // Re-installing replaces the package instead of duplicating it.
     discovery::install(&source, &plugin_root).unwrap();
     assert_eq!(discovery::discover(&plugin_root).len(), 1);
@@ -315,8 +317,9 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
         base.join("skills/ffmpeg/SKILL.md").is_file(),
         "the plugin ships its skill"
     );
-    let super::super::settings_v2::IntegrationTransportV2::Stdio { command, args, cwd, .. } =
-        &server.transport
+    let super::super::settings_v2::IntegrationTransportV2::Stdio {
+        command, args, cwd, ..
+    } = &server.transport
     else {
         panic!("the ffmpeg plugin launches a local MCP server")
     };
@@ -336,7 +339,10 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
         .find(|tool| tool.name == "ffmpeg_run")
         .expect("the advanced tool is declared");
     assert_eq!(
-        runner.annotations.as_ref().and_then(|hints| hints.destructive_hint),
+        runner
+            .annotations
+            .as_ref()
+            .and_then(|hints| hints.destructive_hint),
         Some(true),
         "the escape hatch is a destructive hint"
     );
@@ -346,7 +352,10 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
         .find(|tool| tool.name == "ffmpeg_probe")
         .expect("the probe tool is declared");
     assert_eq!(
-        probe.annotations.as_ref().and_then(|hints| hints.read_only_hint),
+        probe
+            .annotations
+            .as_ref()
+            .and_then(|hints| hints.read_only_hint),
         Some(true)
     );
     let listed = discovery::discover(base.parent().unwrap());
@@ -371,8 +380,9 @@ fn the_claude_seo_plugin_is_a_valid_installable_package() {
         base.join("skills/claude-seo/SKILL.md").is_file(),
         "the plugin ships its skill"
     );
-    let super::super::settings_v2::IntegrationTransportV2::Stdio { command, args, cwd, .. } =
-        &server.transport
+    let super::super::settings_v2::IntegrationTransportV2::Stdio {
+        command, args, cwd, ..
+    } = &server.transport
     else {
         panic!("the claude-seo plugin launches a local MCP server")
     };
@@ -452,9 +462,9 @@ fn mcp_working_directory_affects_frozen_transport_and_rejects_relative_paths() {
             args: vec![],
             cwd: None,
             env: vec![],
-        
-                                                     environment: Default::default(),
-                                                 },
+
+            environment: Default::default(),
+        },
     };
     let original = prepare_mcp_server(&server, &[]).unwrap();
     let IntegrationTransportV2::Stdio { cwd, .. } = &mut server.transport else {
@@ -492,7 +502,11 @@ fn plugin_paths_never_carry_the_windows_verbatim_prefix() {
     let pin = server.plugin.unwrap();
     // Displayed, stored and forwarded paths are ordinary OS paths on every
     // platform, so nothing downstream shows or passes on the `\\?\\` prefix.
-    assert!(!pin.manifest_path.starts_with("\\?\\"), "{}", pin.manifest_path);
+    assert!(
+        !pin.manifest_path.starts_with("\\?\\"),
+        "{}",
+        pin.manifest_path
+    );
     let super::super::settings_v2::IntegrationTransportV2::Stdio { command, cwd, .. } =
         &server.transport
     else {
@@ -501,7 +515,11 @@ fn plugin_paths_never_carry_the_windows_verbatim_prefix() {
     let cwd = cwd.as_ref().unwrap();
     assert!(!cwd.starts_with("\\?\\"), "{}", cwd);
     assert!(!command.starts_with("\\?\\"), "{}", command);
-    assert!(std::path::Path::new(cwd).join("tool-plugin.json").is_absolute());
+    assert!(
+        std::path::Path::new(cwd)
+            .join("tool-plugin.json")
+            .is_absolute()
+    );
 }
 
 #[test]

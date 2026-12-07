@@ -8,7 +8,7 @@
 use aworkit_local_store::{
     AdmitError, CreateResidentRequest, NewQueueItem, PauseReason, QueueOrigin, ResidentRecord,
     ResidentSource, ResidentSourceIdMapping, ResidentSourceKind, ResidentState,
-    RestartResidentRequest, StoreError, now_epoch_ms,
+    ResidentTelegramSettings, RestartResidentRequest, StoreError, now_epoch_ms,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ struct ResidentTarget {
 }
 
 /// Routes one action to its Resident handler.
-pub(super) fn dispatch(
+pub(crate) fn dispatch(
     runtime: &mut DesktopRuntime,
     input: UiCommandInput,
     fingerprint: &str,
@@ -65,6 +65,7 @@ pub(super) fn dispatch(
         "resident_source_upsert" => source_upsert(runtime, input, fingerprint),
         "resident_source_delete" => source_delete(runtime, input, fingerprint),
         "resident_settings_update" => settings_update(runtime, input, fingerprint),
+        "resident_telegram_update" => telegram_update(runtime, input, fingerprint),
         "resident_restart" => restart(runtime, input, fingerprint),
         other => Err(format!(
             "desktop resident action '{other}' is not implemented"
@@ -1381,6 +1382,101 @@ fn settings_update(
                 "dailyBudgetMicros": record.daily_budget_micros,
                 "providerRetryLimit": record.provider_retry_limit,
                 "prompt": record.prompt,
+                "createdAt": super::super::history::now_label(),
+            }),
+        )],
+    )
+}
+
+/// Records the Resident's own Telegram bot and clears a stale pairing when the
+/// bot identity itself changes.
+fn telegram_update(
+    runtime: &mut DesktopRuntime,
+    input: UiCommandInput,
+    fingerprint: &str,
+) -> Result<UiCommandReceipt, String> {
+    let target = resident_target(runtime, &input)?;
+    if let Some(receipt) = target.history.replay(&input.command_id, fingerprint)? {
+        return Ok(receipt);
+    }
+    refuse_superseded(runtime, &target.record, "Telegram settings")?;
+    let payload = input
+        .payload
+        .as_object()
+        .ok_or_else(|| "resident_telegram_update requires an object payload".to_owned())?;
+    let telegram = payload
+        .get("telegram")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "resident_telegram_update requires a telegram object".to_owned())?;
+
+    let enabled = telegram
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let credential_ref = match telegram.get("credentialRef") {
+        None => target.record.telegram_credential_ref.clone(),
+        Some(Value::Null) => None,
+        Some(Value::String(reference)) if reference.trim().is_empty() => None,
+        Some(Value::String(reference)) => Some(reference.trim().to_owned()),
+        Some(_) => {
+            return Err("telegram credentialRef must be a string or null".into());
+        }
+    };
+    let bot_username = match telegram.get("botUsername") {
+        None => target.record.telegram_bot_username.clone(),
+        Some(Value::Null) => None,
+        Some(Value::String(username)) if username.trim().is_empty() => None,
+        Some(Value::String(username)) => Some(username.trim().to_owned()),
+        Some(_) => {
+            return Err("telegram botUsername must be a string or null".into());
+        }
+    };
+    if enabled && credential_ref.is_none() {
+        return Err("a Resident Telegram bot needs a verified bot token first".into());
+    }
+
+    // A different bot is a different conversation: the old chat must pair again.
+    let bot_changed = credential_ref != target.record.telegram_credential_ref;
+    let settings = ResidentTelegramSettings {
+        telegram_credential_ref: credential_ref,
+        telegram_bot_username: bot_username,
+        telegram_chat_id: if bot_changed {
+            None
+        } else {
+            target.record.telegram_chat_id.clone()
+        },
+        telegram_paired_user_id: if bot_changed {
+            None
+        } else {
+            target.record.telegram_paired_user_id.clone()
+        },
+        telegram_enabled: enabled,
+    };
+    let record = runtime
+        .residents
+        .update_resident_telegram(
+            &target.chat_id,
+            RESIDENT_BRANCH_ID,
+            &settings,
+            now_epoch_ms(),
+        )
+        .map_err(|error| error.to_string())?;
+
+    append_facts(
+        &target.history,
+        &input,
+        fingerprint,
+        vec![(
+            "chat.resident-state-changed",
+            json!({
+                "residentId": target.chat_id,
+                "state": enum_name(record.state),
+                "reason": record.pause_reason.map(enum_name),
+                "detail": record.pause_detail,
+                "cause": "settings",
+                "changed": ["telegram"],
+                "telegramEnabled": record.telegram_enabled,
+                "telegramPaired": record.telegram_chat_id.is_some(),
                 "createdAt": super::super::history::now_label(),
             }),
         )],

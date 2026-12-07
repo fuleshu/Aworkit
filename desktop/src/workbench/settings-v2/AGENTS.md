@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=3861908878558189 -->
+<!-- adashi:generated revision=1731211269039586 -->
 # Architecture — `desktop/src/workbench/settings-v2` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -7,12 +7,9 @@ These responsibilities are already owned here: extend them, do not duplicate.
 - **ComfyUI Workflow Tools and Settings** (Component) — Turns a ComfyUI server and its API-format workflows into native agent tools: a bounded Com…
 - **Settings & Capability Resolution** (Component) — Responsibilities: Presents progressively disclosed providers/standard and custom tiers/cre…
 
-Bound here:
-- file `desktop/src/workbench/settings-v2/ComfyUiSection.tsx`
-- file `desktop/src/workbench/settings-v2/DesktopSection.tsx`
-
 Markdown design specifications:
 
 
-- [System One decision models: backlog design for a decision node, tool ranking and…](../../../../docs/adashi/design-64fc5fb1786d384cbc7c50322f772af57aa659fca85631356c4305589350ca4e.md)
+- [Telegram integration](../../../../docs/adashi/design-8c2d9f898a6810a8ccafe7cf9d2eb220515366647817b8d2d36dd42e34f1a962.md)
+1 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

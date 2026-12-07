@@ -3,7 +3,9 @@
 //! own turn while the child keeps running.
 use super::*;
 use crate::runtime::approvals::ApprovalMode;
-use crate::runtime::tool_loop::{SUBAGENT_CAPABILITY_ID, SUBAGENT_FORK_CAPABILITY_ID, is_subagent_tool};
+use crate::runtime::tool_loop::{
+    SUBAGENT_CAPABILITY_ID, SUBAGENT_FORK_CAPABILITY_ID, is_subagent_tool,
+};
 use crate::runtime::tool_registry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +81,10 @@ impl ProviderEnginePortV1 for BackgroundProvider {
         match self.scenario.plan {
             Plan::Query => {
                 if parent && exchanges == 0 {
-                    emit(spawn("delegate", json!({"task":"Background research task"})))?;
+                    emit(spawn(
+                        "delegate",
+                        json!({"task":"Background research task"}),
+                    ))?;
                 } else if parent && exchanges == 1 {
                     emit(job_call(
                         "collect",
@@ -100,7 +105,10 @@ impl ProviderEnginePortV1 for BackgroundProvider {
                     .iter()
                     .any(|message| message.content.contains("PIVOT"));
                 if parent && exchanges == 0 {
-                    emit(spawn("delegate", json!({"task":"Steerable background task"})))?;
+                    emit(spawn(
+                        "delegate",
+                        json!({"task":"Steerable background task"}),
+                    ))?;
                 } else if parent && exchanges == 1 {
                     emit(job_call(
                         "steer",
@@ -162,7 +170,10 @@ impl ProviderEnginePortV1 for BackgroundProvider {
             }
             Plan::ChildShell => {
                 if parent && exchanges == 0 {
-                    emit(spawn("delegate", json!({"task":"Child with its own shell job"})))?;
+                    emit(spawn(
+                        "delegate",
+                        json!({"task":"Child with its own shell job"}),
+                    ))?;
                 } else if parent && exchanges == 1 {
                     emit(job_call(
                         "collect",
@@ -204,11 +215,7 @@ fn spawn(id: &str, arguments: Value) -> ModelToolEventV1 {
 }
 
 fn read(id: &str) -> ModelToolEventV1 {
-    call(
-        id,
-        FILE_READ_CAPABILITY_ID,
-        json!({"path":"notes.txt"}),
-    )
+    call(id, FILE_READ_CAPABILITY_ID, json!({"path":"notes.txt"}))
 }
 
 fn job_call(id: &str, tool: &str, arguments: Value) -> ModelToolEventV1 {
@@ -216,9 +223,7 @@ fn job_call(id: &str, tool: &str, arguments: Value) -> ModelToolEventV1 {
 }
 
 fn text(value: &str) -> ModelToolEventV1 {
-    ModelToolEventV1::AssistantOutput {
-        text: value.into(),
-    }
+    ModelToolEventV1::AssistantOutput { text: value.into() }
 }
 
 /// Builds a tool call using the installed provider name of the capability.
@@ -325,7 +330,10 @@ fn background_delegation_returns_a_ticket_and_the_parent_reads_live_state() {
     let parent = parent_requests(&scenario);
     let final_turn = parent.last().unwrap();
     let spawn = &final_turn.exchanges[0].results[0].content;
-    assert!(spawn["jobId"].as_str().unwrap().starts_with("job."), "{spawn}");
+    assert!(
+        spawn["jobId"].as_str().unwrap().starts_with("job."),
+        "{spawn}"
+    );
     assert_eq!(spawn["running"], true, "{spawn}");
     assert_eq!(spawn["status"], "running", "{spawn}");
     // The parent kept working while the child ran, then collected the outcome.
@@ -336,10 +344,7 @@ fn background_delegation_returns_a_ticket_and_the_parent_reads_live_state() {
     assert_eq!(collected["child"]["status"], "completed", "{collected}");
     assert_eq!(collected["child"]["finalText"], "child-done", "{collected}");
     assert!(
-        collected["stdout"]
-            .as_str()
-            .unwrap()
-            .contains("read_file"),
+        collected["stdout"].as_str().unwrap().contains("read_file"),
         "live per-turn progress reaches the job log: {collected}"
     );
 }
@@ -406,7 +411,11 @@ fn a_kept_background_child_lets_the_parent_finish_its_turn() {
     let final_turn = parent.last().unwrap();
     let kept = &final_turn.exchanges[1].results[0].content;
     assert_eq!(kept["kept"], true, "{kept}");
-    assert_eq!(final_turn.exchanges.len(), 2, "the parent finished its turn");
+    assert_eq!(
+        final_turn.exchanges.len(),
+        2,
+        "the parent finished its turn"
+    );
     // Release the kept child only after the parent's turn is fully committed.
     scenario
         .release
@@ -427,7 +436,9 @@ fn the_durable_catalog_reports_the_delegated_child_of_the_chat() {
         "{:?}",
         result.error
     );
-    let catalog = pipeline.subagent_catalog(chat_id.as_str(), &run_id).unwrap();
+    let catalog = pipeline
+        .subagent_catalog(chat_id.as_str(), &run_id)
+        .unwrap();
     assert_eq!(catalog.len(), 1, "{catalog:?}");
     let child = &catalog[0];
     assert_eq!(child.status, "completed");
@@ -437,7 +448,7 @@ fn the_durable_catalog_reports_the_delegated_child_of_the_chat() {
     // The durable frame remembers the delegating tool call, so the parent
     // timeline block can open exactly this child's tab.
     assert_eq!(child.parent_call_id, "delegate");
-    
+
     assert!(child.head_revision >= 1, "{child:?}");
     assert_eq!(child.created_at.is_empty(), false);
 }
@@ -456,7 +467,9 @@ fn a_child_left_running_by_a_restart_is_reported_interrupted_in_the_catalog() {
         result.error
     );
     // The kept child is genuinely live for this process.
-    let live = pipeline.subagent_catalog(chat_id.as_str(), &run_id).unwrap();
+    let live = pipeline
+        .subagent_catalog(chat_id.as_str(), &run_id)
+        .unwrap();
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(live[0].status, "running");
     assert!(live[0].running);
@@ -465,7 +478,9 @@ fn a_child_left_running_by_a_restart_is_reported_interrupted_in_the_catalog() {
     // the frame still says running, so the authoritative catalog must report
     // interrupted rather than a phantom running child.
     let reopened = WorkflowExecutionPipeline::open(root.path()).unwrap();
-    let interrupted = reopened.subagent_catalog(chat_id.as_str(), &run_id).unwrap();
+    let interrupted = reopened
+        .subagent_catalog(chat_id.as_str(), &run_id)
+        .unwrap();
     assert_eq!(interrupted.len(), 1, "{interrupted:?}");
     assert_eq!(interrupted[0].status, "interrupted", "{interrupted:?}");
     assert!(!interrupted[0].running);
@@ -504,7 +519,10 @@ fn a_child_lists_the_shell_job_it_started() {
     assert_eq!(jobs.len(), 1, "{listed:?}");
     assert_eq!(jobs[0]["kind"], "process", "{listed:?}");
     assert!(
-        jobs[0]["jobId"].as_str().unwrap_or_default().starts_with("job."),
+        jobs[0]["jobId"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("job."),
         "the child sees the shell job it started instead of leaving it \
          invisible and uncollected under the parent: {listed:?}"
     );

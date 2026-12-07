@@ -77,7 +77,9 @@ impl BoundFileToolAuthorityV1 {
             .invocation_ids_for_proposals(&proposals)
             .map_err(|e| e.to_string())?;
         let parent = invocations.iter().find(|record| {
-            resolved.get(&record.proposal.proposal_id).map(StableId::as_str)
+            resolved
+                .get(&record.proposal.proposal_id)
+                .map(StableId::as_str)
                 == Some(invocation.as_str())
         });
         let steps: Vec<Step> = self
@@ -317,7 +319,9 @@ impl BoundFileToolAuthorityV1 {
         let clock = chat_clock::context(&self.run_events.context_events_shared()?);
         let mut budgeted = configuration.clone();
         let include_clock = budgeted.max_bytes >= chat_clock::MAX_BYTES;
-        if include_clock { budgeted.max_bytes -= chat_clock::MAX_BYTES; }
+        if include_clock {
+            budgeted.max_bytes -= chat_clock::MAX_BYTES;
+        }
         let mut plan = library::prepare(Preparation {
             configuration: &budgeted,
             owner: &owner,
@@ -336,7 +340,9 @@ impl BoundFileToolAuthorityV1 {
         if let Err(error) = validation {
             plan.diagnostics.push(error);
         }
-        let clock_visible = history.iter().any(|prior| selection.event_ids.contains(&prior.id) && prior.text.ends_with(&clock));
+        let clock_visible = history
+            .iter()
+            .any(|prior| selection.event_ids.contains(&prior.id) && prior.text.ends_with(&clock));
         if include_clock && !clock_visible && plan.event.is_none() {
             if let Some(prior) = history.last() {
                 // A new human turn refreshes clock context even when no instruction file changed.
@@ -410,7 +416,8 @@ impl BoundFileToolAuthorityV1 {
             .runtime
             .records
             .events_matching("pipeline.model-tool-exchange", |e| {
-                e["outerInvocationId"] == outer.as_str() && e["turn"].as_u64() == Some(through as u64)
+                e["outerInvocationId"] == outer.as_str()
+                    && e["turn"].as_u64() == Some(through as u64)
             })
             .map_err(|e| e.to_string())?;
         let calls: BTreeSet<String> = exchanges
@@ -429,14 +436,32 @@ impl BoundFileToolAuthorityV1 {
         let mut identities = Vec::new();
         let mut roots = true;
         while !frontier.is_empty() {
-            let invocations: Vec<ToolInvocationRecordV1> = self.runtime.records
+            let invocations: Vec<ToolInvocationRecordV1> = self
+                .runtime
+                .records
                 .events_matching("pipeline.tool-invocation-prepared", |record| {
-                    record["outerInvocationId"].as_str().is_some_and(|id| frontier.contains(id))
-                        && (!roots || record["call"]["callId"].as_str().is_some_and(|id| calls.contains(id)))
-                }).map_err(|e| e.to_string())?.into_iter().map(serde_json::from_value)
-                .collect::<Result<_,_>>().map_err(|e| e.to_string())?;
-            let proposals: Vec<_> = invocations.iter().map(|i| i.proposal.proposal_id.clone()).collect();
-            let resolved = self.runtime.ledger.invocation_ids_for_proposals(&proposals).map_err(|e| e.to_string())?;
+                    record["outerInvocationId"]
+                        .as_str()
+                        .is_some_and(|id| frontier.contains(id))
+                        && (!roots
+                            || record["call"]["callId"]
+                                .as_str()
+                                .is_some_and(|id| calls.contains(id)))
+                })
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(serde_json::from_value)
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            let proposals: Vec<_> = invocations
+                .iter()
+                .map(|i| i.proposal.proposal_id.clone())
+                .collect();
+            let resolved = self
+                .runtime
+                .ledger
+                .invocation_ids_for_proposals(&proposals)
+                .map_err(|e| e.to_string())?;
             frontier.clear();
             for invocation in invocations {
                 if let Some(id) = resolved.get(&invocation.proposal.proposal_id) {
@@ -448,11 +473,19 @@ impl BoundFileToolAuthorityV1 {
             }
             roots = false;
         }
-        let outcomes: Vec<ToolOutcomeRecordV1> = self.runtime.records
-            .events_matching("pipeline.tool-outcome", |record| record["invocationId"].as_str()
-                .is_some_and(|id| accepted.iter().any(|accepted| accepted.as_str() == id)))
-            .map_err(|e| e.to_string())?.into_iter().map(serde_json::from_value)
-            .collect::<Result<_,_>>().map_err(|e| e.to_string())?;
+        let outcomes: Vec<ToolOutcomeRecordV1> = self
+            .runtime
+            .records
+            .events_matching("pipeline.tool-outcome", |record| {
+                record["invocationId"]
+                    .as_str()
+                    .is_some_and(|id| accepted.iter().any(|accepted| accepted.as_str() == id))
+            })
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         Ok(identities
             .iter()
             .filter(|(id, i)| {

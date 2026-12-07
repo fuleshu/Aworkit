@@ -23,7 +23,11 @@ impl PassMachine<'_> {
             == Some("plan");
         let mut messages = Vec::new();
         if let Some(notice) = context::capability_notice(node) {
-            messages.push(WorkflowMessageV1 { images: Vec::new(), role: "system".into(), content: notice });
+            messages.push(WorkflowMessageV1 {
+                images: Vec::new(),
+                role: "system".into(),
+                content: notice,
+            });
         }
         if !instructions.trim().is_empty() {
             messages.push(WorkflowMessageV1 {
@@ -57,7 +61,11 @@ impl PassMachine<'_> {
             content: value_text(&self.incoming_value(&node.id)),
         });
         if self.steered_node.as_deref() == Some(node.id.as_str()) {
-            if let Some(message) = self.conversation.last().filter(|message| message.role == "user") {
+            if let Some(message) = self
+                .conversation
+                .last()
+                .filter(|message| message.role == "user")
+            {
                 messages.push(message.clone());
             }
         }
@@ -75,7 +83,12 @@ impl PassMachine<'_> {
         loop {
             let evidence = self
                 .execute_text_turn(
-                    &instruction_agent_outer(self.outer_invocation_id, node, false, self.active_iteration()),
+                    &instruction_agent_outer(
+                        self.outer_invocation_id,
+                        node,
+                        false,
+                        self.active_iteration(),
+                    ),
                     &plan,
                     ModelRequestV1 {
                         input: json!({"messages": messages}),

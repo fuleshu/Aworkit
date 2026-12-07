@@ -221,8 +221,12 @@ fn a_stored_binding_shape_mismatch_degrades_to_a_notice() {
 
     let workflow = runtime.workflow_snapshot_for(workflow_id).document;
     let settings = runtime.settings_v2_snapshot().settings;
-    let (tools, warnings) =
-        super::super::current_configuration::freeze_current_tools(&workflow, &settings, &[binding], false);
+    let (tools, warnings) = super::super::current_configuration::freeze_current_tools(
+        &workflow,
+        &settings,
+        &[binding],
+        false,
+    );
     assert!(
         tools.is_empty(),
         "the unexecutable binding is dropped: {tools:?}"

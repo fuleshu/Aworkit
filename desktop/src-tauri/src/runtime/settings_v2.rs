@@ -75,8 +75,7 @@ pub(crate) fn reject_unknown_tool_fields(document: &Value) -> Result<(), String>
         "configuration",
         "options",
     ];
-    const OPTION_FIELDS: [&str; 4] =
-        ["instructions", "executable", "approvalMode", "autoApprove"];
+    const OPTION_FIELDS: [&str; 4] = ["instructions", "executable", "approvalMode", "autoApprove"];
     const BINDING_FIELDS: [&str; 3] = ["name", "credentialRef", "field"];
     let Some(tools) = document.get("tools").and_then(Value::as_array) else {
         return Ok(());
@@ -165,6 +164,11 @@ pub struct SettingsConfigurationV2 {
     /// endpoint and no workflow tools.
     #[serde(default)]
     pub comfyui: super::comfyui::ComfyUiConfigurationV2,
+    /// Telegram notification bot. Documents written before this section
+    /// existed load with Telegram disabled and no bot token, which is exactly
+    /// "not configured"; a per-Resident bot lives on the Resident row.
+    #[serde(default)]
+    pub telegram: TelegramConfigurationV2,
     /// Whether this document has already had the bundled tools enabled by
     /// default. Documents written while bundled tools started disabled are
     /// missing this marker (serde defaults it to `false`), so the first load
@@ -194,9 +198,74 @@ impl Default for SettingsConfigurationV2 {
             subagents: SubagentViewPreferenceV1::default(),
             desktop: DesktopConfigurationV2::default(),
             comfyui: super::comfyui::ComfyUiConfigurationV2::default(),
+            telegram: TelegramConfigurationV2::default(),
             // A document this build creates already made the choice.
             tools_defaulted_enabled: true,
         }
+    }
+}
+
+/// The system Telegram bot: one notification channel for all of Aworkit.
+///
+/// It is deliberately one-way. A Resident that should be able to answer has its
+/// own bot recorded on the Resident row, so this section never grows a poller
+/// and never carries a conversation.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TelegramConfigurationV2 {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Opaque reference to a credential with one `token` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+    /// The `@name` `getMe` answered with, kept so Settings can state which bot
+    /// is configured without reading the credential again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_username: Option<String>,
+    /// The private chat notifications are posted to, learned by pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_chat_label: Option<String>,
+    /// The one Telegram account allowed to pair and to command a Resident bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_user_id: Option<String>,
+}
+
+impl TelegramConfigurationV2 {
+    fn validate(&self, credentials: &BTreeMap<String, BTreeSet<String>>) -> Result<(), String> {
+        if let Some(reference) = self.credential_ref.as_deref() {
+            let fields = credentials.get(reference).ok_or_else(|| {
+                format!("Telegram bot references unknown credential '{reference}'")
+            })?;
+            if !fields.contains("token") {
+                return Err(format!(
+                    "Telegram bot credential '{reference}' has no token field"
+                ));
+            }
+        }
+        if self.enabled && self.credential_ref.is_none() {
+            return Err("Telegram is enabled but no bot token is stored".into());
+        }
+        if self.notification_chat_id.is_some() && self.paired_user_id.is_none() {
+            return Err("a Telegram notification chat is set without a paired user".into());
+        }
+        for (label, value) in [
+            ("bot username", self.bot_username.as_deref()),
+            ("notification chat id", self.notification_chat_id.as_deref()),
+            (
+                "notification chat label",
+                self.notification_chat_label.as_deref(),
+            ),
+            ("paired user id", self.paired_user_id.as_deref()),
+        ] {
+            if let Some(value) = value {
+                if value.trim().is_empty() || value.len() > 256 || value.contains('\0') {
+                    return Err(format!("the Telegram {label} is invalid"));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -362,6 +431,15 @@ impl SettingsConfigurationV2 {
         self.appearance.validate()?;
         self.chat_defaults.validate()?;
         self.comfyui.validate()?;
+        self.telegram.validate(&credential_fields)?;
+        if let Some(reference) = self.telegram.credential_ref.as_deref()
+            && let Some(credential) = self.credential(reference)
+            && credential.bound_provider_id.is_some()
+        {
+            return Err(format!(
+                "Telegram bot credential '{reference}' must be an unbound integration credential"
+            ));
+        }
         // Layout is written by the desktop host, not the Settings editor. An
         // out-of-range placement must never be able to fail a load: it is
         // discarded, and the window opens at its platform default instead.
@@ -397,7 +475,10 @@ impl SettingsConfigurationV2 {
             }
         }
         for tool in &self.tools {
-            if tool.id != "tool.web_search" && !tool.credential_bindings.is_empty() {
+            if tool.id != "tool.web_search"
+                && tool.id != "tool.telegram.notify"
+                && !tool.credential_bindings.is_empty()
+            {
                 return Err(format!(
                     "built-in tool '{}' has credential bindings, but the installed adapter cannot consume them",
                     tool.id
@@ -414,6 +495,45 @@ impl SettingsConfigurationV2 {
                     if credential.bound_provider_id.is_some() {
                         return Err(format!(
                             "web-search tool credential '{}' must be an unbound integration credential",
+                            binding.credential_ref
+                        ));
+                    }
+                }
+            }
+            if tool.id == "tool.telegram.notify" {
+                // The system bot owns exactly one token. The freeze replaces any
+                // stored reference with Settings → Telegram's own credential, so
+                // the only shape the installed adapter can consume is one named
+                // `token` on that same unbound vault entry.
+                let telegram_ref = self.telegram.credential_ref.as_deref();
+                if tool.credential_bindings.len() > 1
+                    || tool.credential_bindings.iter().any(|binding| {
+                        binding.name != "token"
+                            || binding.field != "token"
+                            || Some(binding.credential_ref.as_str()) != telegram_ref
+                    })
+                {
+                    return Err(
+                        "built-in tool 'tool.telegram.notify' accepts at most one token binding to Settings → Telegram's bot credential"
+                            .into(),
+                    );
+                }
+                if let Some(binding) = tool.credential_bindings.first() {
+                    let credential = self.credential(&binding.credential_ref).ok_or_else(|| {
+                        format!(
+                            "Telegram notification tool references unknown credential '{}'",
+                            binding.credential_ref
+                        )
+                    })?;
+                    if credential.bound_provider_id.is_some() {
+                        return Err(format!(
+                            "Telegram notification tool credential '{}' must be an unbound integration credential",
+                            binding.credential_ref
+                        ));
+                    }
+                    if !credential.field_names.iter().any(|field| field == "token") {
+                        return Err(format!(
+                            "Telegram notification tool credential '{}' has no token field",
                             binding.credential_ref
                         ));
                     }
@@ -575,13 +695,19 @@ impl SettingsConfigurationV2 {
     /// Upgrade saved catalog defaults only. Existing Chats retain their frozen
     /// project-only ImageRead binding; new Chats receive LocalImageRead.
     pub(crate) fn normalize_legacy_image_tool(&mut self) -> bool {
-        let Some(tool) = self.tools.iter_mut().find(|tool| tool.id == "tool.image.read") else {
+        let Some(tool) = self
+            .tools
+            .iter_mut()
+            .find(|tool| tool.id == "tool.image.read")
+        else {
             return false;
         };
-        if tool.configuration == BTreeMap::from([("authorityMode".into(), serde_json::json!("project_files"))])
+        if tool.configuration
+            == BTreeMap::from([("authorityMode".into(), serde_json::json!("project_files"))])
             && tool.requires_project
         {
-            tool.configuration.insert("authorityMode".into(), serde_json::json!("local_images"));
+            tool.configuration
+                .insert("authorityMode".into(), serde_json::json!("local_images"));
             tool.requires_project = false;
             true
         } else {
@@ -595,7 +721,8 @@ impl SettingsConfigurationV2 {
         for tool in &mut self.tools {
             if tool.id.starts_with("tool.files.") {
                 if let Some(native) = super::tool_registry::native_tool(&tool.id) {
-                    if tool.requires_project != native.requires_project || tool.name != native.name {
+                    if tool.requires_project != native.requires_project || tool.name != native.name
+                    {
                         tool.requires_project = native.requires_project;
                         tool.name.clone_from(&native.name);
                         changed = true;
@@ -1048,7 +1175,9 @@ impl BuiltInToolConfigurationV2 {
                 require_exact_config_keys(self, &["authorityMode", "maximumBytes"])?;
                 require_tool_project_scope(self, false)?;
                 require_config_string(self, "authorityMode", "context_read")?;
-                if !self.credential_bindings.is_empty() {return Err("Context retrieval does not accept credentials".into());}
+                if !self.credential_bindings.is_empty() {
+                    return Err("Context retrieval does not accept credentials".into());
+                }
                 require_config_u64(self, "maximumBytes", 256, 65536)
             }
             "tool.workspace_instructions" => {
@@ -1407,7 +1536,25 @@ impl BuiltInToolConfigurationV2 {
                 }
                 Ok(())
             }
-            "tool.ask_user" | "tool.browse" | "tool.image.read" | "tool.screenshot" | "tool.shell.start" | "tool.python.start" | "tool.job.output" | "tool.job.input" | "tool.job.stop" | "tool.job.list" | "tool.job.keep" | "tool.job.release" | "tool.subagent_fork" | "tool.subagent_list" | "tool.subagent_message" | "tool.subagent_cancel" | "tool.subagent_codex" | "tool.subagent_claude_code" => {
+            "tool.ask_user"
+            | "tool.browse"
+            | "tool.image.read"
+            | "tool.screenshot"
+            | "tool.shell.start"
+            | "tool.python.start"
+            | "tool.job.output"
+            | "tool.job.input"
+            | "tool.job.stop"
+            | "tool.job.list"
+            | "tool.job.keep"
+            | "tool.job.release"
+            | "tool.subagent_fork"
+            | "tool.subagent_list"
+            | "tool.subagent_message"
+            | "tool.subagent_cancel"
+            | "tool.subagent_codex"
+            | "tool.subagent_claude_code"
+            | "tool.telegram.notify" => {
                 let manifest = super::tool_registry::native_tool(&self.id)
                     .ok_or_else(|| format!("missing native tool '{}'", self.id))?;
                 require_tool_project_scope(self, manifest.requires_project)?;
@@ -1727,7 +1874,9 @@ pub(crate) fn absolute_in_any_platform(value: &Path) -> bool {
         return true;
     }
     let bytes = text.as_bytes();
-    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
         && matches!(bytes[2], b'\\' | b'/')
 }
 
@@ -2401,7 +2550,8 @@ impl LayoutConfigurationV2 {
             }
         }
         if let Some(scale) = self.scale_factor
-            && (!scale.is_finite() || !(MINIMUM_SCALE_FACTOR_V2..=MAXIMUM_SCALE_FACTOR_V2).contains(&scale))
+            && (!scale.is_finite()
+                || !(MINIMUM_SCALE_FACTOR_V2..=MAXIMUM_SCALE_FACTOR_V2).contains(&scale))
         {
             return Err(format!(
                 "layout scaleFactor must be between {MINIMUM_SCALE_FACTOR_V2} and {MAXIMUM_SCALE_FACTOR_V2}"
@@ -2411,7 +2561,8 @@ impl LayoutConfigurationV2 {
     }
 }
 
-pub(crate) fn standard_model_tiers() -> Vec<ModelTierConfigurationV2> {    STANDARD_TIERS
+pub(crate) fn standard_model_tiers() -> Vec<ModelTierConfigurationV2> {
+    STANDARD_TIERS
         .iter()
         .map(|(id, name)| ModelTierConfigurationV2 {
             id: (*id).into(),
@@ -2999,7 +3150,10 @@ mod tests {
     #[test]
     fn stdio_public_environment_is_bounded_and_cannot_shadow_secrets() {
         let mut environment = BTreeMap::new();
-        environment.insert("JAVA_HOME".to_owned(), "C:\\Program Files\\Java\\jdk-17".to_owned());
+        environment.insert(
+            "JAVA_HOME".to_owned(),
+            "C:\\Program Files\\Java\\jdk-17".to_owned(),
+        );
         environment.insert("REA_MCP_OUTPUT_SCHEMA_PROFILE".to_owned(), "off".to_owned());
         assert!(validate_public_environment("MCP STDIO", &environment, &[]).is_ok());
 
@@ -3019,7 +3173,10 @@ mod tests {
         assert!(validate_public_environment("MCP STDIO", &invalid_name, &[]).is_err());
 
         let mut oversized = BTreeMap::new();
-        oversized.insert("BIG".to_owned(), "x".repeat(MAX_PUBLIC_ENVIRONMENT_VALUE_BYTES + 1));
+        oversized.insert(
+            "BIG".to_owned(),
+            "x".repeat(MAX_PUBLIC_ENVIRONMENT_VALUE_BYTES + 1),
+        );
         assert!(validate_public_environment("MCP STDIO", &oversized, &[]).is_err());
     }
 
@@ -3117,17 +3274,17 @@ mod tests {
                 args: args.into_iter().map(Into::into).collect(),
                 cwd,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
             configuration: BTreeMap::new(),
-                    permission_mode: None,
+            permission_mode: None,
             model: None,
             reasoning_effort: None,
-}
+        }
     }
 
     #[test]
@@ -3161,6 +3318,7 @@ mod tests {
                 "tool.goal",
                 "tool.ask_user",
                 "tool.browse",
+                "tool.telegram.notify",
                 "tool.web_search",
                 "tool.web_fetch",
                 "tool.web_extract",
@@ -3176,7 +3334,13 @@ mod tests {
                 "tool.context",
                 "tool.image.read",
                 "tool.screenshot",
-                "tool.shell.start", "tool.job.output", "tool.job.input", "tool.job.stop", "tool.job.list", "tool.job.keep", "tool.job.release",
+                "tool.shell.start",
+                "tool.job.output",
+                "tool.job.input",
+                "tool.job.stop",
+                "tool.job.list",
+                "tool.job.keep",
+                "tool.job.release",
                 "tool.python.start",
             ]
         );
@@ -3371,9 +3535,9 @@ mod tests {
                 args: vec!["app-server".into()],
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: vec!["mcp.fixture".into()],
             capabilities: ExternalAgentCapabilitiesV2 {
@@ -3383,10 +3547,10 @@ mod tests {
                 approvals: true,
             },
             configuration: BTreeMap::new(),
-                    permission_mode: None,
+            permission_mode: None,
             model: None,
             reasoning_effort: None,
-});
+        });
         settings.extensions.push(ExtensionConfigurationV2 {
             id: "extension.fixture".into(),
             name: "Fixture extension".into(),
@@ -3516,17 +3680,17 @@ mod tests {
                 args: vec!["app-server".into(), "--api-key=plaintext".into()],
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
             configuration: BTreeMap::new(),
-                    permission_mode: None,
+            permission_mode: None,
             model: None,
             reasoning_effort: None,
-});
+        });
         settings.validate().unwrap();
     }
 
@@ -3620,13 +3784,22 @@ mod tests {
         assert!(settings.normalize_legacy_agent_turn_limits());
         assert!(!settings.normalize_legacy_agent_turn_limits());
         settings.validate().expect("normalized settings");
-        let subagent = settings.tools.iter_mut().find(|t| t.id == "tool.subagent").unwrap();
+        let subagent = settings
+            .tools
+            .iter_mut()
+            .find(|t| t.id == "tool.subagent")
+            .unwrap();
         subagent.configuration.remove("inheritParentTools");
         let old = subagent.clone();
         let frozen = crate::runtime::tool_registry::freeze_settings(subagent).unwrap();
         assert_eq!(frozen.configuration["inheritParentTools"], true);
-        assert_eq!(subagent.configuration, old.configuration, "only the new Chat snapshot changes");
-        settings.validate().expect("pre-upgrade Settings remain valid");
+        assert_eq!(
+            subagent.configuration, old.configuration,
+            "only the new Chat snapshot changes"
+        );
+        settings
+            .validate()
+            .expect("pre-upgrade Settings remain valid");
     }
 
     #[test]
@@ -3696,17 +3869,17 @@ mod tests {
                     args: vec!["app-server".into()],
                     cwd: None,
                     env: Vec::new(),
-                
-                                                              environment: Default::default(),
-                                                          },
+
+                    environment: Default::default(),
+                },
                 credential_bindings: Vec::new(),
                 mcp_server_ids: vec!["mcp.future".into()],
                 capabilities: ExternalAgentCapabilitiesV2::default(),
                 configuration: BTreeMap::new(),
-                            permission_mode: None,
+                permission_mode: None,
                 model: None,
                 reasoning_effort: None,
-});
+            });
         ignored_external.mcp_servers.push(McpServerConfigurationV2 {
             plugin: None,
             tools: Vec::new(),
@@ -3825,9 +3998,9 @@ mod tests {
                 args: Vec::new(),
                 cwd: None,
                 env: Vec::new(),
-            
-                                                         environment: Default::default(),
-                                                     },
+
+                environment: Default::default(),
+            },
         });
         settings
             .validate()
@@ -3919,12 +4092,16 @@ mod tests {
                 .validate()
                 .unwrap_or_else(|error| panic!("{accepted} must be accepted: {error}"));
         }
-        for refused in ["", "   ", "bin/code", "../code", "/usr/bin/co\u{0}de", "co\nde"] {
+        for refused in [
+            "",
+            "   ",
+            "bin/code",
+            "../code",
+            "/usr/bin/co\u{0}de",
+            "co\nde",
+        ] {
             settings.desktop.editor = Some(refused.to_owned());
-            assert!(
-                settings.validate().is_err(),
-                "{refused:?} must be refused"
-            );
+            assert!(settings.validate().is_err(), "{refused:?} must be refused");
         }
         // The section is additive: an older document simply has no editor.
         settings.desktop.editor = None;
@@ -3949,9 +4126,9 @@ mod tests {
                 args: vec!["app-server".into()],
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
@@ -3995,9 +4172,9 @@ mod tests {
                 args: Vec::new(),
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
@@ -4077,17 +4254,17 @@ mod tests {
                 args: Vec::new(),
                 cwd: None,
                 env: vec![integration_binding("TOKEN")],
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: vec![integration_binding("token")],
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
             configuration: BTreeMap::new(),
-                    permission_mode: None,
+            permission_mode: None,
             model: None,
             reasoning_effort: None,
-});
+        });
         settings
             .validate()
             .expect("cross-list case variants remain losslessly readable");
@@ -4139,17 +4316,17 @@ mod tests {
                 args: Vec::new(),
                 cwd: None,
                 env: connection_bindings,
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: adapter_bindings,
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
             configuration: BTreeMap::new(),
-                    permission_mode: None,
+            permission_mode: None,
             model: None,
             reasoning_effort: None,
-});
+        });
 
         settings
             .validate()
@@ -4471,7 +4648,10 @@ mod tests {
         assert_eq!(model["outputUsdPerMillion"], Value::from(15.0));
         let restored: SettingsConfigurationV2 =
             serde_json::from_value(document).expect("restore priced settings");
-        assert_eq!(restored.providers[0].models[0].input_usd_per_million, Some(3.0));
+        assert_eq!(
+            restored.providers[0].models[0].input_usd_per_million,
+            Some(3.0)
+        );
         assert_eq!(
             restored.providers[0].models[0].output_usd_per_million,
             Some(15.0)

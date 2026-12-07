@@ -44,8 +44,8 @@ impl ChatImageStore {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Picked image".to_owned());
-        let bytes = fs::read(path)
-            .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+        let bytes =
+            fs::read(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
         self.import_bytes(name, &bytes)
     }
 
@@ -65,8 +65,14 @@ impl ChatImageStore {
     }
 
     /// Import a bounded native file/capture without a base64 round trip.
-    pub(crate) fn import_bytes(&self, name: String, bytes: &[u8]) -> Result<ImageAttachmentV1, String> {
-        if bytes.len() > MAX_IMAGE_SOURCE_BYTES { return Err("Images must be 32 MiB or smaller".into()); }
+    pub(crate) fn import_bytes(
+        &self,
+        name: String,
+        bytes: &[u8],
+    ) -> Result<ImageAttachmentV1, String> {
+        if bytes.len() > MAX_IMAGE_SOURCE_BYTES {
+            return Err("Images must be 32 MiB or smaller".into());
+        }
         let format = image::guess_format(&bytes).map_err(|_| "Choose a PNG, JPEG or WebP image")?;
         let mime_type = match format {
             image::ImageFormat::Png => "image/png",
@@ -159,8 +165,8 @@ impl ChatImageStore {
         fs::create_dir_all(&directory)
             .map_err(|error| format!("Cannot create the media output directory: {error}"))?;
         let blob = self.root.join(&image.id);
-        let name = safe_path_component(filename)
-            .unwrap_or_else(|| format!("{}.bin", short_id(&image.id)));
+        let name =
+            safe_path_component(filename).unwrap_or_else(|| format!("{}.bin", short_id(&image.id)));
         let mut destination = directory.join(&name);
         if destination.exists() {
             destination = directory.join(name_with_id(&name, &image.id));
@@ -221,9 +227,7 @@ impl ChatImageStore {
     ) -> Result<StoredVisionCopy, String> {
         let original_dimensions = image_dimensions(&self.root.join(&image.id))?;
         for (extension, mime_type) in [("png", "image/png"), ("jpg", "image/jpeg")] {
-            let path = self
-                .root
-                .join(format!("vision-{}.{extension}", image.id));
+            let path = self.root.join(format!("vision-{}.{extension}", image.id));
             let Ok(bytes) = fs::read(&path) else {
                 continue;
             };
@@ -428,7 +432,10 @@ mod tests {
         assert_eq!(safe_path_component("."), None);
         assert_eq!(safe_path_component(""), None);
         assert_eq!(safe_path_component("a/b").as_deref(), Some("a_b"));
-        assert_eq!(safe_path_component("...hidden...").as_deref(), Some("hidden"));
+        assert_eq!(
+            safe_path_component("...hidden...").as_deref(),
+            Some("hidden")
+        );
     }
 
     #[test]

@@ -3,8 +3,7 @@
 use std::{fmt, time::Duration};
 
 use reqwest::{
-    Url,
-    RequestBuilder,
+    RequestBuilder, Url,
     header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue},
 };
 use serde::{Deserialize, Serialize};
@@ -254,8 +253,10 @@ impl GoogleGeminiProvider {
                 .header(CONTENT_TYPE, "application/json")
                 .json(&body),
         )?;
-        let mut completion: GenerateContentResponse =
-            self.transport.send(request, cancellation).map_err(map_transport_error)?;
+        let mut completion: GenerateContentResponse = self
+            .transport
+            .send(request, cancellation)
+            .map_err(map_transport_error)?;
         if completion.candidates.len() != 1 {
             return Err(GoogleGeminiProviderError::InvalidCompletionResponse);
         }
@@ -359,7 +360,9 @@ impl ProviderEnginePortV1 for GoogleGeminiProvider {
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let completion = self.complete(request, cancellation).map_err(ProviderError::from)?;
+        let completion = self
+            .complete(request, cancellation)
+            .map_err(ProviderError::from)?;
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }

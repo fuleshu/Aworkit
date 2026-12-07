@@ -74,7 +74,10 @@ fn spawn_comfyui_stub() -> (String, std::thread::JoinHandle<()>) {
             let read = std::io::Read::read(&mut stream, &mut buffer).unwrap_or(0);
             let request = String::from_utf8_lossy(&buffer[..read]).to_string();
             let (content_type, body) = if request.starts_with("POST /prompt") {
-                ("application/json", br#"{"prompt_id":"fixture-prompt"}"#.to_vec())
+                (
+                    "application/json",
+                    br#"{"prompt_id":"fixture-prompt"}"#.to_vec(),
+                )
             } else if request.starts_with("GET /history/") {
                 (
                     "application/json",
@@ -167,18 +170,18 @@ fn a_frozen_comfyui_workflow_tool_is_admitted_and_records_its_image() {
         other => panic!("expected a frozen ComfyUI limit, got {other:?}"),
     };
     assert_eq!(limit.2, 2);
-    assert!(!descriptors.contains_key(COMFYUI_TOOL), "generated, not compiled in");
+    assert!(
+        !descriptors.contains_key(COMFYUI_TOOL),
+        "generated, not compiled in"
+    );
 
     // Registry admission: a Settings-derived descriptor exists for this Run and
     // the frozen binding carries its exact version and hash into the manifest.
     let descriptor = comfyui_tool_descriptor(COMFYUI_TOOL).unwrap();
     assert_eq!(descriptor.capability_id, COMFYUI_TOOL);
-    let binding = file_tool_capability_binding_with_nodes(
-        &tool,
-        &descriptor,
-        vec!["agent".to_owned()],
-    )
-    .unwrap();
+    let binding =
+        file_tool_capability_binding_with_nodes(&tool, &descriptor, vec!["agent".to_owned()])
+            .unwrap();
     assert_eq!(
         binding.adapter_id.as_str(),
         crate::runtime::comfyui::COMFYUI_ADAPTER_ID
@@ -286,10 +289,7 @@ fn a_frozen_comfyui_workflow_tool_is_admitted_and_records_its_image() {
         .as_array()
         .expect("the ComfyUI result lists every produced image");
     assert_eq!(produced.len(), 2);
-    assert_eq!(
-        settled.result.content["source"]["imageCount"],
-        json!(2)
-    );
+    assert_eq!(settled.result.content["source"]["imageCount"], json!(2));
     for entry in produced {
         let path = std::path::Path::new(entry["outputPath"].as_str().unwrap());
         assert!(path.is_file(), "{}", path.display());
@@ -305,7 +305,9 @@ fn a_frozen_comfyui_workflow_tool_is_admitted_and_records_its_image() {
     assert!(stored_path.is_file(), "{}", stored_path.display());
     assert_eq!(
         stored_path,
-        root.path().join("images").join(&settled.result.images[0].id)
+        root.path()
+            .join("images")
+            .join(&settled.result.images[0].id)
     );
 
     // An undeclared argument is refused as a tool error, never executed.

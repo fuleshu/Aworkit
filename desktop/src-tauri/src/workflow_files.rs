@@ -90,8 +90,8 @@ pub fn pick_save_path<R: Runtime>(
 pub fn read_document(path: &str) -> Result<String, String> {
     let path = Path::new(path);
     require_absolute(path)?;
-    let metadata = fs::metadata(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     if !metadata.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
@@ -144,10 +144,7 @@ pub fn write_document(
         .filter(|folder| !folder.as_os_str().is_empty())
         .ok_or_else(|| format!("{} has no containing folder", path.display()))?;
     if !parent.is_dir() {
-        return Err(format!(
-            "the folder {} does not exist",
-            parent.display()
-        ));
+        return Err(format!("the folder {} does not exist", parent.display()));
     }
     let temporary = temporary_path(parent, path.file_name());
     let mut file = OpenOptions::new()
@@ -201,10 +198,7 @@ fn require_absolute(path: &Path) -> Result<(), String> {
     if path.is_absolute() && path.file_name().is_some() {
         return Ok(());
     }
-    Err(format!(
-        "{} is not an absolute file path",
-        path.display()
-    ))
+    Err(format!("{} is not an absolute file path", path.display()))
 }
 
 fn oversize_message(path: &Path, bytes: u64) -> String {
@@ -370,7 +364,10 @@ mod tests {
             suggested_file_name("research-agent.aworkit.json"),
             "research-agent.aworkit.json"
         );
-        assert_eq!(suggested_file_name("Repository Engineer"), "Repository-Engineer");
+        assert_eq!(
+            suggested_file_name("Repository Engineer"),
+            "Repository-Engineer"
+        );
         assert_eq!(suggested_file_name("   "), "workflow.aworkit.json");
         assert_eq!(suggested_file_name("../../../etc/passwd"), "etcpasswd");
         let name = suggested_file_name(&"a".repeat(400));

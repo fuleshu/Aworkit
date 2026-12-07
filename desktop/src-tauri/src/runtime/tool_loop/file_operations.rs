@@ -11,8 +11,18 @@ impl FileToolDispatcherV1 {
     ) -> Result<(Value, String), String> {
         match &self.record.binding.limit {
             StoredFileToolLimitV1::Read { maximum_bytes } => {
-                let offset = self.record.call.arguments.get("offset").and_then(Value::as_u64);
-                let limit = self.record.call.arguments.get("limit").and_then(Value::as_u64);
+                let offset = self
+                    .record
+                    .call
+                    .arguments
+                    .get("offset")
+                    .and_then(Value::as_u64);
+                let limit = self
+                    .record
+                    .call
+                    .arguments
+                    .get("limit")
+                    .and_then(Value::as_u64);
                 if offset.is_none() && limit.is_none() {
                     // A whole-file read keeps returning the file verbatim.
                     let read = files
@@ -228,7 +238,7 @@ impl FileToolDispatcherV1 {
                 let applied = match line_endings::replace_once(&text, old_string, new_string) {
                     line_endings::EditMatch::Applied(applied) => applied,
                     line_endings::EditMatch::Ambiguous => {
-                        return Err("old_string matched more than once; make it unique".to_owned())
+                        return Err("old_string matched more than once; make it unique".to_owned());
                     }
                     line_endings::EditMatch::NotFound => {
                         // The miss names what the Run already knows: the file's

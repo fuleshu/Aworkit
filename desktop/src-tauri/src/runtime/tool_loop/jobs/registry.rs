@@ -146,7 +146,10 @@ impl ChildJobHandle {
 
     /// True while the child loop is still running.
     pub fn is_running(&self) -> bool {
-        self.state.lock().map(|state| state.running).unwrap_or(false)
+        self.state
+            .lock()
+            .map(|state| state.running)
+            .unwrap_or(false)
     }
 
     /// Records one live progress line and the child's latest counters.
@@ -221,7 +224,10 @@ impl ChildJobHandle {
 
     /// Latest live progress snapshot, if the run reported one.
     pub fn progress_value(&self) -> Option<Value> {
-        self.state.lock().ok().and_then(|state| state.progress.clone())
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.progress.clone())
     }
 
     /// Records the terminal outcome exactly once, from the run thread.
@@ -880,12 +886,7 @@ impl JobRegistry {
         match worker_of(runner) {
             WorkControlV1::Child(handle) => match operation {
                 "job_input" => {
-                    handle.steer(
-                        args["text"]
-                            .as_str()
-                            .ok_or("text missing")?
-                            .to_owned(),
-                    );
+                    handle.steer(args["text"].as_str().ok_or("text missing")?.to_owned());
                     Ok(json!({"jobId":id,"kind":"subagent","inputQueued":true,"mode":"steered"}))
                 }
                 "job_stop" => {
@@ -927,7 +928,9 @@ impl JobRegistry {
                                 args["closeStdin"].as_bool().unwrap_or(false),
                             )
                             .map_err(err)?;
-                        Ok(json!({"jobId":id,"inputQueued":true,"stdinClosing":args["closeStdin"] == true}))
+                        Ok(
+                            json!({"jobId":id,"inputQueued":true,"stdinClosing":args["closeStdin"] == true}),
+                        )
                     }
                     "job_stop" => {
                         session.stop();
@@ -1112,40 +1115,39 @@ impl JobRegistry {
 
     pub fn list_scoped(&self, owner: &str, scope: Option<&str>) -> Result<Value, String> {
         let state = self.state.lock().map_err(err)?;
-        Ok(
-            json!({
-                "jobs": state
-                    .entries
-                    .values()
-                    .filter(|e| {
-                        e.record.owner == owner
-                            && scope.is_none_or(|s| e.record.scope.as_deref() == Some(s))
-                    })
-                    .map(|e| json!({
-                        "jobId": e.record.id,
-                        "kind": e.record.kind,
-                        "running": e.record.snapshot.running,
-                        "status": job_status(&e.record, &e.record.snapshot),
-                        "childId": e.record.child.as_ref().and_then(|child| child["childId"].as_str()),
-                        "exitCode": e.record.snapshot.exit_code,
-                        "error": e.record.snapshot.error,
-                        "collected": e.record.collected,
-                        "kept": e.record.kept,
-                        "released": e.record.released,
-                        // Captured sizes stay listed after a discard, so a
-                        // resolved job can still be explained without its bytes.
-                        "stdoutBytes": e.record.snapshot.stdout_bytes,
-                        "stderrBytes": e.record.snapshot.stderr_bytes,
-                        "discardedOutput": e.record.discarded,
-                        "cursor": e.record.cursor,
-                    }))
-                    .collect::<Vec<_>>()
-            }),
-        )
+        Ok(json!({
+            "jobs": state
+                .entries
+                .values()
+                .filter(|e| {
+                    e.record.owner == owner
+                        && scope.is_none_or(|s| e.record.scope.as_deref() == Some(s))
+                })
+                .map(|e| json!({
+                    "jobId": e.record.id,
+                    "kind": e.record.kind,
+                    "running": e.record.snapshot.running,
+                    "status": job_status(&e.record, &e.record.snapshot),
+                    "childId": e.record.child.as_ref().and_then(|child| child["childId"].as_str()),
+                    "exitCode": e.record.snapshot.exit_code,
+                    "error": e.record.snapshot.error,
+                    "collected": e.record.collected,
+                    "kept": e.record.kept,
+                    "released": e.record.released,
+                    // Captured sizes stay listed after a discard, so a
+                    // resolved job can still be explained without its bytes.
+                    "stdoutBytes": e.record.snapshot.stdout_bytes,
+                    "stderrBytes": e.record.snapshot.stderr_bytes,
+                    "discardedOutput": e.record.discarded,
+                    "cursor": e.record.cursor,
+                }))
+                .collect::<Vec<_>>()
+        }))
     }
 
     /// The child identity behind a job, when the job is a delegated child run.
-    pub fn child_job(&self, owner: &str, id: &str) -> Result<Option<ChildJobInfo>, String> {        let state = self.state.lock().map_err(err)?;
+    pub fn child_job(&self, owner: &str, id: &str) -> Result<Option<ChildJobInfo>, String> {
+        let state = self.state.lock().map_err(err)?;
         let entry = owned(&state, owner, id)?;
         if entry.record.kind != JobKind::Subagent {
             return Ok(None);
@@ -1345,7 +1347,12 @@ fn job_status(record: &Record, snapshot: &ProcessSnapshot) -> &'static str {
         "stopped"
     } else if snapshot.error.is_some() {
         "failed"
-    } else if record.child.as_ref().and_then(|child| child["status"].as_str()) == Some("cancelled") {
+    } else if record
+        .child
+        .as_ref()
+        .and_then(|child| child["status"].as_str())
+        == Some("cancelled")
+    {
         "stopped"
     } else if record.child.is_some() {
         "completed"
@@ -1361,9 +1368,7 @@ fn admit_new_job(root: &Path, state: &mut State, owner: &str) -> Result<(), Stri
         let old = state
             .entries
             .iter()
-            .find(|(_, e)| {
-                !e.record.snapshot.running && (e.record.collected || e.record.released)
-            })
+            .find(|(_, e)| !e.record.snapshot.running && (e.record.collected || e.record.released))
             .map(|(id, _)| id.clone())
             .ok_or("job history is full; collect finished jobs first")?;
         if old.len() != 68
@@ -1396,7 +1401,8 @@ fn admit_new_job(root: &Path, state: &mut State, owner: &str) -> Result<(), Stri
             >= 8
     {
         return Err(
-            "running job capacity reached (8 per Chat, 32 total); stop or finish a job first".into(),
+            "running job capacity reached (8 per Chat, 32 total); stop or finish a job first"
+                .into(),
         );
     }
     Ok(())
@@ -1514,11 +1520,18 @@ mod tests {
         let (finish, resume) = std::sync::mpsc::channel();
         let owner = "chat.race";
         let id = registry
-            .start_child_scoped(owner, "invocation.race", None, "child.race", token.clone(), move |handle, _| {
-                resume.recv().map_err(err)?;
-                handle.progress("final output", json!({"status":"running"}));
-                Ok(json!({"status":"completed"}))
-            })
+            .start_child_scoped(
+                owner,
+                "invocation.race",
+                None,
+                "child.race",
+                token.clone(),
+                move |handle, _| {
+                    resume.recv().map_err(err)?;
+                    handle.progress("final output", json!({"status":"running"}));
+                    Ok(json!({"status":"completed"}))
+                },
+            )
             .unwrap();
         // Capture a read, then force settlement before the read builds its reply.
         let snapshot = {
@@ -1567,7 +1580,10 @@ mod tests {
                 "child.child.one",
                 CancellationToken::default(),
                 |handle, _| {
-                    handle.progress("working", json!({"childId":"child.child.one","status":"running"}));
+                    handle.progress(
+                        "working",
+                        json!({"childId":"child.child.one","status":"running"}),
+                    );
                     thread::sleep(Duration::from_millis(40));
                     Ok(json!({"childId":"child.child.one","status":"completed"}))
                 },
@@ -1577,7 +1593,14 @@ mod tests {
         let info = registry.child_job("chat.one", &id).unwrap().unwrap();
         assert_eq!(info.child_id, "child.child.one");
         let live = registry
-            .output("chat.one", &id, None, 65536, Duration::ZERO, &CancellationToken::default())
+            .output(
+                "chat.one",
+                &id,
+                None,
+                65536,
+                Duration::ZERO,
+                &CancellationToken::default(),
+            )
             .unwrap();
         assert_eq!(live["kind"], "subagent");
         assert_eq!(live["running"], true);
@@ -1596,7 +1619,13 @@ mod tests {
         assert_eq!(settled["child"]["status"], "completed");
         assert!(settled["stdout"].as_str().unwrap().contains("working"));
         // A second control path must not find it running.
-        assert!(!registry.child_job("chat.one", &id).unwrap().unwrap().running);
+        assert!(
+            !registry
+                .child_job("chat.one", &id)
+                .unwrap()
+                .unwrap()
+                .running
+        );
     }
 
     #[test]
@@ -1629,10 +1658,7 @@ mod tests {
             .unwrap();
         assert_eq!(kept["kept"], true);
         assert!(
-            registry
-                .completion_notice("chat.two")
-                .unwrap()
-                .is_none(),
+            registry.completion_notice("chat.two").unwrap().is_none(),
             "a kept running job no longer blocks completion"
         );
         assert!(registry.child_job("chat.other", &id).is_err());
@@ -1702,14 +1728,30 @@ mod tests {
             )
             .unwrap();
         registry.await_terminal("chat.release", &id).unwrap();
-        assert!(registry.completion_notice("chat.release").unwrap().is_some());
+        assert!(
+            registry
+                .completion_notice("chat.release")
+                .unwrap()
+                .is_some()
+        );
 
         let released = registry
-            .control_scoped("chat.release", None, "job_release", &json!({"jobId": id}), &token)
+            .control_scoped(
+                "chat.release",
+                None,
+                "job_release",
+                &json!({"jobId": id}),
+                &token,
+            )
             .unwrap();
         assert_eq!(released["released"], true);
         assert_eq!(released["alreadyReleased"], false);
-        assert!(registry.completion_notice("chat.release").unwrap().is_none());
+        assert!(
+            registry
+                .completion_notice("chat.release")
+                .unwrap()
+                .is_none()
+        );
 
         // Releasing again is a no-op, and the record still admits it was never read.
         let again = registry
@@ -1753,7 +1795,9 @@ mod tests {
             .unwrap();
         registry.await_terminal("chat.discard", &id).unwrap();
         let directory = registry.root.join(&id);
-        let captured = std::fs::metadata(directory.join("stdout.log")).unwrap().len();
+        let captured = std::fs::metadata(directory.join("stdout.log"))
+            .unwrap()
+            .len();
         assert!(captured > 0);
 
         let released = registry

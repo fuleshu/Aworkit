@@ -140,7 +140,13 @@ fn report_stall_if_due(
     let last_commit = stream
         .last_commit_epoch_seconds
         .load(std::sync::atomic::Ordering::Relaxed);
-    let age = stall_report_seconds(now, last_commit, last_reported, after_seconds, repeat_seconds)?;
+    let age = stall_report_seconds(
+        now,
+        last_commit,
+        last_reported,
+        after_seconds,
+        repeat_seconds,
+    )?;
     let sequence = stream.committed_sequence();
     // Reporting is durable evidence: if it cannot be committed the stream is
     // already unhealthy and says so on its own.
@@ -529,9 +535,7 @@ impl RunEventStream {
             .spawn(move || {
                 let mut last_reported: Option<u64> = None;
                 while !thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        PASS_STALL_POLL_MILLIS,
-                    ));
+                    std::thread::sleep(std::time::Duration::from_millis(PASS_STALL_POLL_MILLIS));
                     if thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
@@ -1654,14 +1658,16 @@ mod tests {
         assert_eq!(committed("workflow.capability-warning-cleared", "/b"), 1);
         // Only run evidence is written: no conversation message or model context
         // is produced, so the notice never reaches the model.
-        assert!(committer
-            .committed_events()
-            .unwrap()
-            .iter()
-            .all(|event| !matches!(
-                event.kind.as_str(),
-                "message.user" | "message.assistant"
-            ) && !event.kind.starts_with("context.")));
+        assert!(
+            committer
+                .committed_events()
+                .unwrap()
+                .iter()
+                .all(
+                    |event| !matches!(event.kind.as_str(), "message.user" | "message.assistant")
+                        && !event.kind.starts_with("context.")
+                )
+        );
     }
 
     #[test]
@@ -2119,9 +2125,7 @@ mod tests {
             .expect("the stall report is durable evidence");
         assert_eq!(stall.payload["status"], json!("stalled"));
         assert_eq!(stall.payload["lastCommittedSequence"], json!(sequence));
-        assert!(
-            stall.payload["ageSeconds"].as_u64().unwrap_or(0) >= PASS_STALL_AFTER_SECONDS
-        );
+        assert!(stall.payload["ageSeconds"].as_u64().unwrap_or(0) >= PASS_STALL_AFTER_SECONDS);
 
         // A continued stall is re-reported only after the repeat window.
         assert_eq!(
@@ -2180,10 +2184,8 @@ mod tests {
             ephemeral_semantic_event_committer(),
             CancellationToken::default(),
         ));
-        let observer = ModelRunEventObserver::for_model(
-            Arc::clone(&stream),
-            Some("model.chat".to_owned()),
-        );
+        let observer =
+            ModelRunEventObserver::for_model(Arc::clone(&stream), Some("model.chat".to_owned()));
         observer.model_turn_started(&json!({"messages": []}));
         observer.model_event(&ModelEventV1::Usage {
             input_tokens: 11,

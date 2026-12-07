@@ -141,10 +141,12 @@ impl FileAccess {
         let target = match dunce::canonicalize(&target) {
             Ok(target) => target,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && !directory_tool => {
-                let mut missing = vec![target
-                    .file_name()
-                    .ok_or("File path must name a file")?
-                    .to_owned()];
+                let mut missing = vec![
+                    target
+                        .file_name()
+                        .ok_or("File path must name a file")?
+                        .to_owned(),
+                ];
                 let mut ancestor = target.parent();
                 loop {
                     let Some(current) = ancestor else {

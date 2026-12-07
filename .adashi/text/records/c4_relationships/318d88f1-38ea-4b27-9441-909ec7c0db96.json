@@ -1,0 +1,18 @@
+{
+  "collection": "c4_relationships",
+  "data": {
+    "description": "Enables a bot, pairs the user, verifies the token and reports delivery health.",
+    "destination_external_id": "aworkit.trusted_core.telegram_gateway",
+    "external_id": "rel.telegram_settings.gateway",
+    "id": 1866807637,
+    "source_external_id": "aworkit.desktop_ui.telegram_settings",
+    "tags": "",
+    "technology": "",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "318d88f1-38ea-4b27-9441-909ec7c0db96",
+  "schemaVersion": 1
+}

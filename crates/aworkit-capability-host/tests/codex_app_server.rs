@@ -16,7 +16,9 @@ fn python_executable() -> Option<PathBuf> {
             let mut command = std::process::Command::new("python");
             command.args(["-c", "import sys; print(sys.executable)"]);
             aworkit_process::command::configure_background_command(&mut command);
-            command.output().ok()
+            command
+                .output()
+                .ok()
                 .filter(|output| output.status.success())
                 .and_then(|output| String::from_utf8(output.stdout).ok())
                 .map(|path| PathBuf::from(path.trim()))

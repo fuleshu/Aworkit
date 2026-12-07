@@ -4,10 +4,12 @@ use super::*;
 
 /// Preparation facts are a runtime context layer, never rewritten instructions.
 pub(super) fn capability_notice(node: &CompiledGraphNodeV1) -> Option<String> {
-    (!node.capability_warnings.is_empty()).then(|| format!(
-        "Workflow capability warnings (continue with available tools):\n{}",
-        node.capability_warnings.join("\n")
-    ))
+    (!node.capability_warnings.is_empty()).then(|| {
+        format!(
+            "Workflow capability warnings (continue with available tools):\n{}",
+            node.capability_warnings.join("\n")
+        )
+    })
 }
 
 /// Planning cannot invoke tools. Describe the first reachable Agents' real
@@ -82,7 +84,9 @@ pub(super) fn agent_messages(
     {
         sections.push(instructions.to_owned());
     }
-    if let Some(notice) = capability_notice(node) { sections.push(notice); }
+    if let Some(notice) = capability_notice(node) {
+        sections.push(notice);
+    }
     if node
         .tool_bindings
         .iter()

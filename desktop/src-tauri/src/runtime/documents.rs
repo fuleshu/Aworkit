@@ -577,7 +577,12 @@ impl CanonicalDocuments {
         let stored = Value::Object(stored);
         let saved = self
             .repository
-            .save(DocumentKind::Workflow, &workflow_id, None, &json_document(&stored)?)
+            .save(
+                DocumentKind::Workflow,
+                &workflow_id,
+                None,
+                &json_document(&stored)?,
+            )
             .map_err(|error| format!("cannot save workflow as '{}': {error}", name.trim()))?;
         self.workflows.insert(
             workflow_id.clone(),
@@ -692,15 +697,14 @@ impl CanonicalDocuments {
     /// A workflow name is what every dropdown shows, so two entries with the
     /// same name would be indistinguishable; the comparison ignores case and
     /// surrounding whitespace. `except` names the entry that may keep the name.
-    fn require_unused_workflow_name(
-        &self,
-        name: &str,
-        except: Option<&str>,
-    ) -> Result<(), String> {
+    fn require_unused_workflow_name(&self, name: &str, except: Option<&str>) -> Result<(), String> {
         let wanted = name.trim().to_lowercase();
         let taken = self.workflows.iter().any(|(id, state)| {
             except != Some(id.as_str())
-                && workflow_display_name(&state.document, id).trim().to_lowercase() == wanted
+                && workflow_display_name(&state.document, id)
+                    .trim()
+                    .to_lowercase()
+                    == wanted
         });
         if taken {
             return Err(format!(
@@ -1500,9 +1504,7 @@ fn migrate_triage_router_classifier(document: &mut Value) -> bool {
         if node.get("type").and_then(Value::as_str) != Some("model_call") {
             continue;
         }
-        let Some(configuration) = node
-            .get_mut("configuration")
-            .and_then(Value::as_object_mut)
+        let Some(configuration) = node.get_mut("configuration").and_then(Value::as_object_mut)
         else {
             continue;
         };
@@ -2256,9 +2258,7 @@ fn validate_loop_configuration(
 ) -> Result<(), String> {
     let keys = configuration_keys(config);
     let allowed = accepted_configuration_keys("loop");
-    if !keys.is_subset(&allowed)
-        || !required_configuration_keys("loop").is_subset(&keys)
-    {
+    if !keys.is_subset(&allowed) || !required_configuration_keys("loop").is_subset(&keys) {
         return Err(format!(
             "workflow node '{node_id}' loop configuration accepts exactly an exitCondition predicate and an optional maximumIterations integer"
         ));
@@ -2533,8 +2533,9 @@ mod tests {
                 "bundled workflow '{}' has no model-consuming node, so the runtime refuses to start it",
                 template.template_id
             );
-            validate_v1_executable_catalog(&template.document)
-                .unwrap_or_else(|error| panic!("bundled workflow '{}': {error}", template.template_id));
+            validate_v1_executable_catalog(&template.document).unwrap_or_else(|error| {
+                panic!("bundled workflow '{}': {error}", template.template_id)
+            });
         }
     }
 
@@ -2542,12 +2543,19 @@ mod tests {
     fn oversized_workflow_is_preserved_as_a_draft_but_never_saved_as_executable() {
         let root = TempDir::new().unwrap();
         let mut documents = CanonicalDocuments::open(root.path()).unwrap();
-        let mut oversized = documents.workflow_snapshot_for(&documents.default_workflow_id).document;
+        let mut oversized = documents
+            .workflow_snapshot_for(&documents.default_workflow_id)
+            .document;
         oversized["preservedMetadata"] = Value::String("x".repeat(MAXIMUM_WORKFLOW_SNAPSHOT_BYTES));
 
         let error = documents.save_workflow(1, oversized).unwrap_err();
         assert!(error.contains("executable 128 KiB persistence bound"));
-        assert_eq!(documents.workflow_snapshot_for(&documents.default_workflow_id).version, 1);
+        assert_eq!(
+            documents
+                .workflow_snapshot_for(&documents.default_workflow_id)
+                .version,
+            1
+        );
         let default_id = documents.workflow_library().default_workflow_id;
         assert!(documents.require_executable_workflow(&default_id).is_ok());
     }
@@ -2748,9 +2756,9 @@ mod tests {
                 args: Vec::new(),
                 cwd: None,
                 env: Vec::new(),
-            
-                                                         environment: Default::default(),
-                                                     },
+
+                environment: Default::default(),
+            },
         });
         settings.data.portable_history_enabled = true;
         settings.data.detailed_capture_enabled = true;
@@ -3095,7 +3103,12 @@ mod tests {
         broken["edges"] = json!([{"id": "broken", "source": "input", "target": "missing"}]);
         let error = documents.save_workflow(1, broken).unwrap_err();
         assert!(error.contains("target 'missing' does not exist"));
-        assert_eq!(documents.workflow_snapshot_for(&documents.default_workflow_id).version, 1);
+        assert_eq!(
+            documents
+                .workflow_snapshot_for(&documents.default_workflow_id)
+                .version,
+            1
+        );
         assert!(documents.require_executable_workflow(&workflow_id).is_ok());
     }
 
@@ -3229,8 +3242,7 @@ mod tests {
             .unwrap()
             .iter_mut()
             .find(|node| node["id"] == "classify.1")
-            .unwrap()["configuration"]["instructions"] =
-            Value::String("Classify my way.".into());
+            .unwrap()["configuration"]["instructions"] = Value::String("Classify my way.".into());
         assert!(!migrate_triage_router_classifier(&mut edited));
         assert_eq!(
             edited["nodes"]
@@ -3348,7 +3360,10 @@ mod tests {
                 .iter()
                 .any(|entry| entry.id == created_id)
         );
-        assert_eq!(documents.workflow_library().default_workflow_id, duplicate_id);
+        assert_eq!(
+            documents.workflow_library().default_workflow_id,
+            duplicate_id
+        );
         // Deleting another workflow never rewrites the default marker.
         assert_eq!(documents.workflow_library().version, library_version);
 
@@ -3368,7 +3383,9 @@ mod tests {
     fn save_as_stores_a_new_named_workflow_or_refuses_without_a_trace() {
         let root = TempDir::new().unwrap();
         let mut documents = CanonicalDocuments::open(root.path()).unwrap();
-        let mut document = documents.workflow_snapshot_for(&documents.default_workflow_id).document;
+        let mut document = documents
+            .workflow_snapshot_for(&documents.default_workflow_id)
+            .document;
         document["id"] = Value::String("workflow.foreign".into());
         document["name"] = Value::String("Imported Harness".into());
 

@@ -231,6 +231,8 @@ export function chatIntentPayload(intent: ChatIntent): unknown {
   if (intent.type === "resident_source_upsert") return intent.source;
   if (intent.type === "resident_source_delete") return { sourceId: intent.sourceId };
   if (intent.type === "resident_settings_update") return intent.settings;
+  if (intent.type === "resident_telegram_update")
+    return { telegram: intent.telegram };
   if (intent.type === "resident_run_now")
     return intent.prompt === undefined || intent.prompt.trim() === ""
       ? {}

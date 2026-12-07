@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "rel.telegram_gateway.api",
+    "resource_kind": "design.relationship",
+    "updated_at": "2026-12-07 10:54:50",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "fe613ab8-84d8-4d64-90f5-b141b435aaa3",
+  "schemaVersion": 1
+}

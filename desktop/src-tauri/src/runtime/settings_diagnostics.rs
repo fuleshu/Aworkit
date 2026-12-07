@@ -95,7 +95,10 @@ pub(crate) fn probe_tool_with_api_key(
     let bindings_supported = request.tool.credential_bindings.is_empty()
         || (tool_id == "tool.web_search"
             && request.tool.credential_bindings.len() == 1
-            && request.tool.credential_bindings[0].name == "api_key");
+            && request.tool.credential_bindings[0].name == "api_key")
+        || (tool_id == "tool.telegram.notify"
+            && request.tool.credential_bindings.len() == 1
+            && request.tool.credential_bindings[0].name == "token");
     let outcome = if bindings_supported {
         match tool_id.as_str() {
             "tool.files.read" | "tool.files.search" | "tool.files.list" | "tool.files.grep"
@@ -155,6 +158,7 @@ pub(crate) fn probe_tool_with_api_key(
                 probe_external_subagent_tool(&request.tool)
             }
             "tool.web_search" => probe_web_search_tool(&request.tool, api_key),
+            "tool.telegram.notify" => request.tool.validate_implemented_contract().map(|()|("adapter.telegram.notify".into(), "The Telegram notifier is installed. It sends only to the notification chat paired in Settings → Telegram; this test sends no message.".into())),
             "tool.web_fetch" | "tool.web_extract" => probe_web_fetch_tool(&request.tool),
             _ => Err(format!(
                 "No native built-in adapter is installed for '{}'.",
@@ -265,7 +269,9 @@ fn probe_subagent_tool(tool: &BuiltInToolConfigurationV2) -> Result<(String, Str
 
 /// Probe the installed delegation bridge without starting an external agent.
 /// The external-agent Settings connection test owns executable and login checks.
-fn probe_external_subagent_tool(tool: &BuiltInToolConfigurationV2) -> Result<(String, String), String> {
+fn probe_external_subagent_tool(
+    tool: &BuiltInToolConfigurationV2,
+) -> Result<(String, String), String> {
     tool.validate_implemented_contract()?;
     let adapter = if tool.id == "tool.subagent_codex" {
         "codex_app_server"

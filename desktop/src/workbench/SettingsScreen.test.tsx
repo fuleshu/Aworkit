@@ -198,11 +198,13 @@ describe("Settings v2 workbench", () => {
     const navigation = screen.getByRole("navigation", {
       name: "Settings sections",
     });
-    expect(within(navigation).getAllByRole("button")).toHaveLength(14);
+    expect(within(navigation).getAllByRole("button")).toHaveLength(15);
     // Plugins are configured in their own section, not under Tools or MCP.
     expect(within(navigation).getByRole("button", { name: /Tool Plugins/ })).toBeVisible();
     // ComfyUI owns its server connection, workflow tools and parameter authoring.
     expect(within(navigation).getByRole("button", { name: /ComfyUI/ })).toBeVisible();
+    // Telegram owns the system notification bot and its pairing.
+    expect(within(navigation).getByRole("button", { name: /Telegram/ })).toBeVisible();
     await user.click(within(navigation).getByRole("button", { name: /Approvals/ }));
     await user.selectOptions(screen.getByLabelText("Default approval mode"), "approve_for_me");
     expect(screen.queryByText(/unsupported in this build/i)).toBeNull();
@@ -3076,5 +3078,6 @@ function configuration(): SettingsConfigurationV2 {
       workflowFolder: null,
       workflowTools: [],
     },
+    telegram: { enabled: false },
   };
 }

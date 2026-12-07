@@ -2,11 +2,11 @@
 //! remain immutable; only a committed selection may replace a prompt prefix.
 use super::context_inspection::ContextDocument;
 use aworkit_capability_host::{
-    model_images::ImageDispatchV1, ModelAssistantContentV1, ModelToolContextV1,
-    ModelToolExchangeV1, ModelToolRequestV1,
+    ModelAssistantContentV1, ModelToolContextV1, ModelToolExchangeV1, ModelToolRequestV1,
+    model_images::ImageDispatchV1,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 mod surface;
 mod target;

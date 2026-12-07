@@ -259,23 +259,20 @@ impl McpToolRuntimeV1 {
         server_id: &StableId,
         tool_name: &str,
     ) -> Option<String> {
-        self.state
-            .lock()
-            .ok()
-            .and_then(|state| {
-                state
-                    .frozen
-                    .get(run_id.as_str())
-                    .and_then(|sessions| sessions.get(server_id.as_str()))
-                    .and_then(|snapshot| {
-                        snapshot
-                            .catalog
-                            .tools
-                            .iter()
-                            .find(|tool| tool.name == tool_name)
-                    })
-                    .map(|tool| tool.input_schema_hash.clone())
-            })
+        self.state.lock().ok().and_then(|state| {
+            state
+                .frozen
+                .get(run_id.as_str())
+                .and_then(|sessions| sessions.get(server_id.as_str()))
+                .and_then(|snapshot| {
+                    snapshot
+                        .catalog
+                        .tools
+                        .iter()
+                        .find(|tool| tool.name == tool_name)
+                })
+                .map(|tool| tool.input_schema_hash.clone())
+        })
     }
 
     /// Invokes exactly one discovered operation on the frozen session.
@@ -307,16 +304,20 @@ impl McpToolRuntimeV1 {
             // and retry this call, which had not started, so one slow or flaky
             // server cannot brick the Run until the application restarts. The
             // call that lost the transport is never replayed.
-            Err(McpSessionError::SessionDegraded) if !cancellation.is_cancelled() => match manager.reconnect_cancellable(server_id, cancellation) {
-                Ok(_) => manager.invoke_cancellable(server_id, call, cancellation).map_err(|error| {
-                    McpDispatchErrorV1::Rejected(format!("MCP call failed: {error}"))
-                }),
-                // The server went away and could not be brought back: it is not
-                // reachable right now, which the model can act on by starting it.
-                Err(error) => Err(McpDispatchErrorV1::Unreachable(format!(
-                    "MCP reconnect failed: {error}"
-                ))),
-            },
+            Err(McpSessionError::SessionDegraded) if !cancellation.is_cancelled() => {
+                match manager.reconnect_cancellable(server_id, cancellation) {
+                    Ok(_) => manager
+                        .invoke_cancellable(server_id, call, cancellation)
+                        .map_err(|error| {
+                            McpDispatchErrorV1::Rejected(format!("MCP call failed: {error}"))
+                        }),
+                    // The server went away and could not be brought back: it is not
+                    // reachable right now, which the model can act on by starting it.
+                    Err(error) => Err(McpDispatchErrorV1::Unreachable(format!(
+                        "MCP reconnect failed: {error}"
+                    ))),
+                }
+            }
             Err(error) => Err(McpDispatchErrorV1::Rejected(format!(
                 "MCP call failed: {error}"
             ))),
@@ -426,7 +427,7 @@ impl McpToolRuntimeV1 {
 mod tests {
     use super::*;
     use aworkit_capability_host::{
-        McpCallKindV1, McpCatalogV1, McpCancellationEvidenceV1, McpDispatchMilestoneV1,
+        McpCallKindV1, McpCancellationEvidenceV1, McpCatalogV1, McpDispatchMilestoneV1,
         McpFeatureSetV1, McpInitializeRequestV1, McpInitializeResponseV1, McpPeerCallResultV1,
         McpPeerErrorV1, McpToolDescriptorV1, McpTransportKindV1,
     };
@@ -574,10 +575,17 @@ mod tests {
         let run_id = StableId::parse("run.mcp-reconnect".to_owned()).expect("run id");
         let manifest = manifest(generation);
         let server_id = manifest.server_id.clone();
-        let snapshot = runtime.open_frozen(&run_id, &manifest, &CancellationToken::default()).expect("open session");
+        let snapshot = runtime
+            .open_frozen(&run_id, &manifest, &CancellationToken::default())
+            .expect("open session");
         let lost_call = call(&snapshot, "invoke.mcp-reconnect.1");
         let lost = runtime
-            .invoke(&run_id, &server_id, &lost_call, &CancellationToken::default())
+            .invoke(
+                &run_id,
+                &server_id,
+                &lost_call,
+                &CancellationToken::default(),
+            )
             .expect("call settles");
         assert!(
             lost.result.is_none(),

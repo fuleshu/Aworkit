@@ -66,9 +66,11 @@ pub fn install_application_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result
         .text("aworkit.settings", "Settings…")
         .separator()
         .close_window()
-        .item(&MenuItemBuilder::with_id("aworkit.quit", "Quit")
-            .accelerator("CmdOrCtrl+Q")
-            .build(app)?)
+        .item(
+            &MenuItemBuilder::with_id("aworkit.quit", "Quit")
+                .accelerator("CmdOrCtrl+Q")
+                .build(app)?,
+        )
         .build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -210,7 +212,8 @@ pub const MAXIMUM_PICK_EXTENSIONS: usize = 16;
 /// The chooser opens in the folder this session last browsed to, so a dialog
 /// does not restart at the application's own directory.
 pub fn pick_file<R: Runtime>(app: &AppHandle<R>, extensions: &[String]) -> Option<FilePath> {
-    let mut dialog = crate::dialog_session::seed(app.dialog().file().set_title("Open Aworkit file"));
+    let mut dialog =
+        crate::dialog_session::seed(app.dialog().file().set_title("Open Aworkit file"));
     if !extensions.is_empty() {
         let filters = extensions.iter().map(String::as_str).collect::<Vec<_>>();
         dialog = dialog.add_filter("Requested files", &filters);
@@ -223,10 +226,9 @@ pub fn pick_file<R: Runtime>(app: &AppHandle<R>, extensions: &[String]) -> Optio
 }
 
 pub fn pick_folder<R: Runtime>(app: &AppHandle<R>) -> Option<FilePath> {
-    let chosen = crate::dialog_session::seed(
-        app.dialog().file().set_title("Choose workspace folder"),
-    )
-    .blocking_pick_folder();
+    let chosen =
+        crate::dialog_session::seed(app.dialog().file().set_title("Choose workspace folder"))
+            .blocking_pick_folder();
     if let Some(path) = chosen.as_ref() {
         crate::dialog_session::remember_chosen_folder(path);
     }

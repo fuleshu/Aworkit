@@ -3,8 +3,7 @@
 use std::{fmt, time::Duration};
 
 use reqwest::{
-    Url,
-    RequestBuilder,
+    RequestBuilder, Url,
     header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue},
 };
 use serde::{Deserialize, Serialize};
@@ -235,8 +234,10 @@ impl AnthropicMessagesProvider {
                 .header(CONTENT_TYPE, "application/json")
                 .json(&body),
         )?;
-        let completion: MessagesResponse =
-            self.transport.send(request, cancellation).map_err(map_transport_error)?;
+        let completion: MessagesResponse = self
+            .transport
+            .send(request, cancellation)
+            .map_err(map_transport_error)?;
         let text = completion
             .content
             .into_iter()
@@ -344,7 +345,9 @@ impl ProviderEnginePortV1 for AnthropicMessagesProvider {
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let completion = self.complete(request, cancellation).map_err(ProviderError::from)?;
+        let completion = self
+            .complete(request, cancellation)
+            .map_err(ProviderError::from)?;
         if cancellation.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }

@@ -113,7 +113,15 @@ pub(super) fn synthesize_command(
     conversation_is_empty: bool,
     expected_version: u64,
 ) -> UiCommandInput {
-    let mut payload = json!({"input": item.prompt, "attachments": []});
+    // A Telegram photo rides on the queue row exactly like a pasted picture:
+    // the chat command path already accepts this array and the provider
+    // adapters already know how to send it.
+    let attachments = item
+        .payload
+        .get("attachments")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let mut payload = json!({"input": item.prompt, "attachments": attachments});
     if conversation_is_empty {
         payload["workflowId"] = Value::String(record.workflow_id.clone());
         if let Some(project_id) = &record.project_id {
@@ -285,8 +293,9 @@ fn settle(
                     None,
                     &finished_at,
                 )],
-            )
-            .map(|_| ())
+            )?;
+            post_result(&runtime, record, item, result.as_ref());
+            Ok(())
         }
         PassOutcome::CompletedAndResidentDone { result } => {
             settle_store(
@@ -337,7 +346,9 @@ fn settle(
                     }),
                 ));
             }
-            append_facts(&runtime, &chat_id, &settle_command_id(&item.item_id), facts).map(|_| ())
+            append_facts(&runtime, &chat_id, &settle_command_id(&item.item_id), facts)?;
+            post_result(&runtime, record, item, result.as_ref());
+            Ok(())
         }
         PassOutcome::Cancelled { result } => {
             settle_store(
@@ -372,6 +383,29 @@ fn settle(
 }
 
 /// Writes the terminal queue row and the Resident's pass bookkeeping.
+/// Posts a settled answer to Telegram, if this Resident has a bot.
+///
+/// Best effort: a delivery failure must never turn a settled pass into a
+/// failed one, so it is reported and the pass keeps its outcome.
+fn post_result(
+    runtime: &Arc<Mutex<DesktopRuntime>>,
+    record: &ResidentRecord,
+    item: &QueueItem,
+    result: Option<&PassResult>,
+) {
+    let Some(result) = result else {
+        return;
+    };
+    let Ok(mut core) = runtime.lock() else {
+        return;
+    };
+    if let Err(error) =
+        super::super::telegram::deliver_pass_result(&mut core, record, item, &result.text)
+    {
+        eprintln!("aworkit: could not queue the Telegram reply: {error}");
+    }
+}
+
 fn settle_store(
     runtime: &Arc<Mutex<DesktopRuntime>>,
     chat_id: &str,
@@ -450,6 +484,7 @@ fn finish_failed(
         Some(error),
         finished_at,
     )];
+    let mut paused_for_telegram = false;
     if let Some((reason, detail)) = failure_pause(runtime, &chat_id, kind, error)? {
         let core = runtime
             .lock()
@@ -467,6 +502,7 @@ fn finish_failed(
             .map_err(|error| error.to_string())?;
         // A superseded Run stays terminal; its failure is history, not a pause.
         if paused.state == ResidentState::Paused {
+            paused_for_telegram = true;
             facts.push((
                 "chat.resident-state-changed",
                 json!({
@@ -479,6 +515,17 @@ fn finish_failed(
                     "createdAt": finished_at,
                 }),
             ));
+        }
+    }
+    if let Ok(mut core) = runtime.lock() {
+        if let Err(error) = super::super::telegram::deliver_pass_failure(
+            &mut core,
+            record,
+            item,
+            error,
+            paused_for_telegram,
+        ) {
+            eprintln!("aworkit: could not queue the Telegram failure notice: {error}");
         }
     }
     append_facts(runtime, &chat_id, &settle_command_id(&item.item_id), facts).map(|_| ())
@@ -790,6 +837,7 @@ fn origin_name(item: &QueueItem) -> &'static str {
         aworkit_local_store::QueueOrigin::Watch => "watch",
         aworkit_local_store::QueueOrigin::Api => "api",
         aworkit_local_store::QueueOrigin::Manual => "manual",
+        aworkit_local_store::QueueOrigin::Telegram => "telegram",
     }
 }
 
@@ -826,6 +874,11 @@ mod tests {
             budget_warning_day: None,
             unpriced_usage: false,
             prompt: None,
+            telegram_credential_ref: None,
+            telegram_bot_username: None,
+            telegram_chat_id: None,
+            telegram_paired_user_id: None,
+            telegram_enabled: false,
         }
     }
 

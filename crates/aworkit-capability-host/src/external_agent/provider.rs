@@ -784,12 +784,10 @@ mod tests {
 
     #[test]
     fn progress_notes_are_bounded_and_blank_notes_are_dropped() {
-        assert!(
-            SubagentProgressV1::bounded(SubagentProgressKindV1::Tool, "   ").is_none()
-        );
+        assert!(SubagentProgressV1::bounded(SubagentProgressKindV1::Tool, "   ").is_none());
         let long = "é".repeat(MAXIMUM_PROGRESS_TEXT_BYTES);
-        let note = SubagentProgressV1::bounded(SubagentProgressKindV1::Commentary, long)
-            .expect("note");
+        let note =
+            SubagentProgressV1::bounded(SubagentProgressKindV1::Commentary, long).expect("note");
         assert!(note.text.len() <= MAXIMUM_PROGRESS_TEXT_BYTES);
         assert!(note.text.chars().all(|character| character == 'é'));
         assert_eq!(note.kind.as_str(), "commentary");

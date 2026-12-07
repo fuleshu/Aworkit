@@ -1,0 +1,61 @@
+{
+  "collection": "markdown_design_documents",
+  "data": {
+    "body": {
+      "lines": [
+        "# Telegram implementation notes\n",
+        "\n",
+        "What shipped, where it lives, and the places the implementation had to be more specific than the specification above.\n",
+        "\n",
+        "## Code map\n",
+        "\n",
+        "| Concern | Code |\n",
+        "| --- | --- |\n",
+        "| Bot API client, error classification, token redaction | `crates/aworkit-capability-host/src/telegram/api.rs`, `redact.rs`, `types.rs` |\n",
+        "| 4096/1024 message shaping with fence rebalancing | `crates/aworkit-capability-host/src/telegram/split.rs` |\n",
+        "| Per-chat and global pacing | `crates/aworkit-capability-host/src/telegram/pacing.rs` |\n",
+        "| Durable delivery queue drain | `desktop/src-tauri/src/runtime/telegram/delivery.rs` |\n",
+        "| Resident bot pollers, pairing, commands, admission | `desktop/src-tauri/src/runtime/telegram/poller.rs` |\n",
+        "| Token and target resolution, pairing, status | `desktop/src-tauri/src/runtime/service/telegram.rs` |\n",
+        "| `notify` tool | `desktop/tool-plugins/aworkit-native/tool-plugin.json`, `runtime/tool_loop.rs` |\n",
+        "| Settings and Resident panel | `desktop/src/workbench/settings-v2/TelegramSection.tsx`, `desktop/src/chat/ResidentPanel.tsx` |\n",
+        "\n",
+        "## Deltas the implementation decided\n",
+        "\n",
+        "1. **Pairing is per bot, not only for the system bot.** Each bot gets a one-time six-digit code with a ten-minute window (`TelegramGateway::start_pairing`). The system bot polls Telegram only while such a window is open; a Resident bot polls whenever it is enabled so it can receive ordinary messages.\n",
+        "2. **A Resident bot binds a chat on `/start <code>`, not by pasting a chat id.** The paired user id is stored on the Resident row and every other sender is ignored silently. Changing the bot credential clears the pairing, because a new bot is a new conversation.\n",
+        "3. **Queue origin gained `telegram`.** Admission uses the existing `ResidentStore::admit`, with `origin: telegram`, a per-message group key `telegram:<chat>:<message>` (never per chat, so two messages are two prompts), and an idempotency key derived from `update_id`.\n",
+        "4. **Photos ride the existing attachment field.** The poller resolves `getFile`, downloads with a 20 MiB cap, validates through `ChatImageStore::import_bytes`, and stores the attachment descriptors in the queue payload. `synthesize_command` now forwards `payload.attachments` instead of an empty array, so the pass sees exactly what a pasted picture would deliver. Before admitting, the Resident's workflow tiers are resolved and a model without the `vision` capability refuses the photo with a stated reason while keeping any caption text.\n",
+        "5. **The `notify` tool freezes Settings, not model arguments.** At run freeze the tool's configuration is rewritten with the paired `chatId` and the token is a credential lease, so the model can never choose a recipient. An unconfigured bot freezes as an unconfigured capability whose call returns a model-visible error naming Settings → Telegram; it does not break the workflow.\n",
+        "6. **Delivery is queued, the tool is synchronous.** Alerts and Resident answers go through `telegram_delivery` and the one worker thread with pacing, retry and `retry_after`. The agent tool sends inside the call so the model learns the outcome immediately.\n",
+        "7. **A pair of new tables and five Resident columns** (schema v7) hold the delivery queue, the poll offset and the Resident binding.\n",
+        "\n",
+        "## Known v1 boundaries\n",
+        "\n",
+        "- Outbound is text only: no outbound photos or captions and no streaming message edits. Inbound photos are fully supported.\n",
+        "- An album arrives as separate messages and is admitted as separate prompts; albums are not merged.\n",
+        "- No voice notes or speech-to-text.\n",
+        "- One bot belongs to one Resident. A Telegram DM binds to one Resident, so a second Resident needs a second bot.\n",
+        "- A poller may keep a long poll open for up to 50 s after its bot is disabled; it exits as soon as that poll returns and admits nothing in the meantime.\n",
+        "\n",
+        "## Verification\n",
+        "\n",
+        "- `cargo test -p aworkit-local-store` — schema, delivery and Resident Telegram round-trips.\n",
+        "- `cargo test -p aworkit-capability-host --lib` — 228 tests including the transport, splitting, pacing and redaction suites.\n",
+        "- `cargo test --lib` in `desktop/src-tauri` — 887 tests, including message shaping, pairing expiry, update idempotency, tool freeze/refusal and argument validation.\n",
+        "- `npx tsc --noEmit` and `npx vitest run src/workbench src/chat` — 807 tests.\n",
+        "\n",
+        "No test contacts Telegram; every transport test uses a canned-answer transport. A live smoke test needs a dedicated bot from @BotFather and is the remaining manual step.\n"
+      ]
+    },
+    "external_id": "aworkit.telegram-implementation",
+    "id": 41884561628,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "title": "Telegram implementation notes"
+  },
+  "deleted": false,
+  "identity": "70ce329a-9dfa-4892-a831-e2fd48fcbb05",
+  "schemaVersion": 1
+}

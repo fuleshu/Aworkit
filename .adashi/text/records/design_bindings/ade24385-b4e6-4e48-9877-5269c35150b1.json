@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-07 11:34:37",
+    "design_external_id": "aworkit.trusted_core.telegram_gateway",
+    "id": 49512270734,
+    "target": "crates/aworkit-capability-host/src/telegram",
+    "target_type": "file",
+    "updated_at": "2026-12-07 11:34:37",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "ade24385-b4e6-4e48-9877-5269c35150b1",
+  "schemaVersion": 1
+}

@@ -43,6 +43,7 @@ pub enum CapabilityKindV1 {
     Goal,
     AskUser,
     Browse,
+    Notify,
     Subagent,
     Mcp,
     Plugin,

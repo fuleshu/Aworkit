@@ -994,6 +994,7 @@ function emptySettingsV2Snapshot(): SettingsV2Snapshot {
         workflowFolder: null,
         workflowTools: [],
       },
+      telegram: { enabled: false },
     },
     providerHealth: [],
   };

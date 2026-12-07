@@ -50,11 +50,12 @@ pub(crate) fn inspect_extension_manifest_details_v2(
     validate_selected_path(manifest_path)?;
     reject_symlink_components(manifest_path)?;
 
-    let canonical_path =
-        dunce::canonicalize(manifest_path).map_err(|source| ExtensionInspectionError::FileSystem {
+    let canonical_path = dunce::canonicalize(manifest_path).map_err(|source| {
+        ExtensionInspectionError::FileSystem {
             operation: "canonicalize the extension manifest",
             source,
-        })?;
+        }
+    })?;
     let canonical_text = validated_path_text(&canonical_path)?;
 
     let path_metadata = fs::symlink_metadata(&canonical_path).map_err(|source| {

@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use aworkit_desktop::documents_extras::{DocumentsExtrasReport, DocumentsExtrasRoot};
 use aworkit_desktop::management::{
     ManagementRepairCommandInput, ManagementRepairProjectionDto, ManagementRepairReceipt,
 };
@@ -19,12 +20,12 @@ use aworkit_desktop::runtime::{
     ModelDiscoveryRequestV2, ModelDiscoveryResultV2, PathActionOutcomeV1, PathActionRequestV1,
     ProjectProbeRequestV2, ProjectProbeResultV2, ProviderProbeRequestV2, ProviderProbeResultV2,
     ProviderTestInput, ProviderTestResult, SettingsCommitInput, SettingsSnapshot,
-    SettingsV2CommitInput, SettingsV2Snapshot, ToolProbeRequestV2, ToolProbeResultV2,
-    UiCommandInput, UiCommandReceipt, WorkflowCancellationController, WorkflowCommitInput,
-    WorkflowCreateInput, WorkflowCreateReceipt, WorkflowDuplicateInput, WorkflowLibrarySnapshot,
-    WorkflowRenameInput, WorkflowSaveAsInput, WorkflowSnapshot, WorkflowTargetInput,
+    SettingsV2CommitInput, SettingsV2Snapshot, TelegramBotHealth, TelegramVerifyInput,
+    ToolProbeRequestV2, ToolProbeResultV2, UiCommandInput, UiCommandReceipt,
+    WorkflowCancellationController, WorkflowCommitInput, WorkflowCreateInput,
+    WorkflowCreateReceipt, WorkflowDuplicateInput, WorkflowLibrarySnapshot, WorkflowRenameInput,
+    WorkflowSaveAsInput, WorkflowSnapshot, WorkflowTargetInput,
 };
-use aworkit_desktop::documents_extras::{DocumentsExtrasReport, DocumentsExtrasRoot};
 use tauri::{Emitter, Manager};
 
 mod desktop_bootstrap;
@@ -464,6 +465,69 @@ async fn settings_v2_delete_credential(
     })
     .await
     .map_err(|error| format!("credential-delete worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn telegram_verify_bot(
+    runtime: tauri::State<'_, SharedRuntime>,
+    request: TelegramVerifyInput,
+) -> Result<TelegramBotHealth, String> {
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = runtime
+            .lock()
+            .map_err(|_| "desktop runtime lock is unavailable".to_owned())?;
+        aworkit_desktop::runtime::telegram::verify(&mut core, request)
+    })
+    .await
+    .map_err(|error| format!("telegram verify worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn telegram_send_test(
+    runtime: tauri::State<'_, SharedRuntime>,
+) -> Result<TelegramBotHealth, String> {
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = runtime
+            .lock()
+            .map_err(|_| "desktop runtime lock is unavailable".to_owned())?;
+        aworkit_desktop::runtime::telegram::send_test_message(&mut core)
+    })
+    .await
+    .map_err(|error| format!("telegram test worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn telegram_start_pairing(
+    runtime: tauri::State<'_, SharedRuntime>,
+    request: aworkit_desktop::runtime::TelegramPairingRequest,
+) -> Result<aworkit_desktop::runtime::TelegramPairingCode, String> {
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut core = runtime
+            .lock()
+            .map_err(|_| "desktop runtime lock is unavailable".to_owned())?;
+        core.telegram_start_pairing(request)
+    })
+    .await
+    .map_err(|error| format!("telegram pairing worker failed: {error}"))?
+}
+
+#[tauri::command]
+async fn telegram_bot_status(
+    runtime: tauri::State<'_, SharedRuntime>,
+    bot_key: String,
+) -> Result<aworkit_desktop::runtime::TelegramBotStatus, String> {
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let core = runtime
+            .lock()
+            .map_err(|_| "desktop runtime lock is unavailable".to_owned())?;
+        core.telegram_bot_status(&bot_key)
+    })
+    .await
+    .map_err(|error| format!("telegram status worker failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1135,6 +1199,10 @@ fn main() {
                 settings_v2_store_credential,
                 settings_v2_delete_credential,
                 settings_v2_test_provider,
+                telegram_verify_bot,
+                telegram_send_test,
+                telegram_start_pairing,
+                telegram_bot_status,
                 settings_v2_discover_models,
                 settings_v2_comfyui_probe,
                 settings_v2_comfyui_start,

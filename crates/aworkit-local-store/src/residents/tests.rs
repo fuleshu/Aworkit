@@ -954,7 +954,7 @@ fn upgrades_a_v5_database_with_the_resident_prompt_column() {
     let version: i32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     drop(connection);
     std::fs::remove_file(path).expect("cleanup");
 }

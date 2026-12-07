@@ -417,17 +417,21 @@ mod tests {
         .expect("saved document continuation");
 
         // Offsets beyond the maximum retained web document stay rejected.
-        assert!(validate_continuation(&json!({
-            "url":"https://example.com",
-            "offset": 9_000_000_u64
-        }))
-        .is_err());
+        assert!(
+            validate_continuation(&json!({
+                "url":"https://example.com",
+                "offset": 9_000_000_u64
+            }))
+            .is_err()
+        );
         // Non-integer offsets stay rejected.
-        assert!(validate_continuation(&json!({
-            "url":"https://example.com",
-            "offset": "6000"
-        }))
-        .is_err());
+        assert!(
+            validate_continuation(&json!({
+                "url":"https://example.com",
+                "offset": "6000"
+            }))
+            .is_err()
+        );
     }
     #[test]
     fn cancellation_scope_observes_parent_and_deadline_without_cancelling_parent() {

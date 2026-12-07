@@ -127,11 +127,7 @@ impl ProviderRecoveryBudget {
     /// The model-visible notice for one provider failure, written onto the frozen
     /// request. Bounded like every other advisory, so it can never make the
     /// request invalid and can never end the turn.
-    fn note(
-        &mut self,
-        error: &ProviderError,
-        provider_request: &mut ModelToolRequestV1,
-    ) -> String {
+    fn note(&mut self, error: &ProviderError, provider_request: &mut ModelToolRequestV1) -> String {
         self.reports = self.reports.saturating_add(1);
         // The ledger exists only to tell a repeat from a new condition. It is
         // bounded so a long run cannot grow it without limit; forgetting an old
@@ -263,17 +259,25 @@ fn bound_request_notices(request: &mut ModelToolRequestV1) {
 pub(crate) trait ModelToolInvocationPortV1 {
     /// A delegated invocation can return an unmet permission to its parent
     /// after committing the current exchange, without another provider call.
-    fn handoff_notice(&self) -> Option<String> { None }
+    fn handoff_notice(&self) -> Option<String> {
+        None
+    }
     /// Runtime facts; implementations must not accept model claims as job settlement.
-    fn outstanding_jobs(&self) -> Result<Option<String>, String> { Ok(None) }
+    fn outstanding_jobs(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn stop_unkept_jobs(&self) {}
     /// Terminal delegated-child statuses the delegating Agent has not been told
     /// yet. The report is produced once and committed before dispatch, so a
     /// restart re-delivers it instead of replaying the child.
-    fn pending_delegation_reports(&self) -> Result<Option<String>, String> { Ok(None) }
+    fn pending_delegation_reports(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// A spend or quota limit another pass or child already observed for this
     /// Chat's provider. It belongs to the account, so nothing may dispatch into it.
-    fn provider_limit_notice(&self) -> Option<String> { None }
+    fn provider_limit_notice(&self) -> Option<String> {
+        None
+    }
     /// Record the first account-scoped limit so every sibling dispatch stops too.
     fn record_provider_limit(&self, _text: &str) {}
     /// Record one classified provider answer on the attempt: class, the
@@ -667,7 +671,14 @@ fn run_model_tool_loop_v1(
         cache.add(turn_output.cache);
 
         if turn_output.calls.is_empty() {
-            if job_completion.defer(authority, request.outer_invocation_id, turn, &turn_output.assistant_content, &mut exchanges, &mut pending_runtime_notice) {
+            if job_completion.defer(
+                authority,
+                request.outer_invocation_id,
+                turn,
+                &turn_output.assistant_content,
+                &mut exchanges,
+                &mut pending_runtime_notice,
+            ) {
                 turn = turn.saturating_add(1);
                 continue;
             }
@@ -706,29 +717,25 @@ fn run_model_tool_loop_v1(
         let mut results = Vec::with_capacity(turn_output.calls.len());
         job_completion.progressed();
         for (index, call) in turn_output.calls.iter().enumerate() {
-            let settled = match authority.invoke(
-                request.outer_invocation_id,
-                turn,
-                call,
-                cancellation,
-            ) {
-                Ok(settled) => settled,
-                Err(error) => {
-                    // A tool that cannot settle is reported to the model as an
-                    // error result it can act on; it never ends the node.
-                    let result = tool_failure_result(call, &error);
-                    results.push(model_facing_tool_result(
-                        &result,
-                        &call.capability_id,
-                        request.maximum_tool_output_bytes,
-                    ));
-                    append_runtime_notices(
-                        &mut pending_runtime_notice,
-                        vec![tool_failure_notice(call, &error)],
-                    );
-                    continue;
-                }
-            };
+            let settled =
+                match authority.invoke(request.outer_invocation_id, turn, call, cancellation) {
+                    Ok(settled) => settled,
+                    Err(error) => {
+                        // A tool that cannot settle is reported to the model as an
+                        // error result it can act on; it never ends the node.
+                        let result = tool_failure_result(call, &error);
+                        results.push(model_facing_tool_result(
+                            &result,
+                            &call.capability_id,
+                            request.maximum_tool_output_bytes,
+                        ));
+                        append_runtime_notices(
+                            &mut pending_runtime_notice,
+                            vec![tool_failure_notice(call, &error)],
+                        );
+                        continue;
+                    }
+                };
             results.push(model_facing_tool_result(
                 &settled.result,
                 &call.capability_id,
@@ -872,7 +879,9 @@ fn execute_tool_turn_with_timeout_recovery(
     match authority.outstanding_jobs() {
         Ok(Some(jobs)) => append_runtime_notices(
             &mut retry_notice,
-            vec![format!("Current shell jobs (other work may continue while they run): {jobs}")],
+            vec![format!(
+                "Current shell jobs (other work may continue while they run): {jobs}"
+            )],
         ),
         Ok(None) => {}
         Err(error) => append_runtime_notices(
@@ -983,12 +992,15 @@ fn execute_tool_turn_with_timeout_recovery(
             None => gateway.execute_tool_turn_cancellable(plan, &provider_request, cancellation),
         };
         // Context recovery still needs the frozen catalog to resolve history.
-        if turn.is_err() && let Some(tools) = withheld_tools {
+        if turn.is_err()
+            && let Some(tools) = withheld_tools
+        {
             provider_request.tools = tools;
         }
         match turn {
-            Err(error) if is_context_overflow(&error)
-                && overflow_retries < preparation.max_overflow_retries =>
+            Err(error)
+                if is_context_overflow(&error)
+                    && overflow_retries < preparation.max_overflow_retries =>
             {
                 authority.note_provider_failure(
                     ProviderFailureClassV1::ContextTooLarge.as_str(),
@@ -1059,7 +1071,11 @@ fn execute_tool_turn_with_timeout_recovery(
                     } else {
                         ProviderReactionV1::StopConfiguration
                     };
-                    authority.note_provider_failure(class.as_str(), &provider_text, reaction.as_str());
+                    authority.note_provider_failure(
+                        class.as_str(),
+                        &provider_text,
+                        reaction.as_str(),
+                    );
                     return Err(ProviderError::Failed(format!(
                         "{provider_text}\n\n{}",
                         class.remedy()
@@ -1331,7 +1347,14 @@ fn run_model_tool_loop_approval_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if job_completion.defer(authority, request.outer_invocation_id, turn, &turn_output.assistant_content, &mut exchanges, &mut pending_runtime_notice) {
+            if job_completion.defer(
+                authority,
+                request.outer_invocation_id,
+                turn,
+                &turn_output.assistant_content,
+                &mut exchanges,
+                &mut pending_runtime_notice,
+            ) {
                 turn = turn.saturating_add(1);
                 continue;
             }
@@ -1572,7 +1595,14 @@ fn run_model_tool_loop_resume_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if job_completion.defer(authority, request.outer_invocation_id, turn, &turn_output.assistant_content, &mut exchanges, &mut pending_runtime_notice) {
+            if job_completion.defer(
+                authority,
+                request.outer_invocation_id,
+                turn,
+                &turn_output.assistant_content,
+                &mut exchanges,
+                &mut pending_runtime_notice,
+            ) {
                 turn = turn.saturating_add(1);
                 continue;
             }

@@ -10,13 +10,13 @@ use std::{
 };
 
 use aworkit_capability_host::{
-    CancellationToken, InjectionTargetV1, MCP_PROTOCOL_2025_11_25, MCP_PROTOCOL_2026_07_28, McpCallKindV1, McpCallV1,
-    McpInputKindV1,
-    McpPeerTransportConfigV1, McpServerManifestV1, McpSessionManager, McpStdioTransportConfigV1,
-    McpStreamableHttpTransportConfigV1, McpTransportEndpointV1, McpTransportKindV1,
-    OutcomeDispositionV1, ProductionMcpPeer, RedeemLeaseRequestV1, RetrySafetyV1, SecretDeliveryV1, SecretFieldPlanV1,
-    SecretLeaseClientV1, SecretLeaseHandleV1, SecretMaterializationError,
-    SecretMaterializationPlanV1, SecretMaterializer,
+    CancellationToken, InjectionTargetV1, MCP_PROTOCOL_2025_11_25, MCP_PROTOCOL_2026_07_28,
+    McpCallKindV1, McpCallV1, McpInputKindV1, McpPeerTransportConfigV1, McpServerManifestV1,
+    McpSessionManager, McpStdioTransportConfigV1, McpStreamableHttpTransportConfigV1,
+    McpTransportEndpointV1, McpTransportKindV1, OutcomeDispositionV1, ProductionMcpPeer,
+    RedeemLeaseRequestV1, RetrySafetyV1, SecretDeliveryV1, SecretFieldPlanV1, SecretLeaseClientV1,
+    SecretLeaseHandleV1, SecretMaterializationError, SecretMaterializationPlanV1,
+    SecretMaterializer,
 };
 use aworkit_protocol::{ProcessGeneration, StableId};
 use zeroize::Zeroizing;
@@ -106,11 +106,16 @@ fn real_stdio_peer_negotiates_legacy_discovers_and_calls_a_tool() {
     assert!(snapshot.features.tools);
     assert_eq!(snapshot.catalog.tools.len(), 1);
     assert_eq!(snapshot.catalog.tools[0].name, "echo");
-    let hints = snapshot.catalog.tools[0].annotations.as_ref().expect("server annotations");
+    let hints = snapshot.catalog.tools[0]
+        .annotations
+        .as_ref()
+        .expect("server annotations");
     assert_eq!(hints.read_only_hint, Some(true));
     assert_eq!(hints.destructive_hint, Some(false));
-    assert!(!snapshot.catalog.tools[0].side_effect_known_read_only,
-        "approval hints never prove side-effect freedom");
+    assert!(
+        !snapshot.catalog.tools[0].side_effect_known_read_only,
+        "approval hints never prove side-effect freedom"
+    );
 
     let outcome = manager
         .invoke(
@@ -154,17 +159,28 @@ fn real_stdio_peer_negotiates_legacy_discovers_and_calls_a_tool() {
         let manager = manager.clone();
         let token = cancellation.clone();
         thread::spawn(move || {
-            finished.send(manager.invoke_cancellable(&stable_id("mcp.fixture"), &tool, &token)).unwrap();
+            finished
+                .send(manager.invoke_cancellable(&stable_id("mcp.fixture"), &tool, &token))
+                .unwrap();
         })
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !marker.is_file() && std::time::Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(marker.is_file(), "the MCP server received the hanging request");
+    assert!(
+        marker.is_file(),
+        "the MCP server received the hanging request"
+    );
     cancellation.cancel();
-    let outcome = result.recv_timeout(Duration::from_secs(2)).expect("Stop releases the local wait").unwrap();
-    assert_eq!(outcome.outcome.disposition, OutcomeDispositionV1::OutcomeUncertain);
+    let outcome = result
+        .recv_timeout(Duration::from_secs(2))
+        .expect("Stop releases the local wait")
+        .unwrap();
+    assert_eq!(
+        outcome.outcome.disposition,
+        OutcomeDispositionV1::OutcomeUncertain
+    );
     assert_eq!(outcome.outcome.retry_safety, RetrySafetyV1::NotSafe);
     worker.join().unwrap();
     manager.close(&stable_id("mcp.fixture")).expect("close");

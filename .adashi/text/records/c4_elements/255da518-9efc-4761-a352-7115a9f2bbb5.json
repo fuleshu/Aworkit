@@ -1,0 +1,33 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Owns every byte Aworkit exchanges with Telegram, in both directions, without becoming a second executor or a second history.\n",
+        "\n",
+        "Two roles share one transport. The system bot is configured once in Settings and is one-way out: it delivers Aworkit-level notifications, the failure or budget pause of a Resident that has no bot of its own, and the messages of the notify tool. A Resident bot is configured on one Resident and is two-way: a single poller per enabled bot long-polls getUpdates with a persisted offset, filters on the paired Telegram user, and admits each text or photo message through ResidentStore::admit with origin telegram, group key telegram:<chat>, an idempotency key derived from update_id and a payload carrying the Telegram chat, message id and attachment descriptors, so a restart replays one update at most once. Inbound admission is exactly the HTTP source's admission: the same queue, pause gate, 100-item bound, coalescing and supervisor claim. Nothing here dispatches a pass.\n",
+        "\n",
+        "Outbound is one durable delivery queue shared by both roles: a row per message with target bot, target chat, text, attempt count and next-attempt time, drained by one worker thread that owns per-chat pacing at one message per second and a global cap of thirty per second. A settled Resident pass posts its result to the Telegram thread that last spoke, else to the paired chat, as one final message after a typing indicator; a pass that fails or pauses posts its reason and a /resume hint. Text longer than 4096 characters after entity parsing is split on paragraph then code-fence boundaries, and a caption stays within 1024 characters. A 429 honours retry_after exactly; a 5xx or transport error retries with a bounded backoff; a 401/403 stops that bot, records a durable surface error shown in Settings and leaves queued rows pending rather than dropping them. Delivery never blocks a pass or the supervisor tick: enqueue is a store write, and the worker is the only caller that waits on the network.\n",
+        "\n",
+        "Commands are recognised before admission and never become prompts: /start with a one-time pairing code binds the Telegram user to the Resident and records the paired user id, /status reports state, queue depth and today's cost, /pause and /resume request the same lifecycle transitions as the desktop controls, and anything else while paused is refused with the Resident's reason. Every other message is admitted.\n",
+        "\n",
+        "Secrets: a bot token is a credential-vault entry with one token field; the settings document holds only the opaque credential reference, the verified bot username and the pairing record. Tokens never enter the event ledger, the delivery queue payload, a log line or an error string; transport errors are redacted before they are stored.\n",
+        "\n",
+        "Non-responsibilities: no model call, no pass dispatch, no queue semantics of its own, no second conversation, no webhook server, no voice or STT, no group or topic support, and no arbitrary-chat targeting from a tool."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.trusted_core.telegram_gateway",
+    "id": 22332912367,
+    "name": "Telegram Delivery & Resident Gateway",
+    "parent_external_id": "aworkit.trusted_core",
+    "tags": "",
+    "technology": "Rust, HTTPS long polling",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "255da518-9efc-4761-a352-7115a9f2bbb5",
+  "schemaVersion": 1
+}

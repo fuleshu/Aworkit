@@ -127,7 +127,9 @@ pub(crate) fn openai_tool_request(
         if !reasoning.is_empty() {
             assistant["reasoning_content"] = Value::String(reasoning);
         }
-        if !calls.is_empty() { assistant["tool_calls"] = json!(calls); }
+        if !calls.is_empty() {
+            assistant["tool_calls"] = json!(calls);
+        }
         messages.push(assistant);
         for result in &exchange.results {
             let call = exchange
@@ -322,7 +324,11 @@ mod tests {
     fn xiaomi_thinking_uses_its_native_field_and_honors_turn_overrides() {
         let mut defaults = OpenAiRequestParametersV1::default();
         defaults.xiaomi_mimo = true;
-        for (setting, expected) in [(None, None), (Some(true), Some("enabled")), (Some(false), Some("disabled"))] {
+        for (setting, expected) in [
+            (None, None),
+            (Some(true), Some("enabled")),
+            (Some(false), Some("disabled")),
+        ] {
             let mut overrides = BTreeMap::from([
                 ("reasoningEffort".into(), json!("high")),
                 ("preserveThinking".into(), json!(true)),
@@ -330,10 +336,15 @@ mod tests {
             if let Some(enabled) = setting {
                 overrides.insert("enableThinking".into(), json!(enabled));
             }
-            let parameters = defaults.with_overrides(&overrides).expect("MiMo parameters");
+            let parameters = defaults
+                .with_overrides(&overrides)
+                .expect("MiMo parameters");
             let mut body = json!({});
             parameters.apply(&mut body);
-            assert_eq!(body.pointer("/thinking/type").and_then(Value::as_str), expected);
+            assert_eq!(
+                body.pointer("/thinking/type").and_then(Value::as_str),
+                expected
+            );
             assert!(body.get("reasoning_effort").is_none());
             assert!(body.get("chat_template_kwargs").is_none());
         }

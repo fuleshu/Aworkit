@@ -1,0 +1,17 @@
+{
+  "collection": "design_bindings",
+  "data": {
+    "created_at": "2026-12-07 11:34:37",
+    "design_external_id": "aworkit.desktop_ui.telegram_settings",
+    "id": 49512270738,
+    "target": "desktop/src/workbench/settings-v2/TelegramSection.tsx",
+    "target_type": "file",
+    "updated_at": "2026-12-07 11:34:37",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "e98f1333-96c6-49cf-a549-684675b1a6ba",
+  "schemaVersion": 1
+}

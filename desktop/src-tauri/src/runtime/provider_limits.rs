@@ -71,7 +71,10 @@ mod tests {
         let registry = ProviderLimitRegistryV1::default();
         registry.record("chat.a", "the first limit");
         registry.record("chat.a", "a later, less useful condition");
-        assert_eq!(registry.notice("chat.a").as_deref(), Some("the first limit"));
+        assert_eq!(
+            registry.notice("chat.a").as_deref(),
+            Some("the first limit")
+        );
     }
 
     #[test]

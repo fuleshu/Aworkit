@@ -16,7 +16,10 @@ pub struct LayoutSession {
 
 impl LayoutSession {
     pub fn restore(&self, layout: LayoutConfigurationV2) -> Result<(), String> {
-        *self.layout.lock().map_err(|_| "desktop layout lock is unavailable")? = layout;
+        *self
+            .layout
+            .lock()
+            .map_err(|_| "desktop layout lock is unavailable")? = layout;
         Ok(())
     }
     pub fn new(layout: LayoutConfigurationV2) -> Self {
@@ -337,10 +340,7 @@ pub fn restore_window_layout<R: Runtime>(
             // applied as-is. A Wayland compositor owns window placement and may
             // ignore the position above; the size always applies.
             window
-                .set_size(tauri::PhysicalSize::new(
-                    width.max(1),
-                    height.max(1),
-                ))
+                .set_size(tauri::PhysicalSize::new(width.max(1), height.max(1)))
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -406,19 +406,46 @@ mod tests {
         assert!(!store_frame(&mut layout, Some((0, 0)), (0, 0), 1.0));
         // A scale factor outside its persisted range.
         assert!(!store_frame(&mut layout, Some((0, 0)), (1600, 1000), 0.0));
-        assert!(!store_frame(&mut layout, Some((0, 0)), (1600, 1000), f64::NAN));
+        assert!(!store_frame(
+            &mut layout,
+            Some((0, 0)),
+            (1600, 1000),
+            f64::NAN
+        ));
         // A coordinate outside its persisted range.
-        assert!(!store_frame(&mut layout, Some((i32::MAX, 0)), (1600, 1000), 1.0));
+        assert!(!store_frame(
+            &mut layout,
+            Some((i32::MAX, 0)),
+            (1600, 1000),
+            1.0
+        ));
 
         assert_eq!(
-            (layout.x, layout.y, layout.width, layout.height, layout.scale_factor),
+            (
+                layout.x,
+                layout.y,
+                layout.width,
+                layout.height,
+                layout.scale_factor
+            ),
             (Some(120), Some(64), Some(1600), Some(1000), Some(1.0))
         );
 
         // A later usable frame still replaces the stored one.
-        assert!(store_frame(&mut layout, Some((-1280, 40)), (1440, 940), 1.5));
+        assert!(store_frame(
+            &mut layout,
+            Some((-1280, 40)),
+            (1440, 940),
+            1.5
+        ));
         assert_eq!(
-            (layout.x, layout.y, layout.width, layout.height, layout.scale_factor),
+            (
+                layout.x,
+                layout.y,
+                layout.width,
+                layout.height,
+                layout.scale_factor
+            ),
             (Some(-1280), Some(40), Some(1440), Some(940), Some(1.5))
         );
     }

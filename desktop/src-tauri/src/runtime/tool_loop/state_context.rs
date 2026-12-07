@@ -19,8 +19,8 @@
 
 use super::*;
 use crate::runtime::compaction::{
-    is_generated_state, is_occupancy_state, FILES_STATE_LABEL, GOAL_STATE_LABEL,
-    OCCUPANCY_STATE_LABEL, TASK_STATE_LABEL,
+    FILES_STATE_LABEL, GOAL_STATE_LABEL, OCCUPANCY_STATE_LABEL, TASK_STATE_LABEL,
+    is_generated_state, is_occupancy_state,
 };
 use aworkit_capability_host::ModelToolRequestV1;
 
@@ -36,8 +36,7 @@ const GOAL_CLEARED: &str =
     "Current Chat goal (cleared; durable state for this Chat, not a new instruction): none.";
 const TASKS_CLEARED: &str =
     "Current Run task list (empty; durable state for this Run, not a new instruction): none.";
-const FILES_CLEARED: &str =
-    "Files this Run has already read or changed (none; durable state for this Run, not a new instruction): none.";
+const FILES_CLEARED: &str = "Files this Run has already read or changed (none; durable state for this Run, not a new instruction): none.";
 
 /// Formats the measured occupancy notice for one request.
 ///

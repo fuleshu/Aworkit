@@ -72,7 +72,10 @@ pub struct AcceptedComfyUiAuthoring {
 
 /// Writes the exact authoring contract for one inspected workflow.
 #[must_use]
-pub fn authoring_instructions(workflow_path: &str, inspection: &ComfyUiWorkflowInspectionV1) -> String {
+pub fn authoring_instructions(
+    workflow_path: &str,
+    inspection: &ComfyUiWorkflowInspectionV1,
+) -> String {
     let inputs = inspection
         .inputs
         .iter()
@@ -216,7 +219,10 @@ pub fn accept_authoring_output(
             ));
         }
         if !seen.insert(proposed.name.clone()) {
-            return Err(format!("the proposal repeats parameter '{}'", proposed.name));
+            return Err(format!(
+                "the proposal repeats parameter '{}'",
+                proposed.name
+            ));
         }
         let declared = parse_value_kind(&proposed.value_type);
         let kind = reconcile_kind(input.value_kind, declared);
@@ -241,7 +247,11 @@ pub fn accept_authoring_output(
         }
         parameters.push(ComfyUiToolParameterV2 {
             name: proposed.name,
-            description: proposed.description.chars().take(MAXIMUM_AUTHORING_DESCRIPTION_BYTES).collect(),
+            description: proposed
+                .description
+                .chars()
+                .take(MAXIMUM_AUTHORING_DESCRIPTION_BYTES)
+                .collect(),
             value_kind: kind,
             required: proposed.required,
             default_value: proposed.default,
@@ -417,9 +427,11 @@ mod tests {
         let object_info = json!({
             "KSampler": {"input": {"required": {"sampler_name": [["euler", "dpmpp_2m"], {"default": "euler"}]}}}
         });
-        let inspection =
-            aworkit_capability_host::inspect_api_workflow_with_object_info(&graph, Some(&object_info))
-                .unwrap();
+        let inspection = aworkit_capability_host::inspect_api_workflow_with_object_info(
+            &graph,
+            Some(&object_info),
+        )
+        .unwrap();
         let error = accept_authoring_output(
             output(json!([
                 {"name": "sampler", "description": "", "valueType": "string", "required": false, "default": "not-a-sampler", "nodeId": "3", "inputName": "sampler_name"}

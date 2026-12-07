@@ -1,15 +1,15 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=6537344158898064 -->
+<!-- adashi:generated revision=677080647785651 -->
 # Architecture — `crates/aworkit-local-store/src/residents` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
 
 - **Resident Operational Store** (Component) — Responsibilities: Persists the operational facts that let a Chat behave as a Resident: its…
 
+Boundaries crossing this folder:
+- Telegram Delivery & Resident Gateway -> Resident Operational Store: Admits an inbound Telegram message through the one Resident queue admission and persists d…
+
 Bound here:
-- file `crates/aworkit-local-store/src/residents/model.rs`
-- file `crates/aworkit-local-store/src/residents/queue.rs`
-- file `crates/aworkit-local-store/src/residents/resident.rs`
 
 Markdown design specifications:
 

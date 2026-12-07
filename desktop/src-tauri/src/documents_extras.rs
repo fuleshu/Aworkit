@@ -123,8 +123,7 @@ fn write_preference(path: &Path, preference: &DocumentsExtrasPreference) -> Resu
     }
     let text = serde_json::to_string_pretty(preference)
         .map_err(|error| format!("cannot serialize the documents-extras preference: {error}"))?;
-    fs::write(path, text)
-        .map_err(|error| format!("cannot write '{}': {error}", path.display()))
+    fs::write(path, text).map_err(|error| format!("cannot write '{}': {error}", path.display()))
 }
 
 /// Copies every missing file from `source` into `destination`.
@@ -150,7 +149,8 @@ fn copy_directory(source: &Path, destination: &Path, copied: &mut usize) -> Resu
     let entries = fs::read_dir(source)
         .map_err(|error| format!("cannot read '{}': {error}", source.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|error| format!("cannot read '{}': {error}", source.display()))?;
+        let entry =
+            entry.map_err(|error| format!("cannot read '{}': {error}", source.display()))?;
         let file_type = entry
             .file_type()
             .map_err(|error| format!("cannot inspect '{}': {error}", entry.path().display()))?;
@@ -176,7 +176,12 @@ fn count_workflow_files(folder: &Path) -> usize {
             entries
                 .flatten()
                 .filter(|entry| entry.path().is_file())
-                .filter(|entry| entry.file_name().to_string_lossy().ends_with(WORKFLOW_SUFFIX))
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(WORKFLOW_SUFFIX)
+                })
                 .count()
         })
         .unwrap_or(0)
@@ -216,13 +221,19 @@ fn environment<R: Runtime>(
 }
 
 /// Builds the report from the current folder and preference.
-fn report(environment: &Environment, preference: &DocumentsExtrasPreference) -> DocumentsExtrasReport {
+fn report(
+    environment: &Environment,
+    preference: &DocumentsExtrasPreference,
+) -> DocumentsExtrasReport {
     DocumentsExtrasReport {
         enabled: preference.write_to_documents,
         folder: Some(environment.documents_folder.display().to_string()),
         exists: environment.documents_folder.is_dir(),
         example_workflow_count: count_workflow_files(&environment.examples_folder()),
-        plugin_present: environment.plugin_folder().join("tool-plugin.json").is_file(),
+        plugin_present: environment
+            .plugin_folder()
+            .join("tool-plugin.json")
+            .is_file(),
         written_version: preference.written_version,
     }
 }
@@ -273,10 +284,7 @@ pub fn write_now<R: Runtime>(
 }
 
 /// Reveals `<documents>/Aworkit` in the platform file manager.
-pub fn open_folder<R: Runtime>(
-    app: &AppHandle<R>,
-    app_data_root: &Path,
-) -> Result<(), String> {
+pub fn open_folder<R: Runtime>(app: &AppHandle<R>, app_data_root: &Path) -> Result<(), String> {
     let folder = environment(app, app_data_root)?.documents_folder;
     fs::create_dir_all(&folder)
         .map_err(|error| format!("cannot create '{}': {error}", folder.display()))?;
@@ -408,7 +416,10 @@ mod tests {
         let edited = folder.join(EXAMPLES_FOLDER).join("README.md");
         fs::write(&edited, b"my own notes").unwrap();
         fs::write(
-            resources_root.path().join(EXAMPLES_RESOURCE).join("README.md"),
+            resources_root
+                .path()
+                .join(EXAMPLES_RESOURCE)
+                .join("README.md"),
             b"# replaced",
         )
         .unwrap();

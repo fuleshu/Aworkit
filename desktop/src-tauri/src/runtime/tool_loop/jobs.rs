@@ -58,17 +58,22 @@ impl FileToolDispatcherV1 {
         {
             return self.control_child_job(operation, job_id, &info, envelope, cancellation);
         }
-        let value = self
-            .runtime
-            .jobs
-            .control_scoped(owner, self.context.delegation.as_ref().map(StableId::as_str), operation, args, cancellation)?;
+        let value = self.runtime.jobs.control_scoped(
+            owner,
+            self.context.delegation.as_ref().map(StableId::as_str),
+            operation,
+            args,
+            cancellation,
+        )?;
         // A release reports what changed, so the Agent never has to read the
         // job back to learn whether its output still exists.
         let summary = if operation == "job_release" {
             let freed = value["discardedOutput"]["stdoutBytes"]
                 .as_u64()
                 .unwrap_or(0)
-                + value["discardedOutput"]["stderrBytes"].as_u64().unwrap_or(0);
+                + value["discardedOutput"]["stderrBytes"]
+                    .as_u64()
+                    .unwrap_or(0);
             if freed > 0 {
                 format!("Released the job and discarded {freed} captured byte(s).")
             } else {
@@ -100,10 +105,13 @@ impl FileToolDispatcherV1 {
                 Ok((value, format!("{operation} completed.")))
             }
             "job_stop" => {
-                let value =
-                    self.runtime
-                        .jobs
-                        .control_scoped(owner, None, "job_stop", args, cancellation)?;
+                let value = self.runtime.jobs.control_scoped(
+                    owner,
+                    None,
+                    "job_stop",
+                    args,
+                    cancellation,
+                )?;
                 self.close_child_scope(&info.child_id)?;
                 Ok((
                     value,
@@ -111,18 +119,21 @@ impl FileToolDispatcherV1 {
                 ))
             }
             "job_input" => {
-                let text = args["text"]
-                    .as_str()
-                    .ok_or("text missing")?
-                    .to_owned();
+                let text = args["text"].as_str().ok_or("text missing")?.to_owned();
                 if info.running {
-                    let value =
-                        self.runtime
-                            .jobs
-                            .control_scoped(owner, None, "job_input", args, cancellation)?;
+                    let value = self.runtime.jobs.control_scoped(
+                        owner,
+                        None,
+                        "job_input",
+                        args,
+                        cancellation,
+                    )?;
                     return Ok((
                         value,
-                        format!("Steered subagent {} at its next step boundary.", info.child_id),
+                        format!(
+                            "Steered subagent {} at its next step boundary.",
+                            info.child_id
+                        ),
                     ));
                 }
                 let run_id = self.record.proposal.run_id.clone();

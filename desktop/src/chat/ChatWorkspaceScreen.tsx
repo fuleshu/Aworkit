@@ -70,6 +70,7 @@ import {
   type NewResidentPayload,
   type ResidentSettingsPayload,
   type ResidentSourceInput,
+  type ResidentTelegramPayload,
 } from "./resident";
 import { createDurableCommandId } from "../commandId";
 import { ComposerDrafts } from "./composerDrafts";
@@ -837,6 +838,20 @@ export function ChatWorkspaceScreen({
     if (accepted) await resident.refresh();
     return accepted;
   };
+  // The Resident's Telegram bot is its own command: a token stays in the
+  // credential vault, and the panel sends only the verified reference.
+  const updateResidentTelegram = async (
+    telegram: ResidentTelegramPayload,
+  ): Promise<boolean> => {
+    const accepted = await runtime.dispatch({
+      type: "resident_telegram_update",
+      commandId: createDurableCommandId("chat"),
+      targetId: chat.chatId,
+      telegram,
+    });
+    if (accepted) await resident.refresh();
+    return accepted;
+  };
   // Deletion reuses the ordinary Chat command; the Resident store is removed
   // before the stream head by the existing delete path.
   const deleteResident = () => {
@@ -1198,6 +1213,7 @@ export function ChatWorkspaceScreen({
           onRestart={restartResident}
           onStartNow={() => startResidentNow()}
           onUpdateSettings={updateResidentSettings}
+          onUpdateTelegram={updateResidentTelegram}
           onUpsertSource={updateResidentSource}
         />
       )}

@@ -301,7 +301,10 @@ pub fn comfyui_input_schema(tool: &ComfyUiWorkflowToolV2) -> Value {
     let mut required = Vec::new();
     for parameter in &tool.parameters {
         let mut property = Map::new();
-        property.insert("type".into(), json!(parameter.value_kind.json_schema_type()));
+        property.insert(
+            "type".into(),
+            json!(parameter.value_kind.json_schema_type()),
+        );
         if !parameter.description.trim().is_empty() {
             property.insert("description".into(), json!(parameter.description));
         }
@@ -357,11 +360,13 @@ pub fn comfyui_frozen_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::comfyui::settings::{
-        ComfyUiParameterKindV2, ComfyUiToolParameterV2,
-    };
+    use crate::runtime::comfyui::settings::{ComfyUiParameterKindV2, ComfyUiToolParameterV2};
 
-    fn parameter(name: &str, kind: ComfyUiParameterKindV2, required: bool) -> ComfyUiToolParameterV2 {
+    fn parameter(
+        name: &str,
+        kind: ComfyUiParameterKindV2,
+        required: bool,
+    ) -> ComfyUiToolParameterV2 {
         ComfyUiToolParameterV2 {
             name: name.into(),
             description: format!("{name} description"),
@@ -473,8 +478,7 @@ mod tests {
             json!(null)
         );
         assert_eq!(
-            comfyui_authoring_schema(COMFYUI_NODE_TYPES_CAPABILITY_ID)["properties"]["limit"]
-                ["maximum"],
+            comfyui_authoring_schema(COMFYUI_NODE_TYPES_CAPABILITY_ID)["properties"]["limit"]["maximum"],
             json!(200)
         );
     }

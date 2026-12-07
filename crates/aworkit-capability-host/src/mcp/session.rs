@@ -213,7 +213,10 @@ impl McpSessionManager {
             )
         };
         let initialized = initialize_snapshot(
-            self.peer.as_ref(), &manifest, Some(&expected_catalog_hash), cancellation,
+            self.peer.as_ref(),
+            &manifest,
+            Some(&expected_catalog_hash),
+            cancellation,
         );
         let mut sessions = self
             .sessions

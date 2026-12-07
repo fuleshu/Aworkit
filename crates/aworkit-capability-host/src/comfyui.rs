@@ -13,9 +13,9 @@
 use std::io::Read as _;
 use std::time::{Duration, Instant};
 
+use reqwest::Url;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -47,7 +47,9 @@ pub enum ComfyUiError {
     #[error("invalid ComfyUI endpoint: {0}")]
     InvalidEndpoint(String),
     /// The server could not be reached at all.
-    #[error("ComfyUI is not reachable at {endpoint}. Start ComfyUI, or set the endpoint in ComfyUI settings. ({cause})")]
+    #[error(
+        "ComfyUI is not reachable at {endpoint}. Start ComfyUI, or set the endpoint in ComfyUI settings. ({cause})"
+    )]
     Unreachable {
         /// Normalized endpoint that was attempted.
         endpoint: String,
@@ -220,8 +222,8 @@ pub fn validate_comfyui_endpoint(raw: &str) -> Result<String, ComfyUiError> {
             "the endpoint must be a bounded, non-empty URL".into(),
         ));
     }
-    let parsed = Url::parse(trimmed)
-        .map_err(|error| ComfyUiError::InvalidEndpoint(error.to_string()))?;
+    let parsed =
+        Url::parse(trimmed).map_err(|error| ComfyUiError::InvalidEndpoint(error.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ComfyUiError::InvalidEndpoint(
             "the endpoint must use http or https".into(),
@@ -285,8 +287,12 @@ impl ComfyUiClient {
     }
 
     fn url(&self, path: &str) -> Result<Url, ComfyUiError> {
-        Url::parse(&format!("{}{}", self.endpoint, path.trim_start_matches('/')))
-            .map_err(|error| ComfyUiError::InvalidEndpoint(error.to_string()))
+        Url::parse(&format!(
+            "{}{}",
+            self.endpoint,
+            path.trim_start_matches('/')
+        ))
+        .map_err(|error| ComfyUiError::InvalidEndpoint(error.to_string()))
     }
 
     fn get_json(&self, path: &str, maximum_bytes: usize) -> Result<Value, ComfyUiError> {
@@ -443,7 +449,12 @@ impl ComfyUiClient {
     /// # Errors
     ///
     /// Returns a named transport, status or bound error.
-    pub fn view(&self, filename: &str, subfolder: &str, kind: &str) -> Result<Vec<u8>, ComfyUiError> {
+    pub fn view(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        kind: &str,
+    ) -> Result<Vec<u8>, ComfyUiError> {
         let url = self.url("/view")?;
         let mut request = self.client.get(url).query(&[
             ("filename", filename.to_owned()),
@@ -477,14 +488,19 @@ impl ComfyUiClient {
 
 /// Reads a response body up to `maximum_bytes`, refusing a larger body instead
 /// of buffering it.
-fn read_bounded(mut response: reqwest::blocking::Response, maximum_bytes: usize) -> Result<Vec<u8>, String> {
+fn read_bounded(
+    mut response: reqwest::blocking::Response,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, String> {
     if let Some(length) = response.content_length() {
         if length > maximum_bytes as u64 {
             return Err("too_large".into());
         }
     }
     let mut buffer = Vec::new();
-    let limit = u64::try_from(maximum_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    let limit = u64::try_from(maximum_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
     response
         .by_ref()
         .take(limit)
@@ -776,8 +792,7 @@ mod tests {
         let object_info = json!({
             "KSampler": {"input": {"required": {"sampler_name": [["euler", "dpmpp_2m"], {"default": "euler"}]}}}
         });
-        let inspection =
-            inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
+        let inspection = inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
         let input = inspection.find("3", "sampler_name").unwrap();
         assert_eq!(input.choices, vec![json!("euler"), json!("dpmpp_2m")]);
     }
@@ -796,8 +811,7 @@ mod tests {
                 "multiple": ["INT", {"default": 8, "min": 8, "max": 128}]
             }}}
         });
-        let inspection =
-            inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
+        let inspection = inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
         assert_eq!(
             inspection.find("13", "megapixels").unwrap().value_kind,
             ComfyUiValueKindV1::Number
@@ -831,11 +845,13 @@ mod tests {
                 "sampler": [["euler", "dpmpp_2m"], {"default": "euler"}]
             }}}
         });
-        let inspection =
-            inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
+        let inspection = inspect_api_workflow_with_object_info(&graph, Some(&object_info)).unwrap();
         let ratio = inspection.find("13", "aspect_ratio").unwrap();
         assert_eq!(ratio.value_kind, ComfyUiValueKindV1::String);
-        assert_eq!(ratio.choices, vec![json!("1:1 (Square)"), json!("4:3 (Standard)")]);
+        assert_eq!(
+            ratio.choices,
+            vec![json!("1:1 (Square)"), json!("4:3 (Standard)")]
+        );
         // An optional input is editable too and keeps its legacy choice list.
         assert_eq!(
             inspection.find("21", "sampler").unwrap().choices,

@@ -179,7 +179,11 @@ impl HistoryStoreReader {
             if PRUNABLE_KINDS.contains(&kind.as_str()) {
                 status.snapshot_bytes = status.snapshot_bytes.saturating_add(bytes);
             }
-            status.kinds.push(HistoryPayloadKindV1 { kind, events, bytes });
+            status.kinds.push(HistoryPayloadKindV1 {
+                kind,
+                events,
+                bytes,
+            });
         }
         for chat_id in self.history.deleted_chat_ids()? {
             status.deleted_chats = status.deleted_chats.saturating_add(1);

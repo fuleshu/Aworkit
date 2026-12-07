@@ -1,0 +1,18 @@
+{
+  "collection": "c4_relationships",
+  "data": {
+    "description": "Polls inbound updates and posts outbound messages with the bot token resolved from the OS credential store.",
+    "destination_external_id": "ext.telegram_bot_api",
+    "external_id": "rel.telegram_gateway.api",
+    "id": 1866807634,
+    "source_external_id": "aworkit.trusted_core.telegram_gateway",
+    "tags": "",
+    "technology": "HTTPS",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "368aa5ef-32e6-4a5c-9d2e-8852857703e9",
+  "schemaVersion": 1
+}

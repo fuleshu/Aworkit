@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.telegram-implementation",
+    "resource_kind": "design.markdown",
+    "updated_at": "2026-12-07 11:36:57",
+    "version": 2
+  },
+  "deleted": false,
+  "identity": "1077c345-52a2-45bd-a1ea-71b657b743d0",
+  "schemaVersion": 1
+}

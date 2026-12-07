@@ -130,11 +130,7 @@ pub(super) fn freeze(
         256,
         SUBAGENT_DEFAULT_MAXIMUM_CHILDREN,
     )?;
-    let background = optional_boolean(
-        &requested.configuration,
-        "runInBackground",
-        false,
-    )?;
+    let background = optional_boolean(&requested.configuration, "runInBackground", false)?;
     let mut configuration = requested.configuration.clone();
     if let Some(object) = configuration.as_object_mut() {
         for key in [
@@ -472,8 +468,8 @@ impl FileToolDispatcherV1 {
                     && e.payload["outer"] == self.record.outer_invocation_id.as_str()
             })
             .ok_or("Delegating Agent's frozen tool selection is unavailable")?;
-        let ids: Vec<String> = serde_json::from_value(scope.payload["toolIds"].clone())
-            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> =
+            serde_json::from_value(scope.payload["toolIds"].clone()).map_err(|e| e.to_string())?;
         let node_id = scope.payload["nodeId"]
             .as_str()
             .ok_or("Delegation node is unavailable")?
@@ -512,7 +508,9 @@ impl FileToolDispatcherV1 {
                     .ok_or_else(|| format!("Frozen parent binding {id} is unavailable"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        context.bindings.retain(|b| !read_only_child || read_only(b));
+        context
+            .bindings
+            .retain(|b| !read_only_child || read_only(b));
         let agent = model_tool_loop::AgentContextV1 {
             node_id: node_id.to_owned(),
             tool_ids: context
@@ -936,7 +934,9 @@ impl FileToolDispatcherV1 {
             let value = self.start_child_job(envelope, spawn, admission)?;
             return Ok((
                 value,
-                format!("Subagent {spawned_child} runs in the background; observe it with job_output or job_list."),
+                format!(
+                    "Subagent {spawned_child} runs in the background; observe it with job_output or job_list."
+                ),
             ));
         }
         let frame = self.run_child_now(envelope, spawn, admission, cancellation)?;
@@ -973,7 +973,9 @@ impl FileToolDispatcherV1 {
             let value = self.start_child_job(envelope, spawn, admission)?;
             return Ok((
                 value,
-                format!("Forked subagent {spawned_child} runs in the background; observe it with job_output or job_list."),
+                format!(
+                    "Forked subagent {spawned_child} runs in the background; observe it with job_output or job_list."
+                ),
             ));
         }
         let frame = self.run_child_now(envelope, spawn, admission, cancellation)?;
@@ -1089,12 +1091,7 @@ impl FileToolDispatcherV1 {
 }
 
 /// Immutable prompt prefix of a fresh child conversation.
-fn fresh_child_input(
-    task: &str,
-    context_text: &str,
-    shell_context: &str,
-    guidance: &str,
-) -> Value {
+fn fresh_child_input(task: &str, context_text: &str, shell_context: &str, guidance: &str) -> Value {
     child_messages(
         format!("{task}\n\nRelevant context:\n{context_text}"),
         shell_context,
@@ -1120,7 +1117,9 @@ fn fork_child_input(
         )
     };
     child_messages(
-        format!("{inherited}\n\nAssigned fork task:\n{task}\n\nAdditional context:\n{context_text}"),
+        format!(
+            "{inherited}\n\nAssigned fork task:\n{task}\n\nAdditional context:\n{context_text}"
+        ),
         shell_context,
         guidance,
     )
@@ -1206,10 +1205,7 @@ impl BoundFileToolAuthorityV1 {
                 .jobs
                 .stop_unkept_scoped(&self.context.chat_id, Some(&frame.child_id));
             let updated = cancelled_frame(&self.runtime, frame);
-            let _ = self
-                .runtime
-                .records
-                .record_subagent_child(&updated);
+            let _ = self.runtime.records.record_subagent_child(&updated);
             let _ = publish_child_fact(&self.run_events, &updated, ChildStatusV1::Cancelled);
         }
     }
@@ -1268,7 +1264,8 @@ pub(super) fn plan_child_reports<'a>(
             let sequence = frame.head_revision.max(live.last_sequence);
             let key = child_report_key(&frame.child_id, sequence, "stall");
             if live.age_seconds >= SUBAGENT_STALL_SECONDS && !delivered.contains(&key) {
-                plan.stalled.push(stall_line(frame, sequence, live.age_seconds));
+                plan.stalled
+                    .push(stall_line(frame, sequence, live.age_seconds));
                 plan.markers.push((key, frame.child_id.clone()));
             }
             continue;
@@ -1298,7 +1295,9 @@ pub(super) fn cancelled_frame(
         } else {
             frame.final_text.clone()
         },
-        model_turns: frame.model_turns.max(live.map_or(0, |live| live.model_turns)),
+        model_turns: frame
+            .model_turns
+            .max(live.map_or(0, |live| live.model_turns)),
         input_tokens: frame
             .input_tokens
             .max(live.map_or(0, |live| live.input_tokens)),
@@ -1579,7 +1578,15 @@ mod report_tests {
         let settled = (0..400)
             .map(|index| {
                 settlement_line(
-                    &frame(&format!("child.{index}"), ChildKindV1::Fresh, "", 1, 0, 0, 0),
+                    &frame(
+                        &format!("child.{index}"),
+                        ChildKindV1::Fresh,
+                        "",
+                        1,
+                        0,
+                        0,
+                        0,
+                    ),
                     ChildStatusV1::Completed,
                 )
             })
@@ -1599,7 +1606,15 @@ mod report_tests {
 
     #[test]
     fn each_terminal_child_is_reported_once_and_a_resumed_child_reports_again() {
-        let mut failed = frame("child.failed", ChildKindV1::Fresh, "provider refused", 2, 0, 0, 0);
+        let mut failed = frame(
+            "child.failed",
+            ChildKindV1::Fresh,
+            "provider refused",
+            2,
+            0,
+            0,
+            0,
+        );
         failed.status = ChildStatusV1::Failed;
         let delivered = std::collections::BTreeSet::new();
         let plan = plan_child_reports([&failed].into_iter(), &delivered, |_| {

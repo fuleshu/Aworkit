@@ -3,6 +3,9 @@
 mod anthropic;
 #[cfg(test)]
 mod context_tests;
+mod gemini;
+mod openai;
+mod openai_stream;
 #[cfg(test)]
 mod prompt_prefix_tests;
 #[cfg(test)]
@@ -11,9 +14,6 @@ mod reasoning_passback_tests;
 mod recorded_prefix_tests;
 #[cfg(test)]
 mod wire_size_tests;
-mod gemini;
-mod openai;
-mod openai_stream;
 
 pub(crate) use anthropic::{anthropic_tool_request, normalize_anthropic_tool_response};
 pub(crate) use gemini::{

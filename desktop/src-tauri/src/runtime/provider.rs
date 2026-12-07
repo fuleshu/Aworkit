@@ -69,7 +69,10 @@ pub(crate) fn installed_model_capabilities(kind: &str) -> Vec<String> {
 }
 
 pub(crate) fn provider_supports_tool_calls(kind: &str) -> bool {
-    matches!(kind, "openai_compatible" | "xiaomi_mimo" | "anthropic" | "gemini")
+    matches!(
+        kind,
+        "openai_compatible" | "xiaomi_mimo" | "anthropic" | "gemini"
+    )
 }
 
 pub(crate) trait ProviderPort: Send + Sync {
@@ -249,12 +252,22 @@ impl ProviderPort for BuiltInProviderPort {
                 "anthropic" => (
                     ANTHROPIC_BINDING_ID,
                     ANTHROPIC_VERSION_HASH,
-                    Box::new(anthropic_utility_provider(base_url, model, api_key, request_timeout)?),
+                    Box::new(anthropic_utility_provider(
+                        base_url,
+                        model,
+                        api_key,
+                        request_timeout,
+                    )?),
                 ),
                 "gemini" => (
                     GEMINI_BINDING_ID,
                     GEMINI_VERSION_HASH,
-                    Box::new(gemini_utility_provider(base_url, model, api_key, request_timeout)?),
+                    Box::new(gemini_utility_provider(
+                        base_url,
+                        model,
+                        api_key,
+                        request_timeout,
+                    )?),
                 ),
                 _ => {
                     return Err(format!(
@@ -713,7 +726,10 @@ mod tests {
                     ]
                 );
             } else if kind == "xiaomi_mimo" {
-                assert_eq!(discovered[0].capabilities, vec!["text", "thinking_toggle", "tools"]);
+                assert_eq!(
+                    discovered[0].capabilities,
+                    vec!["text", "thinking_toggle", "tools"]
+                );
             } else {
                 assert_eq!(discovered[0].capabilities, vec!["text", "tools"]);
             }

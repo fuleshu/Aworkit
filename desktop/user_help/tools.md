@@ -15,6 +15,7 @@ in the workflow editor.
 | **Web search** | Discover sources; the built-in search works out of the box | free |
 | **Web fetch / extract** | Read one page, or up to ten independently settled pages | free |
 | **Skills** | Load a Markdown skill's instructions on demand | free |
+| **Telegram notification** | Send one one-way message through the configured system bot to your paired chat | free |
 | **Todo** | Maintain a run-local plan/task list | free |
 | **Sub-agents** | Delegate a bounded part of a task to helper agents | required |
 

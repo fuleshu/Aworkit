@@ -97,7 +97,10 @@ impl FileToolDispatcherV1 {
         let entry = client
             .wait_for_history(&prompt_id, COMFYUI_WAIT)
             .map_err(|error| {
-                format!("ComfyUI did not finish prompt {prompt_id} within {}s: {error}", COMFYUI_WAIT.as_secs())
+                format!(
+                    "ComfyUI did not finish prompt {prompt_id} within {}s: {error}",
+                    COMFYUI_WAIT.as_secs()
+                )
             })?;
         let produced = output_images(&entry);
         if produced.is_empty() {
@@ -268,7 +271,7 @@ impl FileToolDispatcherV1 {
                         workflows, tools, ..
                     } => (workflows, tools),
                     _ => {
-                        return Err("ComfyUI authoring binding has no frozen workflow table".into())
+                        return Err("ComfyUI authoring binding has no frozen workflow table".into());
                     }
                 };
                 match arguments.get("workflow").and_then(Value::as_str) {
@@ -325,7 +328,9 @@ fn node_catalog_page(catalog: &Value, search: &str, limit: usize) -> (Vec<Value>
         if !search.is_empty()
             && !class_type.to_lowercase().contains(search)
             && !category.to_lowercase().contains(search)
-            && !inputs.iter().any(|name| name.to_lowercase().contains(search))
+            && !inputs
+                .iter()
+                .any(|name| name.to_lowercase().contains(search))
         {
             continue;
         }
@@ -344,10 +349,7 @@ fn node_catalog_page(catalog: &Value, search: &str, limit: usize) -> (Vec<Value>
 /// A binding frozen before the catalogue existed carries only the id and path
 /// table; it still answers with those facts rather than reporting an empty
 /// workbook, so an older Chat can describe what it is configured with.
-fn workflow_tool_catalogue(
-    workflows: &BTreeMap<String, String>,
-    tools: &[Value],
-) -> Vec<Value> {
+fn workflow_tool_catalogue(workflows: &BTreeMap<String, String>, tools: &[Value]) -> Vec<Value> {
     if !tools.is_empty() {
         return tools.to_vec();
     }
@@ -423,11 +425,7 @@ fn output_images(entry: &Value) -> Vec<(String, String, String)> {
             }
         }
     }
-    if saved.is_empty() {
-        previews
-    } else {
-        saved
-    }
+    if saved.is_empty() { previews } else { saved }
 }
 
 #[cfg(test)]

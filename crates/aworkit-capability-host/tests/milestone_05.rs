@@ -16,14 +16,13 @@ use aworkit_capability_host::{
     FileReadRequestV1, FileSearchRequestV1, FileToolError, FileWriteRequestV1, FrozenModelGateway,
     HermeticProcessPort, HermeticProcessStep, HostControlEnvelopeV1, HostControlKindV1, HostError,
     HostToolLimitsV1, InjectionTargetV1, InvocationNormalizer, ModelCandidateV1,
-    ModelEventObserverV1, ModelEventV1, ModelRequestV1, ModelResolutionPlanV1, NormalizeError,
-    NormalizedContentV1, OutcomeDispositionV1, NativeProcessPort, PlatformProcessPort,
-    ProcessRunner, ProcessSpecV1,
-    ProcessTermination, ProjectFiles, ProviderAcceptanceV1, ProviderEnginePortV1, ProviderError,
-    PythonInvocationV1, Redactor, RedeemLeaseRequestV1, RetrySafetyV1, SecretDeliveryV1,
-    SecretFieldPlanV1, SecretLeaseClientV1, SecretLeaseHandleV1, SecretMaterializationError,
-    SecretMaterializationPlanV1, SecretMaterializer, ShellInvocationV1, SideEffectClass,
-    TerminalEvidenceV1, ToolAdapterError, ToolAuthorityModeV1, classify_outcome,
+    ModelEventObserverV1, ModelEventV1, ModelRequestV1, ModelResolutionPlanV1, NativeProcessPort,
+    NormalizeError, NormalizedContentV1, OutcomeDispositionV1, PlatformProcessPort, ProcessRunner,
+    ProcessSpecV1, ProcessTermination, ProjectFiles, ProviderAcceptanceV1, ProviderEnginePortV1,
+    ProviderError, PythonInvocationV1, Redactor, RedeemLeaseRequestV1, RetrySafetyV1,
+    SecretDeliveryV1, SecretFieldPlanV1, SecretLeaseClientV1, SecretLeaseHandleV1,
+    SecretMaterializationError, SecretMaterializationPlanV1, SecretMaterializer, ShellInvocationV1,
+    SideEffectClass, TerminalEvidenceV1, ToolAdapterError, ToolAuthorityModeV1, classify_outcome,
 };
 use aworkit_protocol::{
     AttestedExtensionSetV1, ProcessGeneration, SchemaVersion, StableId,
@@ -467,8 +466,11 @@ fn grep_reports_skipped_dependency_trees_and_stopped_scans() {
     std::fs::create_dir_all(project.join(".git/objects")).expect("vcs tree");
     std::fs::write(project.join("src/app.ts"), b"const balance = 1;").expect("source");
     std::fs::write(project.join("src/deep/page.ts"), b"const balance = 2;").expect("source");
-    std::fs::write(project.join("node_modules/dep/index.js"), b"const balance = 3;")
-        .expect("dependency");
+    std::fs::write(
+        project.join("node_modules/dep/index.js"),
+        b"const balance = 3;",
+    )
+    .expect("dependency");
     std::fs::write(project.join(".git/objects/pack"), b"const balance = 4;").expect("vcs");
     let files = ProjectFiles::new(FileAuthority {
         root: project.clone(),
@@ -550,8 +552,11 @@ fn grep_skips_generated_build_trees_and_reports_the_time_bound() {
     std::fs::create_dir_all(project.join("src")).expect("src");
     std::fs::create_dir_all(project.join("target/debug/deps")).expect("build tree");
     std::fs::write(project.join("src/app.rs"), b"let balance = 1;").expect("source");
-    std::fs::write(project.join("target/debug/deps/app.rs"), b"let balance = 2;")
-        .expect("build artefact");
+    std::fs::write(
+        project.join("target/debug/deps/app.rs"),
+        b"let balance = 2;",
+    )
+    .expect("build artefact");
     let files = ProjectFiles::new(FileAuthority {
         root: project.clone(),
         allow_write: false,
@@ -659,7 +664,8 @@ fn grep_honors_project_ignore_declarations_including_nested_ones() {
     std::fs::write(project.join("src/keep.log"), b"let balance = 2;").expect("re-included");
     std::fs::write(project.join("src/other.log"), b"let balance = 3;").expect("ignored");
     std::fs::write(project.join("notes.log"), b"let balance = 4;").expect("ignored");
-    std::fs::write(project.join("generated/artifact.rs"), b"let balance = 5;").expect("ignored dir");
+    std::fs::write(project.join("generated/artifact.rs"), b"let balance = 5;")
+        .expect("ignored dir");
     std::fs::write(project.join(".hidden.rs"), b"let balance = 6;").expect("hidden");
     std::fs::write(project.join("binary.dat"), b"let balance = 7;\0binary").expect("binary");
     let files = ProjectFiles::new(FileAuthority {

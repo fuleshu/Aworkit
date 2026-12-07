@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "aworkit.trusted_core.telegram_gateway|file|crates/aworkit-capability-host/src/telegram",
+    "resource_kind": "design.binding",
+    "updated_at": "2026-12-07 11:34:37",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "85352e94-833a-43c5-9341-77b0dcfc4dbd",
+  "schemaVersion": 1
+}

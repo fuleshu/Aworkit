@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "ext.telegram_bot_api",
+    "document_id": {
+      "ref": "b2de6c6e-a0f0-4b04-972d-e98c330d3ea1"
+    },
+    "id": 56348454651,
+    "sort_order": 2,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "631c92d2-4efc-4df8-afc5-992a62c5b6ef",
+  "schemaVersion": 1
+}

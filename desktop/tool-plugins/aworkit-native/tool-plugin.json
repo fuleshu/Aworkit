@@ -780,6 +780,43 @@
       "providerName": "browse"
     },
     {
+      "id": "tool.telegram.notify",
+      "name": "Telegram notification",
+      "description": "Send a one-way Telegram message to the paired Aworkit notification chat.",
+      "instructions": "Use telegram_notify to reach the user on Telegram when they are away from Aworkit: a Resident failure, a pause, or an urgent finding they should see now. It sends only to the notification chat paired in Settings → Telegram and cannot choose another recipient. Send one self-contained message; use severity=urgent only when it truly should interrupt. Delivery is synchronous, so a successful result means Telegram accepted the message.",
+      "executor": "telegram.notify",
+      "requiresProject": false,
+      "execution": "native",
+      "configuration": {},
+      "fields": [],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "The message body. Plain text; keep it short and self-contained."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "urgent"
+            ],
+            "default": "info",
+            "description": "How much the message should interrupt. Urgent prefixes it with a warning marker."
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "providerName": "notify"
+    },
+    {
       "id": "tool.web_search",
       "name": "Web search",
       "description": "Discover relevant web sources.",

@@ -8,7 +8,16 @@ pub const STOP: &str = "tool.job.stop";
 pub const LIST: &str = "tool.job.list";
 pub const KEEP: &str = "tool.job.keep";
 pub const RELEASE: &str = "tool.job.release";
-pub const IDS: [&str; 8] = [START, OUTPUT, INPUT, STOP, LIST, KEEP, RELEASE, PYTHON_START];
+pub const IDS: [&str; 8] = [
+    START,
+    OUTPUT,
+    INPUT,
+    STOP,
+    LIST,
+    KEEP,
+    RELEASE,
+    PYTHON_START,
+];
 pub fn is_job(id: &str) -> bool {
     IDS.contains(&id)
 }
@@ -108,7 +117,9 @@ pub fn validate(operation: &str, args: &Value) -> Result<(), WorkflowPipelineErr
     // A read mode selects the window: `read` continues from the cursor, `tail`
     // returns the end of the captured streams.
     if let Some(mode) = object.get("mode")
-        && !mode.as_str().is_some_and(|mode| matches!(mode, "read" | "tail"))
+        && !mode
+            .as_str()
+            .is_some_and(|mode| matches!(mode, "read" | "tail"))
     {
         return Err(invalid_tool(
             "job_output argument 'mode' must be \"read\" or \"tail\"",

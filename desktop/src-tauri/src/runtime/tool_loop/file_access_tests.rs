@@ -544,7 +544,10 @@ fn read_pages_a_file_with_offset_and_limit() {
         )
         .unwrap();
     assert!(!whole.result.is_error, "{:?}", whole.result);
-    assert_eq!(whole.result.content["content"].as_str(), Some(body.as_str()));
+    assert_eq!(
+        whole.result.content["content"].as_str(),
+        Some(body.as_str())
+    );
 
     let page = f
         .authority

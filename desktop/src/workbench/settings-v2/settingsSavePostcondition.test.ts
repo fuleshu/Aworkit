@@ -31,6 +31,7 @@ function document(project: ProjectConfiguration): SettingsConfigurationV2 {
     layout: {},
     desktop: {},
     comfyui: DEFAULT_COMFYUI_CONFIGURATION,
+    telegram: { enabled: false },
   };
 }
 

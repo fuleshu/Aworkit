@@ -399,7 +399,9 @@ pub(crate) fn compile_graph_pass(
                         .iter()
                         .find(|binding| binding.capability_id == tool_id)
                         .cloned();
-                    if let Some(binding) = binding { tool_bindings_for_node.push(binding); }
+                    if let Some(binding) = binding {
+                        tool_bindings_for_node.push(binding);
+                    }
                 }
                 extend_implied_job_controls(&mut tool_bindings_for_node, tool_bindings);
             }
@@ -412,7 +414,9 @@ pub(crate) fn compile_graph_pass(
                     .iter()
                     .find(|binding| binding.capability_id == tool_id)
                     .cloned();
-                if let Some(binding) = binding { tool_bindings_for_node.push(binding); }
+                if let Some(binding) = binding {
+                    tool_bindings_for_node.push(binding);
+                }
             }
             "external_agent" => {
                 let tool_id = configuration
@@ -428,12 +432,24 @@ pub(crate) fn compile_graph_pass(
                     .iter()
                     .find(|binding| binding.capability_id == tool_id)
                     .cloned();
-                if let Some(binding) = binding { tool_bindings_for_node.push(binding); }
+                if let Some(binding) = binding {
+                    tool_bindings_for_node.push(binding);
+                }
             }
             _ => {}
         }
         nodes.push(CompiledGraphNodeV1 {
-            capability_warnings: workflow.get("capabilityWarnings").and_then(Value::as_array).map(|warnings| warnings.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
+            capability_warnings: workflow
+                .get("capabilityWarnings")
+                .and_then(Value::as_array)
+                .map(|warnings| {
+                    warnings
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             id,
             node_type,
             label,
@@ -1416,7 +1432,8 @@ impl<'a> PassMachine<'a> {
                 Ok(Value::Null)
             }
             Err(failure) => {
-                self.stopped_agent_malformed_call = failure.malformed_call_reason.map(str::to_owned);
+                self.stopped_agent_malformed_call =
+                    failure.malformed_call_reason.map(str::to_owned);
                 self.attempted_model_turns = self
                     .attempted_model_turns
                     .saturating_add(failure.attempted_model_turns);
@@ -1698,7 +1715,8 @@ impl<'a> PassMachine<'a> {
                 )
             }
             Err(failure) => {
-                self.stopped_agent_malformed_call = failure.malformed_call_reason.map(str::to_owned);
+                self.stopped_agent_malformed_call =
+                    failure.malformed_call_reason.map(str::to_owned);
                 self.attempted_model_turns = self
                     .attempted_model_turns
                     .saturating_add(failure.attempted_model_turns);
@@ -1729,7 +1747,9 @@ impl<'a> PassMachine<'a> {
         cancellation: &CancellationToken,
     ) -> Result<Value, String> {
         let Some(binding) = node.tool_bindings.first() else {
-            return Ok(json!({"isError":true,"status":"warning","message":format!("External agent tool '{}' is unavailable; workflow continues", node.configuration["toolId"])}));
+            return Ok(
+                json!({"isError":true,"status":"warning","message":format!("External agent tool '{}' is unavailable; workflow continues", node.configuration["toolId"])}),
+            );
         };
         let upstream = value_text(&self.incoming_value(&node.id));
         let instructions = node
@@ -1789,7 +1809,9 @@ impl<'a> PassMachine<'a> {
         cancellation: &CancellationToken,
     ) -> Result<Value, String> {
         let Some(binding) = node.tool_bindings.first() else {
-            return Ok(json!({"isError":true,"status":"warning","message":format!("Tool '{}' is unavailable; workflow continues", node.configuration["toolId"])}));
+            return Ok(
+                json!({"isError":true,"status":"warning","message":format!("Tool '{}' is unavailable; workflow continues", node.configuration["toolId"])}),
+            );
         };
         let upstream = value_text(&self.incoming_value(&node.id));
         let mut arguments = node

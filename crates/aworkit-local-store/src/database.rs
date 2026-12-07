@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::StoreError;
 
-pub(crate) const HISTORY_SCHEMA_VERSION: i32 = 6;
+pub(crate) const HISTORY_SCHEMA_VERSION: i32 = 7;
 
 pub(crate) fn open_history_database(path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = path.parent() {
@@ -143,7 +143,32 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
              ON resident_queue(chat_id, branch_id, group_key, status)
              WHERE group_key IS NOT NULL;
          CREATE INDEX IF NOT EXISTS resident_sources_owner
-             ON resident_sources(chat_id, branch_id);",
+             ON resident_sources(chat_id, branch_id);
+         -- One-way Resident Telegram deliveries. A delivery row is drained by
+         -- the poller after the Resident row may already be gone, so it names
+         -- its bot by key and carries no foreign key: a deleted Resident leaves
+         -- its rows to be drained or pruned explicitly.
+         CREATE TABLE IF NOT EXISTS telegram_delivery (
+             delivery_id TEXT PRIMARY KEY,
+             bot_key TEXT NOT NULL,
+             chat_id TEXT NOT NULL,
+             text TEXT NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0,
+             next_attempt_at_epoch_ms INTEGER NOT NULL,
+             created_at_epoch_ms INTEGER NOT NULL,
+             state TEXT NOT NULL,
+             last_error TEXT
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS telegram_delivery_due
+             ON telegram_delivery(state, next_attempt_at_epoch_ms);
+         -- Long-poll cursor per bot key. The offset is the next Telegram update
+         -- id to acknowledge; a crash before the state write replays updates.
+         CREATE TABLE IF NOT EXISTS telegram_poll_state (
+             bot_key TEXT PRIMARY KEY,
+             next_offset INTEGER NOT NULL DEFAULT 0,
+             last_error TEXT,
+             updated_at_epoch_ms INTEGER NOT NULL
+         ) STRICT;",
     )?;
 
     migrate_legacy_artifact_tables(connection)?;
@@ -248,6 +273,19 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
     // which means "no standing prompt": every trigger keeps its own template or
     // the deterministic default it used before the column existed.
     add_column_if_missing(connection, "residents", "prompt", "TEXT")?;
+    // Schema v7 adds the per-Run Telegram binding. Every column starts NULL (or
+    // 0 for `enabled`), which means "no bot bound": an upgraded Resident keeps
+    // behaving exactly as before until the user pairs a bot.
+    add_column_if_missing(connection, "residents", "telegram_credential_ref", "TEXT")?;
+    add_column_if_missing(connection, "residents", "telegram_bot_username", "TEXT")?;
+    add_column_if_missing(connection, "residents", "telegram_chat_id", "TEXT")?;
+    add_column_if_missing(connection, "residents", "telegram_paired_user_id", "TEXT")?;
+    add_column_if_missing(
+        connection,
+        "residents",
+        "telegram_enabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
 
     connection.execute_batch(
         "UPDATE chat_streams SET run_id = chat_id WHERE run_id = '';
@@ -272,7 +310,7 @@ pub(crate) fn ensure_history_schema(connection: &Connection) -> Result<(), Store
              WHERE json_extract(payload, '$.subagentChildId') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS prepared_artifacts_age
              ON prepared_artifacts(finalized_event_id, prepared_at_epoch_ms);
-         PRAGMA user_version = 6;",
+         PRAGMA user_version = 7;",
     )?;
     Ok(())
 }
@@ -588,7 +626,7 @@ mod tests {
             open_history_database(&path),
             Err(StoreError::UnsupportedStorageVersion {
                 found: 99,
-                supported: 6
+                supported: 7
             })
         ));
         let unchanged = Connection::open(&path).expect("unchanged");

@@ -21,6 +21,7 @@ function renderPanel(
     onUpsertSource: vi.fn(async () => true),
     onDeleteSource: vi.fn(async () => true),
     onUpdateSettings: vi.fn(async () => true),
+    onUpdateTelegram: vi.fn(async () => true),
     onStartNow: vi.fn(async () => true),
     onRestart: vi.fn(async () => {}),
     onDelete: vi.fn(),
@@ -67,7 +68,7 @@ describe("ResidentPanel structure", () => {
       Array.from(columns[1]?.querySelectorAll("h3") ?? []).map(
         (heading) => heading.textContent,
       ),
-    ).toEqual(["Health", "Danger zone"]);
+    ).toEqual(["Health", "Telegram", "Danger zone"]);
     expect(dialog().querySelector(".resident-panel-header")).not.toBeNull();
     expect(dialog().querySelector(".resident-panel-footer")).not.toBeNull();
     expect(screen.getByText("RESIDENT")).toBeVisible();
@@ -101,6 +102,7 @@ describe("ResidentPanel structure", () => {
         onUpsertSource={vi.fn(async () => true)}
         onDeleteSource={vi.fn(async () => true)}
         onUpdateSettings={vi.fn(async () => true)}
+        onUpdateTelegram={vi.fn(async () => true)}
       />,
     );
     expect(document.activeElement).toBe(dialog());
@@ -662,6 +664,22 @@ describe("ResidentPanel settings and danger zone", () => {
     confirm.mockResolvedValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Delete Resident" }));
     await vi.waitFor(() => expect(onDelete).toHaveBeenCalled());
+  });
+});
+
+describe("ResidentPanel Telegram", () => {
+  it("states the next step and keeps Apply and pairing disabled until a bot exists", () => {
+    renderPanel();
+
+    expect(screen.getByText(/Not configured\./)).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Resident Telegram enabled"));
+    const apply = screen.getByRole("button", { name: "Apply Telegram settings" });
+    expect(apply).toBeDisabled();
+    expect(apply.getAttribute("title")).toBe(
+      "Save and verify the bot token before enabling Telegram",
+    );
+    expect(screen.getByRole("button", { name: "Connect Telegram" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Verify" })).toBeDisabled();
   });
 });
 

@@ -158,10 +158,9 @@ pub(crate) fn validate_ask_user(
             .get("options")
             .and_then(Value::as_array)
             .is_some_and(|options| {
-                options.iter().any(|option| {
-                    option.get("id").and_then(Value::as_str)
-                        == default.as_str()
-                })
+                options
+                    .iter()
+                    .any(|option| option.get("id").and_then(Value::as_str) == default.as_str())
             });
         if !known {
             return Err(invalid_tool(
@@ -221,9 +220,7 @@ fn validate_extensions(
                 .filter(|text| !text.is_empty() && text.len() <= MAXIMUM_EXTENSION_BYTES)
                 .ok_or_else(|| invalid_tool("a browse extension is empty or oversized"))?;
             if text.contains('.') || text.contains('\0') {
-                return Err(invalid_tool(
-                    "browse extensions are bare, for example csv",
-                ));
+                return Err(invalid_tool("browse extensions are bare, for example csv"));
             }
             Ok(text.to_owned())
         })
@@ -343,7 +340,10 @@ pub(crate) fn validate_answer(
                 return Err("a choice question is not answered with a path".into());
             }
             if let Some(option_id) = &answer.option_id
-                && !question.options.iter().any(|option| &option.id == option_id)
+                && !question
+                    .options
+                    .iter()
+                    .any(|option| &option.id == option_id)
             {
                 return Err("the chosen option was not offered".into());
             }
@@ -380,10 +380,7 @@ const MAXIMUM_EXTENSIONS: usize = 16;
 const MAXIMUM_EXTENSION_BYTES: usize = 16;
 
 /// The tool result the model receives for one answered question.
-pub(crate) fn result(
-    question: &QuestionChallengeV1,
-    answer: &QuestionAnswerV1,
-) -> (Value, String) {
+pub(crate) fn result(question: &QuestionChallengeV1, answer: &QuestionAnswerV1) -> (Value, String) {
     if answer.cancelled {
         return (
             json!({
@@ -426,9 +423,7 @@ pub(crate) fn result(
     }
 }
 
-fn bounded_prompt(
-    arguments: &serde_json::Map<String, Value>,
-) -> Result<(), WorkflowPipelineError> {
+fn bounded_prompt(arguments: &serde_json::Map<String, Value>) -> Result<(), WorkflowPipelineError> {
     arguments
         .get("prompt")
         .and_then(Value::as_str)
@@ -546,7 +541,10 @@ mod tests {
         assert_eq!(title, "Release channel");
         assert_eq!(prompt, asked.prompt);
         assert!(prompt.contains('—'), "non-ASCII text survives verbatim");
-        assert!(prompt.contains("\\n"), "an escaped sequence stays as written");
+        assert!(
+            prompt.contains("\\n"),
+            "an escaped sequence stays as written"
+        );
         assert!(!prompt.contains("arguments"));
 
         // A question without a model title falls back to its kind's plain label.

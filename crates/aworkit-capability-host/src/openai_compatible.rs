@@ -6,9 +6,9 @@ use std::io::{BufReader, Read};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reqwest::{Client, RequestBuilder, Url};
 use reqwest::header::{ACCEPT, HeaderValue};
 use reqwest::redirect::Policy;
+use reqwest::{Client, RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -18,11 +18,11 @@ use crate::{
     CancellationToken, ModelEventV1, ModelRequestV1, ModelToolEventV1, ModelToolRequestV1,
     ProviderAcceptanceV1, ProviderEnginePortV1, ProviderError,
     model_tools::validate_tool_request,
-    provider_transport::{BoundedJsonError, ProviderResponse},
     provider_tools::{
         OpenAiRequestParametersV1, consume_openai_stream, openai_tool_request_body,
         prompt_first_body,
     },
+    provider_transport::{BoundedJsonError, ProviderResponse},
 };
 
 const MAX_IDENTITY_BYTES: usize = 256;
@@ -274,8 +274,13 @@ impl OpenAiCompatibleProvider {
     /// Tests connectivity and returns the provider's bounded model catalog.
     pub fn test_connection(&self) -> Result<OpenAiConnectionTestV1, OpenAiCompatibleProviderError> {
         let cancellation = CancellationToken::default();
-        let response = self.send(self.client.get(self.models_url.clone()), "application/json", &cancellation)?;
-        let catalog: ModelsResponse = response.decode_json(self.config.limits.maximum_response_bytes)?;
+        let response = self.send(
+            self.client.get(self.models_url.clone()),
+            "application/json",
+            &cancellation,
+        )?;
+        let catalog: ModelsResponse =
+            response.decode_json(self.config.limits.maximum_response_bytes)?;
         let mut model_details = catalog
             .data
             .into_iter()
@@ -947,7 +952,12 @@ mod tests {
                 assert!(matches!(result, Ok(0))
                     || result.is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset));
             });
-            let provider = OpenAiCompatibleProvider::new(config(&url, None, OpenAiCompatibleLimitsV1::default())).unwrap();
+            let provider = OpenAiCompatibleProvider::new(config(
+                &url,
+                None,
+                OpenAiCompatibleLimitsV1::default(),
+            ))
+            .unwrap();
             let request = ModelRequestV1 {
                 input: json!({"messages":[{"role":"user","content":"hello"}]}),
                 parameters: BTreeMap::new(),
@@ -960,9 +970,13 @@ mod tests {
             });
             let (done, settled) = std::sync::mpsc::channel();
             let call = thread::spawn(move || {
-                done.send(provider.execute_cancellable(&request, &token, &mut |_| Ok(()))).unwrap();
+                done.send(provider.execute_cancellable(&request, &token, &mut |_| Ok(())))
+                    .unwrap();
             });
-            assert!(matches!(settled.recv_timeout(Duration::from_secs(2)).unwrap(), Err(ProviderError::Cancelled)));
+            assert!(matches!(
+                settled.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Err(ProviderError::Cancelled)
+            ));
             stop.join().unwrap();
             call.join().unwrap();
             server.join().unwrap();

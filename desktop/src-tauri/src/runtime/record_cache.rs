@@ -160,12 +160,17 @@ mod tests {
         assert_eq!(read(Some("z.proposed")), vec![0, 2]);
         assert_eq!(read(None), vec![0, 1, 2]);
         let mut visited = 0;
-        let recent = cache.recent(&store, "records", "main", "z.proposed", 1, |event| {
-            visited += 1;
-            Some(event.payload["record"].as_u64().unwrap())
-        }).unwrap();
+        let recent = cache
+            .recent(&store, "records", "main", "z.proposed", 1, |event| {
+                visited += 1;
+                Some(event.payload["record"].as_u64().unwrap())
+            })
+            .unwrap();
         assert_eq!(recent, vec![2]);
-        assert_eq!(visited, 1, "stop projecting after the selected evidence bound");
+        assert_eq!(
+            visited, 1,
+            "stop projecting after the selected evidence bound"
+        );
         assert_eq!(address, Arc::as_ptr(&cache.0.lock().unwrap().events[0]));
     }
 }

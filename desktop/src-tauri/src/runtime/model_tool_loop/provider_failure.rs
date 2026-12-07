@@ -71,8 +71,12 @@ impl ProviderFailureClassV1 {
             Self::AuthenticationOrConfiguration => {
                 "Check the provider binding: its credential, base URL and model id. This is not a transient condition and was not retried."
             }
-            Self::RateLimit => "The provider is throttling requests; the harness waited as it asked.",
-            Self::Transient => "The provider or its transport failed transiently; the harness retried after a bounded backoff.",
+            Self::RateLimit => {
+                "The provider is throttling requests; the harness waited as it asked."
+            }
+            Self::Transient => {
+                "The provider or its transport failed transiently; the harness retried after a bounded backoff."
+            }
             Self::ContextTooLarge => {
                 "The request exceeds what this model accepts; the harness reduced the context once before re-dispatching."
             }
@@ -115,9 +119,7 @@ impl ProviderReactionV1 {
 /// Classify one provider failure. `None` means the condition is not a provider
 /// refusal at all: caller cancellation and an ambiguous acceptance are decisions,
 /// not answers to classify.
-pub(crate) fn classify_provider_failure(
-    error: &ProviderError,
-) -> Option<ProviderFailureClassV1> {
+pub(crate) fn classify_provider_failure(error: &ProviderError) -> Option<ProviderFailureClassV1> {
     match error {
         ProviderError::Cancelled | ProviderError::AcceptanceAmbiguous => None,
         ProviderError::ContextWindowExceeded | ProviderError::InputBoundExceeded { .. } => {
@@ -127,9 +129,7 @@ pub(crate) fn classify_provider_failure(
         | ProviderError::StreamInterrupted
         | ProviderError::TransportFailed => Some(ProviderFailureClassV1::Transient),
         ProviderError::InvalidToolCall(_) => Some(ProviderFailureClassV1::Refusal),
-        ProviderError::HttpStatus { status, detail, .. } => {
-            Some(classify_status(*status, detail))
-        }
+        ProviderError::HttpStatus { status, detail, .. } => Some(classify_status(*status, detail)),
         ProviderError::Failed(text) => {
             let (status, detail) = split_http_status(text);
             Some(match status {
@@ -188,9 +188,7 @@ fn classify_status(status: u16, detail: &str) -> ProviderFailureClassV1 {
     match status {
         401 | 403 => ProviderFailureClassV1::AuthenticationOrConfiguration,
         402 => ProviderFailureClassV1::SpendOrQuotaLimit,
-        404 if names_model_problem(&text) => {
-            ProviderFailureClassV1::AuthenticationOrConfiguration
-        }
+        404 if names_model_problem(&text) => ProviderFailureClassV1::AuthenticationOrConfiguration,
         429 if spend => ProviderFailureClassV1::SpendOrQuotaLimit,
         429 => ProviderFailureClassV1::RateLimit,
         408 => ProviderFailureClassV1::Transient,
@@ -267,7 +265,9 @@ fn names_authentication_problem(lowercase: &str) -> bool {
 }
 
 fn names_model_problem(lowercase: &str) -> bool {
-    ["model", "endpoint", "not found"].iter().any(|n| lowercase.contains(n))
+    ["model", "endpoint", "not found"]
+        .iter()
+        .any(|n| lowercase.contains(n))
 }
 
 /// The bounded wait this class asks for. The provider's own `Retry-After` wins
@@ -352,8 +352,7 @@ mod tests {
             Some(ProviderFailureClassV1::AuthenticationOrConfiguration)
         );
         assert!(
-            ProviderFailureClassV1::AuthenticationOrConfiguration
-                .ends_pass_on_first_observation()
+            ProviderFailureClassV1::AuthenticationOrConfiguration.ends_pass_on_first_observation()
         );
         assert_eq!(
             classify_provider_failure(&ProviderError::TransportFailed),
@@ -368,10 +367,7 @@ mod tests {
             Some(ProviderFailureClassV1::Refusal)
         );
         // Cancellation is the user's decision, not a provider answer.
-        assert_eq!(
-            classify_provider_failure(&ProviderError::Cancelled),
-            None
-        );
+        assert_eq!(classify_provider_failure(&ProviderError::Cancelled), None);
     }
 
     #[test]

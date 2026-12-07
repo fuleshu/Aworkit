@@ -1,0 +1,18 @@
+{
+  "collection": "c4_relationships",
+  "data": {
+    "description": "Resolves and leases bot tokens; the settings document keeps only the opaque reference.",
+    "destination_external_id": "ext.os_services",
+    "external_id": "rel.telegram_gateway.credentials",
+    "id": 1866807638,
+    "source_external_id": "aworkit.trusted_core.telegram_gateway",
+    "tags": "",
+    "technology": "",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "ef5af1d8-7096-4799-adcf-5e39b9479830",
+  "schemaVersion": 1
+}

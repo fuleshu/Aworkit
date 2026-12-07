@@ -66,7 +66,11 @@ pub(crate) fn model_copy(bytes: &[u8]) -> Result<ModelCopy, String> {
     drop(guard);
     Ok(ModelCopy {
         bytes: encoded,
-        mime_type: if transparent { "image/png" } else { "image/jpeg" },
+        mime_type: if transparent {
+            "image/png"
+        } else {
+            "image/jpeg"
+        },
         extension: if transparent { "png" } else { "jpg" },
         width,
         height,
@@ -189,7 +193,10 @@ mod tests {
         assert!(bytes.len() < original.len());
         copy.verify(&bytes).unwrap();
         let ratio = copy.width as f64 / copy.height as f64;
-        assert!((ratio - 1600.0 / 1200.0).abs() < 0.02, "aspect ratio {ratio}");
+        assert!(
+            (ratio - 1600.0 / 1200.0).abs() < 0.02,
+            "aspect ratio {ratio}"
+        );
 
         // The copy is produced once and then reused as it is.
         let (again, again_copy) = store.model_request_bytes(&reference).unwrap();

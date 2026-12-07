@@ -68,7 +68,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         return;
     };
     let store = store.inner().clone();
-    let offered: Vec<PathBuf> = paths.iter().filter(|path| is_image_path(path)).cloned().collect();
+    let offered: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| is_image_path(path))
+        .cloned()
+        .collect();
     let carried_a_file = !paths.is_empty();
     let window = window.clone();
     tauri::async_runtime::spawn_blocking(move || {

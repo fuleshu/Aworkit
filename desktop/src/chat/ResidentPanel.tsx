@@ -31,12 +31,16 @@ import {
   type ResidentSource,
   type ResidentSourceInput,
   type ResidentSourceKind,
+  type ResidentTelegramPayload,
   type ScheduleUnit,
   type SourceDraft,
   type SourceDraftField,
 } from "./resident";
 import type { ResidentConfirm } from "./ResidentControls";
 import { useNextRunCountdown } from "./useNextRunCountdown";
+import { createSettingsV2CorePort } from "../workbench/settingsV2Port";
+import { storeTelegramBotToken } from "../workbench/settings-v2/telegramPort";
+import { useTelegramBot } from "../workbench/settings-v2/useTelegramBot";
 import "./resident.css";
 
 export interface ResidentPanelProps {
@@ -56,6 +60,10 @@ export interface ResidentPanelProps {
   /** Dispatches `resident_settings_update`; false means it was refused. */
   readonly onUpdateSettings: (
     settings: ResidentSettingsPayload,
+  ) => Promise<boolean>;
+  /** Dispatches `resident_telegram_update`; false means it was refused. */
+  readonly onUpdateTelegram: (
+    telegram: ResidentTelegramPayload,
   ) => Promise<boolean>;
   /** Dispatches `resident_run_now`; false means it was refused. */
   readonly onStartNow: () => Promise<boolean>;
@@ -116,6 +124,7 @@ export function ResidentPanel({
   onUpsertSource,
   onDeleteSource,
   onUpdateSettings,
+  onUpdateTelegram,
   onStartNow,
   onRestart,
   successorChatId = null,
@@ -1057,6 +1066,13 @@ export function ResidentPanel({
             )}
           </section>
 
+          <TelegramGroup
+            chatId={resident.chatId}
+            disabled={restarted || busy}
+            supersededReason={restarted ? RESIDENT_SUPERSEDED_REASON : null}
+            onUpdate={onUpdateTelegram}
+          />
+
           <section
             aria-labelledby={`${headingId}-danger`}
             className="resident-section resident-danger"
@@ -1284,6 +1300,305 @@ function ApiAddress({ address }: { readonly address: string }): React.JSX.Elemen
         {copied ? "Copied" : "Copy"}
       </button>
     </p>
+  );
+}
+
+/**
+ * The Resident's own Telegram bot.
+ *
+ * It is separate from the system notification bot in Settings: this one is
+ * bidirectional, so its token, pairing and enable flag belong to this Resident
+ * alone. The group stores a token through the shared credential path, verifies
+ * it with `getMe`, and writes the binding with `resident_telegram_update`.
+ * Pairing polls the bot status every two seconds while its code is shown.
+ */
+function TelegramGroup({
+  chatId,
+  disabled,
+  supersededReason,
+  onUpdate,
+}: {
+  readonly chatId: string;
+  /** A superseded Run or a pending command makes the group read-only. */
+  readonly disabled: boolean;
+  readonly supersededReason: string | null;
+  readonly onUpdate: (telegram: ResidentTelegramPayload) => Promise<boolean>;
+}): React.JSX.Element {
+  const headingId = useId();
+  const [port] = useState(() => createSettingsV2CorePort());
+  const [enabled, setEnabled] = useState(false);
+  const [enabledTouched, setEnabledTouched] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applied, setApplied] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const bot = useTelegramBot({
+    botKey: `resident:${chatId}`,
+    initialCredentialRef: null,
+    initialBotUsername: null,
+    storeToken: (token) =>
+      storeTelegramBotToken(port, `Resident bot ${chatId}`, token),
+    // A freshly verified bot is not stored on the Resident until Apply.
+    onVerified: () => setApplied(false),
+    watchStatus: true,
+  });
+
+  // The Resident snapshot does not carry the stored enable flag, so the
+  // paired state is the best read-only signal: a paired bot is delivering.
+  useEffect(() => {
+    if (enabledTouched) return;
+    setEnabled(bot.status?.paired ?? false);
+  }, [bot.status, enabledTouched]);
+
+  const username = bot.botUsername ?? bot.status?.botUsername ?? null;
+  const pairedChat =
+    bot.status?.paired === true ? (bot.status.chatId ?? "Telegram") : null;
+  const configured = username !== null || bot.credentialRef !== null;
+  const pairingReady =
+    configured && enabled && (applied || bot.status?.paired === true);
+  const applyReady = !enabled || configured;
+  const readOnlyReason = supersededReason;
+
+  const apply = async () => {
+    if (disabled || applying) return;
+    setApplying(true);
+    setApplyError(null);
+    const accepted = await onUpdate({
+      enabled,
+      // Omitting a field keeps the core's stored value, so an already-
+      // configured bot is enabled without asking for its token again.
+      ...(bot.credentialRef === null ? {} : { credentialRef: bot.credentialRef }),
+      ...(bot.botUsername === null ? {} : { botUsername: bot.botUsername }),
+    });
+    setApplying(false);
+    if (!accepted) {
+      setApplyError(
+        "The core refused the Telegram change; nothing was stored.",
+      );
+      return;
+    }
+    setApplied(true);
+    await bot.refreshStatus();
+  };
+
+  return (
+    <section
+      aria-labelledby={`${headingId}-telegram`}
+      className="resident-section"
+    >
+      <h3 id={`${headingId}-telegram`}>Telegram</h3>
+      <p className="resident-helper">
+        This Resident&apos;s own bot carries its timer passes and settled
+        answers both ways. The notification bot in Settings never reads replies.
+        Each bot token can be read by one program only, so use a bot that is not
+        used anywhere else.
+      </p>
+
+      <label className="resident-switch">
+        <input
+          aria-label="Resident Telegram enabled"
+          checked={enabled}
+          disabled={disabled}
+          title={
+            readOnlyReason ??
+            "Deliver this Resident's passes and settled answers to its Telegram chat"
+          }
+          type="checkbox"
+          onChange={(event) => {
+            setEnabledTouched(true);
+            setEnabled(event.target.checked);
+            setApplied(false);
+            setApplyError(null);
+          }}
+        />
+        <span>{enabled ? "Enabled for this Resident" : "Disabled for this Resident"}</span>
+      </label>
+      <p className="resident-helper">
+        A paired chat turns this on. The Resident snapshot carries no stored
+        enable flag, so the switch starts from whether a chat is paired; Apply
+        writes the value shown.
+      </p>
+
+      <label className="resident-field" htmlFor={`${headingId}-telegram-token`}>
+        <span>Bot token</span>
+        <input
+          autoComplete="off"
+          disabled={disabled}
+          id={`${headingId}-telegram-token`}
+          placeholder={
+            bot.credentialRef === null
+              ? "123456789:AAH…"
+              : "Stored — enter a new token to replace it"
+          }
+          spellCheck={false}
+          title="The token @BotFather sent you for this Resident's bot; it is written to the credential vault and never shown again"
+          type="password"
+          value={bot.token}
+          onChange={(event) => bot.setToken(event.target.value)}
+        />
+      </label>
+      <p className="resident-helper">
+        Write-only: the token goes to the operating-system credential vault, and
+        the Resident stores only its reference.
+      </p>
+
+      <div className="resident-editor-actions">
+        <button
+          disabled={disabled || bot.busy !== null || bot.token.trim() === ""}
+          title={
+            disabled
+              ? (readOnlyReason ?? "Wait for the Resident command to settle")
+              : bot.token.trim() === ""
+                ? "Paste the token from @BotFather first"
+                : "Store this token in the operating-system credential vault"
+          }
+          type="button"
+          onClick={() => void bot.saveToken()}
+        >
+          {bot.busy === "save" ? "Saving…" : "Save token"}
+        </button>
+        <button
+          disabled={disabled || bot.busy !== null || bot.credentialRef === null}
+          title={
+            disabled
+              ? (readOnlyReason ?? "Wait for the Resident command to settle")
+              : bot.credentialRef === null
+                ? "Save the bot token first"
+                : "Ask Telegram which bot this token belongs to"
+          }
+          type="button"
+          onClick={() => void bot.verify()}
+        >
+          {bot.busy === "verify" ? "Verifying…" : "Verify"}
+        </button>
+      </div>
+
+      <p className="resident-helper" role="status">
+        {bot.credentialRef === null ? (
+          username === null ? (
+            <>
+              <strong>Not configured.</strong> Create a bot with @BotFather for
+              this Resident, then save and verify its token.
+            </>
+          ) : (
+            <>
+              <strong>Configured earlier as @{username}.</strong> Verify a token
+              only to replace that bot.
+            </>
+          )
+        ) : bot.botUsername === null ? (
+          <>
+            <strong>Token stored, not verified.</strong> Press Verify to confirm
+            the bot before applying it.
+          </>
+        ) : (
+          <>
+            <strong>@{bot.botUsername}</strong> is the verified bot for this
+            Resident.
+          </>
+        )}
+      </p>
+
+      <div className="resident-editor-actions">
+        <button
+          className="primary-action"
+          disabled={disabled || applying || !applyReady}
+          title={
+            disabled
+              ? (readOnlyReason ?? "Wait for the Resident command to settle")
+              : !applyReady
+                ? "Save and verify the bot token before enabling Telegram"
+                : "Store this enabled flag and the verified bot on the Resident"
+          }
+          type="button"
+          onClick={() => void apply()}
+        >
+          {applying ? "Applying…" : "Apply Telegram settings"}
+        </button>
+        <button
+          disabled={
+            disabled ||
+            bot.busy !== null ||
+            !pairingReady ||
+            bot.pairing !== null
+          }
+          title={
+            disabled
+              ? (readOnlyReason ?? "Wait for the Resident command to settle")
+              : !configured
+                ? "Save and verify the bot token first"
+                : !enabled
+                  ? "Turn the switch on and apply it before pairing"
+                  : !pairingReady
+                    ? "Apply the enabled Telegram settings before pairing"
+                    : "Show a six-digit code to send to this bot from Telegram"
+          }
+          type="button"
+          onClick={() => void bot.startPairing()}
+        >
+          {bot.busy === "pair" ? "Opening…" : "Connect Telegram"}
+        </button>
+      </div>
+
+      {bot.pairing !== null && (
+        <div className="resident-helper" role="status">
+          <p>
+            <strong>Code {bot.pairing.code}</strong>
+          </p>
+          <p>
+            Send{" "}
+            <code>
+              /start {bot.pairing.code}
+            </code>{" "}
+            to @{username ?? "the bot"}. The code is single-use and expires at{" "}
+            {new Date(bot.pairing.expiresAtEpochMs).toLocaleTimeString()}. This
+            panel checks every two seconds.
+          </p>
+          <button
+            title="Stop waiting for the Telegram message; a new code can be requested"
+            type="button"
+            onClick={bot.cancelPairing}
+          >
+            Stop waiting
+          </button>
+        </div>
+      )}
+
+      <p className="resident-helper" role="status">
+        {bot.status === null ? (
+          <>Checking Telegram…</>
+        ) : pairedChat !== null ? (
+          <>
+            <strong>Paired</strong> with chat {pairedChat}. Passes and replies go
+            there.
+          </>
+        ) : (
+          <>
+            <strong>Not paired yet.</strong> Connect Telegram and send the code
+            from the chat this Resident should answer.
+          </>
+        )}
+      </p>
+      {bot.status?.lastError != null && (
+        <p className="resident-field-error" role="alert">
+          Last Telegram error: {bot.status.lastError}
+        </p>
+      )}
+      {applyError !== null && (
+        <p className="resident-field-error" role="alert">
+          {applyError}
+        </p>
+      )}
+      {bot.error !== null && (
+        <p className="resident-field-error" role="alert">
+          {bot.error}
+        </p>
+      )}
+      {bot.notice !== null && (
+        <p className="resident-helper" role="status">
+          {bot.notice}
+        </p>
+      )}
+    </section>
   );
 }
 

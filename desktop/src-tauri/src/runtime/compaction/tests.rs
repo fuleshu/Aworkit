@@ -265,10 +265,12 @@ fn pruning_preserves_unicode_rich_blocks_ids_and_is_idempotent() {
         r.exchanges[0].results[0].content["content"][1],
         json!({"type":"image","data":"opaque"})
     );
-    assert!(r.exchanges[0].results[0].content["content"][2]["text"]
-        .as_str()
-        .unwrap()
-        .ends_with(&"b".repeat(policy.tail_chars)));
+    assert!(
+        r.exchanges[0].results[0].content["content"][2]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&"b".repeat(policy.tail_chars))
+    );
     r.exchanges[0].results[0].content =
         json!([{ "type":"text","text":"x".repeat(80_000) },{"type":"image","data":"opaque"}]);
     prune(&mut r, &policy, 0);

@@ -168,29 +168,27 @@ fn connected_codex_settings(
     target: &crate::runtime::tool_loop::ResolvedExternalAgentTargetV1,
 ) -> SettingsConfigurationV2 {
     let mut settings = SettingsConfigurationV2::default();
-    settings
-        .external_agents
-        .push(ExternalAgentConfigurationV2 {
-            id: "agent.connected".into(),
-            name: "Connected Codex".into(),
-            adapter: "codex_app_server".into(),
-            enabled: true,
-            connection: IntegrationTransportV2::Stdio {
-                command: target.executable.clone(),
-                args: target.arguments.clone(),
-                cwd: None,
-                env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
-            credential_bindings: Vec::new(),
-            mcp_server_ids: Vec::new(),
-            capabilities: ExternalAgentCapabilitiesV2::default(),
-            configuration: std::collections::BTreeMap::new(),
-            permission_mode: None,
-            model: None,
-            reasoning_effort: None,
-        });
+    settings.external_agents.push(ExternalAgentConfigurationV2 {
+        id: "agent.connected".into(),
+        name: "Connected Codex".into(),
+        adapter: "codex_app_server".into(),
+        enabled: true,
+        connection: IntegrationTransportV2::Stdio {
+            command: target.executable.clone(),
+            args: target.arguments.clone(),
+            cwd: None,
+            env: Vec::new(),
+
+            environment: Default::default(),
+        },
+        credential_bindings: Vec::new(),
+        mcp_server_ids: Vec::new(),
+        capabilities: ExternalAgentCapabilitiesV2::default(),
+        configuration: std::collections::BTreeMap::new(),
+        permission_mode: None,
+        model: None,
+        reasoning_effort: None,
+    });
     settings
 }
 

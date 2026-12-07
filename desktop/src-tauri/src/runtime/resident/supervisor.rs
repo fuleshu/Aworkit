@@ -11,12 +11,15 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
     thread,
     time::Duration,
 };
 
-use aworkit_local_store::{ResidentState, now_epoch_ms};
+use aworkit_local_store::{PauseReason, ResidentState, now_epoch_ms};
 use serde_json::json;
 
 use super::super::digest::digest_bytes;
@@ -34,6 +37,10 @@ pub struct ResidentSupervisor {
     runtime: Arc<Mutex<DesktopRuntime>>,
     in_flight: Arc<Mutex<BTreeSet<String>>>,
     interval: IntervalEvaluator,
+    /// Telegram pollers follow settings on a slower cadence than the pass pump:
+    /// starting or stopping one within two seconds is fast enough, and the tick
+    /// then stays cheap when Telegram is not used at all.
+    telegram_tick: AtomicU8,
 }
 
 impl ResidentSupervisor {
@@ -42,6 +49,7 @@ impl ResidentSupervisor {
             runtime,
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
             interval: IntervalEvaluator::new(),
+            telegram_tick: AtomicU8::new(0),
         }
     }
 
@@ -154,6 +162,13 @@ impl ResidentSupervisor {
             eprintln!("aworkit: Resident interval evaluation failed: {error}");
         }
         self.reconcile_api();
+        // Telegram pollers follow the same rule as the watchers and the HTTP
+        // listener: settings decide the set, and this tick is the only place
+        // that starts or stops one. Reconciling every eighth tick keeps a bot
+        // change responsive without locking the runtime four times a second.
+        if self.telegram_tick.fetch_add(1, Ordering::Relaxed) % 8 == 0 {
+            super::super::telegram::reconcile(&self.runtime);
+        }
         // Accounting and the ceiling run before any claim: a pass that would
         // cross the daily budget is never dispatched, and a pass that finished
         // since the last tick is priced first.
@@ -213,7 +228,7 @@ impl ResidentSupervisor {
         let day = super::commands::local_day();
         let mut appends = Vec::new();
         {
-            let core = self
+            let mut core = self
                 .runtime
                 .lock()
                 .map_err(|_| "desktop runtime lock unavailable".to_owned())?;
@@ -242,6 +257,27 @@ impl ResidentSupervisor {
                         }
                     };
                 if !facts.is_empty() {
+                    // A ceiling that stops the Resident is exactly the kind of
+                    // unattended stop the user must hear about.
+                    if let Ok(Some(after)) = core
+                        .residents
+                        .load_resident(&record.chat_id, RESIDENT_BRANCH_ID)
+                        && after.state == ResidentState::Paused
+                        && record.state != ResidentState::Paused
+                        && after.pause_reason == Some(PauseReason::Budget)
+                    {
+                        let detail = after.pause_detail.clone().unwrap_or_default();
+                        if let Err(error) = super::super::telegram::deliver_pause_alert(
+                            &mut core,
+                            &after,
+                            "daily budget reached",
+                            &detail,
+                        ) {
+                            eprintln!(
+                                "aworkit: could not queue the Telegram budget notice: {error}"
+                            );
+                        }
+                    }
                     appends.push((record.chat_id.clone(), facts));
                 }
             }
@@ -390,6 +426,7 @@ fn origin_name(item: &aworkit_local_store::QueueItem) -> &'static str {
         aworkit_local_store::QueueOrigin::Watch => "watch",
         aworkit_local_store::QueueOrigin::Api => "api",
         aworkit_local_store::QueueOrigin::Manual => "manual",
+        aworkit_local_store::QueueOrigin::Telegram => "telegram",
     }
 }
 

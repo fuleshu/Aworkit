@@ -150,8 +150,10 @@ fn approval_grant_digests_keep_their_bytes() {
     );
     // Nested objects, integers, booleans, nulls and arrays.
     assert_eq!(
-        digest(&json!({"timeoutSeconds":30,"maximumOutputBytes":4096,"revision":7,
-            "nested":{"b":true,"a":null},"list":[1,2,3]})),
+        digest(
+            &json!({"timeoutSeconds":30,"maximumOutputBytes":4096,"revision":7,
+            "nested":{"b":true,"a":null},"list":[1,2,3]})
+        ),
         "6e42b2573afc82a35229d06a6d7871cf224cc6edf7da00e9bdd39ad65ed8840c"
     );
     // Non-ASCII and escaped characters.

@@ -1,0 +1,37 @@
+{
+  "collection": "diagrams",
+  "data": {
+    "attached_to_external_id": "aworkit.trusted_core.telegram_gateway",
+    "created_at": "2026-12-07 10:54:50",
+    "diagram_type": "flow",
+    "id": 27051955306,
+    "key": "telegram-gateway-flow",
+    "kind": "mermaid",
+    "sort_order": 67,
+    "source": {
+      "lines": [
+        "flowchart TD\n",
+        "  User[Telegram user] --> Api[Telegram Bot API]\n",
+        "  Api --> Poller[Resident bot poller]\n",
+        "  Poller --> Gate[Pairing and allowlist]\n",
+        "  Gate --> Admit[Queue admission]\n",
+        "  Admit --> Queue[Resident queue]\n",
+        "  Queue --> Pass[Resident pass]\n",
+        "  Pass --> Settled[Settled result or pause]\n",
+        "  Settled --> Outbox[Delivery queue]\n",
+        "  Outbox --> Api\n",
+        "  Tool[notify tool] --> Outbox\n",
+        "  Alert[Failure of an unbound Resident] --> Outbox\n",
+        "  Api --> System[System bot sender]"
+      ]
+    },
+    "title": "Telegram inbound admission and outbound delivery",
+    "updated_at": "2026-12-07 10:54:50",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "9c16be2b-d0ce-49ae-8140-9b6fc4c70eec",
+  "schemaVersion": 1
+}

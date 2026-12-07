@@ -7,7 +7,11 @@ pub(crate) fn server<'a>(
     name: &str,
     uri_encoded: bool,
 ) -> Result<&'a McpServerConfigurationV2, String> {
-    let decoded = if uri_encoded { decode(name) } else { name.to_owned() };
+    let decoded = if uri_encoded {
+        decode(name)
+    } else {
+        name.to_owned()
+    };
     let matches: Vec<_> = settings
         .mcp_servers
         .iter()

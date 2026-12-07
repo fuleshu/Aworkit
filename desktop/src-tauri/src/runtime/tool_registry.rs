@@ -177,9 +177,15 @@ impl NativeToolPlugin {
                 || tool.name.is_empty()
                 || tool.description.is_empty()
                 || match tool.activation {
-                    Activation::ModelCall => tool.provider_name.is_empty() || !tool.input_schema.is_object(),
-                    Activation::AutomaticContext => tool.executor != "workspace_instructions"
-                        || tool.execution != "native" || !tool.provider_name.is_empty() || !tool.input_schema.is_null(),
+                    Activation::ModelCall => {
+                        tool.provider_name.is_empty() || !tool.input_schema.is_object()
+                    }
+                    Activation::AutomaticContext => {
+                        tool.executor != "workspace_instructions"
+                            || tool.execution != "native"
+                            || !tool.provider_name.is_empty()
+                            || !tool.input_schema.is_null()
+                    }
                 }
                 || !matches!(tool.execution.as_str(), "native" | "shell" | "python")
             {
@@ -214,7 +220,9 @@ impl NativeToolPlugin {
         }
         let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         for entry in raw["tools"].as_array().into_iter().flatten() {
-            if entry["activation"] == "automatic_context" && (entry.get("providerName").is_some() || entry.get("inputSchema").is_some()) {
+            if entry["activation"] == "automatic_context"
+                && (entry.get("providerName").is_some() || entry.get("inputSchema").is_some())
+            {
                 return Err("Automatic context plugins cannot declare model-call fields".into());
             }
         }
@@ -261,13 +269,17 @@ pub(crate) fn freeze_settings(
     if tool.id == "tool.subagent" {
         // This runs only for a new Chat. Saved pre-upgrade Settings acquire
         // the new contract without changing any existing frozen Run.
-        frozen.configuration.insert("inheritParentTools".into(), Value::Bool(true));
+        frozen
+            .configuration
+            .insert("inheritParentTools".into(), Value::Bool(true));
     }
     if tool.id == "tool.workspace_instructions" {
         let resolved = super::tool_loop::workspace_instructions::configuration(
             &serde_json::to_value(&tool.configuration).map_err(|e| e.to_string())?,
         )?;
-        frozen.configuration = serde_json::from_value(serde_json::to_value(resolved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        frozen.configuration =
+            serde_json::from_value(serde_json::to_value(resolved).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
     }
     if tool.id == "tool.skill" {
         let resolved = super::tool_loop::skills::freeze_settings(
@@ -278,7 +290,10 @@ pub(crate) fn freeze_settings(
     if frozen.options.instructions.is_none() {
         frozen.options.instructions = native_tool(&tool.id).map(|entry| entry.instructions.clone());
     }
-    if matches!(tool.id.as_str(), "tool.shell.host" | "tool.shell.start" | "tool.python.host" | "tool.python.start") {
+    if matches!(
+        tool.id.as_str(),
+        "tool.shell.host" | "tool.shell.start" | "tool.python.host" | "tool.python.start"
+    ) {
         frozen.options.executable = Some(super::tool_loop::resolve_tool_executable(
             &tool.id,
             frozen.options.executable.as_deref(),

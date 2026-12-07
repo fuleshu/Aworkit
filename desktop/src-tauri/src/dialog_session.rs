@@ -85,10 +85,16 @@ mod tests {
         // A chosen folder seeds that folder itself, which is where the next
         // browse of the same kind should open.
         remember_chosen_folder(&FilePath::Path(PathBuf::from("/work/repo/assets")));
-        assert_eq!(starting_directory(), Some(PathBuf::from("/work/repo/assets")));
+        assert_eq!(
+            starting_directory(),
+            Some(PathBuf::from("/work/repo/assets"))
+        );
 
         // A path without a parent is not remembered as an empty folder.
         remember_chosen_file(&FilePath::Path(PathBuf::from("notes.txt")));
-        assert_eq!(starting_directory(), Some(PathBuf::from("/work/repo/assets")));
+        assert_eq!(
+            starting_directory(),
+            Some(PathBuf::from("/work/repo/assets"))
+        );
     }
 }

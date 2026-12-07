@@ -63,6 +63,7 @@ impl DesktopRuntime {
             residents: self.residents.clone(),
             watchers: self.watchers.clone(),
             http: self.http.clone(),
+            telegram_gateway: self.telegram_gateway.clone(),
             credentials: self
                 .credentials
                 .fork(&self.documents.settings().credentials)?,

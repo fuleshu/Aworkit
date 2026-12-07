@@ -358,17 +358,15 @@ impl FrozenModelGateway {
                 self.image_resolver.as_deref(),
                 self.image_dispatch,
             )?;
-            let acceptance = match provider.execute_cancellable(&materialized, cancellation, &mut emit)
-            {
-                Ok(acceptance) => acceptance,
-                Err(error) => {
-                    turn_completion.complete(
-                        &serde_json::json!({ "error": error.to_string() }),
-                        "failed",
-                    );
-                    return Err(error);
-                }
-            };
+            let acceptance =
+                match provider.execute_cancellable(&materialized, cancellation, &mut emit) {
+                    Ok(acceptance) => acceptance,
+                    Err(error) => {
+                        turn_completion
+                            .complete(&serde_json::json!({ "error": error.to_string() }), "failed");
+                        return Err(error);
+                    }
+                };
             match acceptance {
                 ProviderAcceptanceV1::Accepted => {
                     if events
@@ -520,10 +518,8 @@ impl FrozenModelGateway {
             ) {
                 Ok(acceptance) => acceptance,
                 Err(error @ ProviderError::InvalidToolCall(_)) => {
-                    turn_completion.complete(
-                        &serde_json::json!({ "error": error.to_string() }),
-                        "failed",
-                    );
+                    turn_completion
+                        .complete(&serde_json::json!({ "error": error.to_string() }), "failed");
                     return Err(error);
                 }
                 // Every other provider answer keeps its own bounded text as the
@@ -532,10 +528,8 @@ impl FrozenModelGateway {
                 // done about it, which is what made 297 recorded attempts
                 // unexplainable.
                 Err(error) => {
-                    turn_completion.complete(
-                        &serde_json::json!({ "error": error.to_string() }),
-                        "failed",
-                    );
+                    turn_completion
+                        .complete(&serde_json::json!({ "error": error.to_string() }), "failed");
                     return Err(error);
                 }
             };

@@ -11,10 +11,10 @@ use rmcp::{
     ClientHandler, ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
     model::{
         CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientConfig,
-        ClientRequest, GetPromptRequest, GetPromptRequestParams, InputRequest,
-        InputRequiredResult, InputResponses, JsonRpcMessage, PaginatedRequestParams,
-        ProgressNotificationParam, ProgressToken, ProtocolVersion, ReadResourceRequest,
-        ReadResourceRequestParams, ServerCapabilities, ServerNotification, ServerResult,
+        ClientRequest, GetPromptRequest, GetPromptRequestParams, InputRequest, InputRequiredResult,
+        InputResponses, JsonRpcMessage, PaginatedRequestParams, ProgressNotificationParam,
+        ProgressToken, ProtocolVersion, ReadResourceRequest, ReadResourceRequestParams,
+        ServerCapabilities, ServerNotification, ServerResult,
     },
     service::{NotificationContext, PeerRequestOptions, RunningService},
     transport::{
@@ -29,9 +29,9 @@ use sha2::{Digest, Sha256};
 use tokio::{process::Command, runtime::Runtime};
 
 use crate::{
-    CancellationToken, McpCallKindV1, McpCallV1, McpCancellationEvidenceV1, McpCatalogV1, McpDispatchMilestoneV1,
-    McpFeatureSetV1, McpInitializeRequestV1, McpInitializeResponseV1, McpInputKindV1,
-    McpInputOptionV1, McpInputRequestV1, McpPeerCallResultV1, McpPeerErrorV1,
+    CancellationToken, McpCallKindV1, McpCallV1, McpCancellationEvidenceV1, McpCatalogV1,
+    McpDispatchMilestoneV1, McpFeatureSetV1, McpInitializeRequestV1, McpInitializeResponseV1,
+    McpInputKindV1, McpInputOptionV1, McpInputRequestV1, McpPeerCallResultV1, McpPeerErrorV1,
     McpPeerPort, McpPendingInputV1, McpProgressV1, McpServerManifestV1, McpToolDescriptorV1,
     McpTransportKindV1, SecretMaterializationV1,
 };
@@ -431,7 +431,10 @@ impl McpPeerPort for ProductionMcpPeer {
         session.validate_manifest(manifest)?;
         let active = session.active.lock().map_err(|_| lock_error())?;
         let cancellation = active.get(invocation_id.as_str()).ok_or_else(|| {
-            not_started("unknown_invocation", "MCP transport invocation is not active")
+            not_started(
+                "unknown_invocation",
+                "MCP transport invocation is not active",
+            )
         })?;
         cancellation.cancel();
         Ok(McpCancellationEvidenceV1::Unknown)
@@ -957,9 +960,11 @@ async fn discover_catalog(
                     input_schema_hash: format!("sha256:{:x}", Sha256::digest(&schema)),
                     // Server annotations are hints, not proof of side-effect freedom.
                     side_effect_known_read_only: false,
-                    annotations: tool.annotations.as_ref().map(|hints| crate::McpToolAnnotationsV1 {
-                        read_only_hint: hints.read_only_hint,
-                        destructive_hint: hints.destructive_hint,
+                    annotations: tool.annotations.as_ref().map(|hints| {
+                        crate::McpToolAnnotationsV1 {
+                            read_only_hint: hints.read_only_hint,
+                            destructive_hint: hints.destructive_hint,
+                        }
                     }),
                     description: tool
                         .description
@@ -1073,9 +1078,9 @@ async fn execute_call_with_input(
         .as_ref()
         .map(|resume| resume.responses.clone())
         .filter(|responses| !responses.is_empty());
-    let mut request_state: Option<String> = resume.as_ref().and_then(|resume| {
-        resume.request_state.clone()
-    });
+    let mut request_state: Option<String> = resume
+        .as_ref()
+        .and_then(|resume| resume.request_state.clone());
     let mut progress = Vec::new();
     for round in 0..MAXIMUM_INPUT_ROUNDS {
         if cancellation.is_cancelled() {
@@ -1197,14 +1202,14 @@ fn plan_input_round(
                     .iter()
                     .filter_map(|entry| root_uri(entry))
                     .collect::<Vec<_>>();
-                let value =
-                    serde_json::to_value(rmcp::model::ListRootsResult::new(roots)).map_err(|_| {
-                    started(
-                        "invalid_response",
-                        "MCP roots response could not be encoded",
-                        false,
-                    )
-                })?;
+                let value = serde_json::to_value(rmcp::model::ListRootsResult::new(roots))
+                    .map_err(|_| {
+                        started(
+                            "invalid_response",
+                            "MCP roots response could not be encoded",
+                            false,
+                        )
+                    })?;
                 responses.insert(key.clone(), value);
             }
             other => unsupported.push(project_request(key, other)),
@@ -1425,7 +1430,10 @@ async fn execute_call(
     cancellation: CancellationToken,
 ) -> Result<WireCallResult, McpPeerErrorV1> {
     if cancellation.is_cancelled() {
-        return Err(not_started("cancelled", "MCP invocation cancelled before dispatch"));
+        return Err(not_started(
+            "cancelled",
+            "MCP invocation cancelled before dispatch",
+        ));
     }
     let options = PeerRequestOptions::with_timeout(timeout).with_max_total_timeout(timeout);
     let handle = match tokio::select! {
@@ -1464,12 +1472,19 @@ async fn execute_call(
         // Its effects remain uncertain until independently verified.
         let _ = tokio::time::timeout(
             std::time::Duration::from_millis(250),
-            session.peer.notify_cancelled(CancelledNotificationParam::new(
-                Some(request_id),
-                Some("Aworkit invocation cancelled".to_owned()),
-            )),
-        ).await;
-        return Err(started("cancelled", "MCP wait interrupted; the server outcome is unknown", false));
+            session
+                .peer
+                .notify_cancelled(CancelledNotificationParam::new(
+                    Some(request_id),
+                    Some("Aworkit invocation cancelled".to_owned()),
+                )),
+        )
+        .await;
+        return Err(started(
+            "cancelled",
+            "MCP wait interrupted; the server outcome is unknown",
+            false,
+        ));
     };
     let response = response.map_err(|error| {
         service_peer_error(

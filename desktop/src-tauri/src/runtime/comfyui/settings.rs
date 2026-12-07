@@ -63,7 +63,11 @@ fn default_endpoint() -> String {
 }
 
 fn default_launch_arguments() -> Vec<String> {
-    vec!["main.py".to_owned(), "--listen".to_owned(), "127.0.0.1".to_owned()]
+    vec![
+        "main.py".to_owned(),
+        "--listen".to_owned(),
+        "127.0.0.1".to_owned(),
+    ]
 }
 
 impl Default for ComfyUiConfigurationV2 {
@@ -87,26 +91,25 @@ impl ComfyUiConfigurationV2 {
     ///
     /// Returns a human-readable reason for the first invalid field.
     pub fn validate(&mut self) -> Result<(), String> {
-        self.endpoint =
-            aworkit_capability_host::validate_comfyui_endpoint(&self.endpoint).map_err(|error| {
-                format!("ComfyUI endpoint is invalid: {error}")
-            })?;
+        self.endpoint = aworkit_capability_host::validate_comfyui_endpoint(&self.endpoint)
+            .map_err(|error| format!("ComfyUI endpoint is invalid: {error}"))?;
         for (field, value) in [
             ("installPath", self.install_path.as_deref()),
             ("workflowFolder", self.workflow_folder.as_deref()),
         ] {
             if let Some(value) = value {
-                if value.trim().is_empty() || value.len() > MAXIMUM_PATH_BYTES || value.contains('\0')
+                if value.trim().is_empty()
+                    || value.len() > MAXIMUM_PATH_BYTES
+                    || value.contains('\0')
                 {
                     return Err(format!("ComfyUI {field} is not a usable path"));
                 }
             }
         }
         if self.launch_arguments.len() > MAXIMUM_LAUNCH_ARGUMENTS
-            || self
-                .launch_arguments
-                .iter()
-                .any(|argument| argument.len() > MAXIMUM_LAUNCH_ARGUMENT_BYTES || argument.contains('\0'))
+            || self.launch_arguments.iter().any(|argument| {
+                argument.len() > MAXIMUM_LAUNCH_ARGUMENT_BYTES || argument.contains('\0')
+            })
         {
             return Err("ComfyUI launch arguments are outside the allowed bounds".into());
         }
@@ -119,7 +122,10 @@ impl ComfyUiConfigurationV2 {
         for tool in &mut self.workflow_tools {
             tool.validate()?;
             if !seen.insert(tool.id.clone()) {
-                return Err(format!("ComfyUI workflow tool id '{}' is duplicated", tool.id));
+                return Err(format!(
+                    "ComfyUI workflow tool id '{}' is duplicated",
+                    tool.id
+                ));
             }
         }
         Ok(())
@@ -305,9 +311,7 @@ impl ComfyUiToolParameterV2 {
 pub fn value_matches_kind(value: &Value, kind: ComfyUiParameterKindV2) -> bool {
     match kind {
         ComfyUiParameterKindV2::String => value.is_string(),
-        ComfyUiParameterKindV2::Integer => {
-            value.as_i64().is_some() || value.as_u64().is_some()
-        }
+        ComfyUiParameterKindV2::Integer => value.as_i64().is_some() || value.as_u64().is_some(),
         ComfyUiParameterKindV2::Number => value.is_number(),
         ComfyUiParameterKindV2::Boolean => value.is_boolean(),
     }
@@ -336,7 +340,9 @@ pub fn validate_identifier(value: &str, field: &str) -> Result<(), String> {
     if valid {
         Ok(())
     } else {
-        Err(format!("ComfyUI {field} '{value}' is not a valid identifier"))
+        Err(format!(
+            "ComfyUI {field} '{value}' is not a valid identifier"
+        ))
     }
 }
 
@@ -464,8 +470,17 @@ mod tests {
         assert!(value_in_choices(&json!("euler"), &[]));
         assert!(value_in_choices(&json!("euler"), &[json!("euler")]));
         assert!(!value_in_choices(&json!("other"), &[json!("euler")]));
-        assert!(value_matches_kind(&json!(3), ComfyUiParameterKindV2::Integer));
-        assert!(!value_matches_kind(&json!(3.5), ComfyUiParameterKindV2::Integer));
-        assert!(value_matches_kind(&json!(3.5), ComfyUiParameterKindV2::Number));
+        assert!(value_matches_kind(
+            &json!(3),
+            ComfyUiParameterKindV2::Integer
+        ));
+        assert!(!value_matches_kind(
+            &json!(3.5),
+            ComfyUiParameterKindV2::Integer
+        ));
+        assert!(value_matches_kind(
+            &json!(3.5),
+            ComfyUiParameterKindV2::Number
+        ));
     }
 }

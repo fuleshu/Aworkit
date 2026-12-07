@@ -237,8 +237,8 @@ pub(crate) fn materialize_images(
         match entry.get("images") {
             None => references.push(None),
             Some(images) => {
-                let attached: Vec<ImageAttachmentV1> =
-                    serde_json::from_value(images.clone()).map_err(|_| ProviderError::InvalidPlan)?;
+                let attached: Vec<ImageAttachmentV1> = serde_json::from_value(images.clone())
+                    .map_err(|_| ProviderError::InvalidPlan)?;
                 for reference in &attached {
                     reference.validate()?;
                 }
@@ -252,7 +252,11 @@ pub(crate) fn materialize_images(
     let mut keep_bytes = MAX_REQUEST_IMAGE_BYTES;
     let mut attached: Vec<Vec<bool>> = references
         .iter()
-        .map(|entry| entry.as_ref().map_or_else(Vec::new, |list| vec![false; list.len()]))
+        .map(|entry| {
+            entry
+                .as_ref()
+                .map_or_else(Vec::new, |list| vec![false; list.len()])
+        })
         .collect();
     for (index, list) in references.iter().enumerate().rev() {
         let Some(list) = list else { continue };
@@ -299,9 +303,7 @@ pub(crate) fn materialize_images(
                 copy,
             });
         }
-        let images = entry
-            .get_mut("images")
-            .ok_or(ProviderError::InvalidPlan)?;
+        let images = entry.get_mut("images").ok_or(ProviderError::InvalidPlan)?;
         *images = serde_json::to_value(resolved).map_err(|_| ProviderError::InvalidPlan)?;
     }
     Ok(result)
@@ -463,7 +465,10 @@ mod tests {
             let content = image_content("look", &images, protocol)
                 .unwrap()
                 .to_string();
-            assert!(content.contains("image reduced for the model"), "{protocol}");
+            assert!(
+                content.contains("image reduced for the model"),
+                "{protocol}"
+            );
             assert!(
                 content.contains("stored original 8388608 bytes, 4000x3000"),
                 "{protocol}"

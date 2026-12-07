@@ -7,8 +7,8 @@
 
 #[path = "compaction/provider.rs"]
 mod compaction_provider;
-mod frozen_tools;
 mod continuation;
+mod frozen_tools;
 mod model_binding;
 mod steering;
 
@@ -76,8 +76,8 @@ use super::{
     tool_loop::{
         FileToolAuthorityRuntimeV1, FrozenFileToolAuthorityContextV1, StoredFileToolBindingV1,
         ToolApprovalChallengeV1, WorkflowToolActivityV1, WorkflowToolBindingV1,
-        file_tool_capability_binding_with_nodes, file_tool_descriptors, freeze_file_tool_bindings,
         comfyui_tool_descriptor, extend_implied_job_controls,
+        file_tool_capability_binding_with_nodes, file_tool_descriptors, freeze_file_tool_bindings,
         mcp_tool_descriptor,
     },
 };
@@ -402,8 +402,14 @@ pub struct WorkflowExecutionPipeline {
 
 impl WorkflowExecutionPipeline {
     /// Share host/ledger ownership but route all execution facts to this Chat.
-    pub(crate) fn with_chat_events(&self, event_committer: Arc<dyn SemanticEventCommitter>) -> Self {
-        Self { event_committer, ..self.clone() }
+    pub(crate) fn with_chat_events(
+        &self,
+        event_committer: Arc<dyn SemanticEventCommitter>,
+    ) -> Self {
+        Self {
+            event_committer,
+            ..self.clone()
+        }
     }
     pub fn open(data_root: impl AsRef<Path>) -> Result<Self, WorkflowPipelineError> {
         Self::open_with_credential_store(data_root, Arc::new(NativeCredentialStore::new()))
@@ -768,7 +774,10 @@ impl WorkflowExecutionPipeline {
                 node_activity: pending.activity.clone(),
                 approval: Some(GraphApprovalRequestV1 {
                     question,
-                    filesystem: pending.agent_loop.as_ref().and_then(|agent| agent.pending.challenge.filesystem.clone()),
+                    filesystem: pending
+                        .agent_loop
+                        .as_ref()
+                        .and_then(|agent| agent.pending.challenge.filesystem.clone()),
                     project_scope: pending
                         .agent_loop
                         .as_ref()
@@ -981,7 +990,8 @@ impl WorkflowExecutionPipeline {
         run_events
             .ensure_healthy()
             .map_err(WorkflowPipelineError::Store)?;
-        run_events.capability_warnings(&prepared.worker_proposal.payload["config"]["workflow"])
+        run_events
+            .capability_warnings(&prepared.worker_proposal.payload["config"]["workflow"])
             .map_err(WorkflowPipelineError::Store)?;
         let model_observer = Arc::new(ModelRunEventObserver::for_model(
             run_events.clone(),
@@ -1072,7 +1082,8 @@ impl WorkflowExecutionPipeline {
             &cancellation,
             Some(&graph_observer),
         );
-        self.records.store_stopped_pass(&prepared.request_id, pass.stopped_state.as_ref())?;
+        self.records
+            .store_stopped_pass(&prepared.request_id, pass.stopped_state.as_ref())?;
         drop(stall_monitor);
         model_observer.settle(graph_pass_live_status(pass.status));
         run_events
@@ -1237,7 +1248,10 @@ impl WorkflowExecutionPipeline {
         }
         // Opening a session is retried on each call and each later pass, so a
         // server that is down now costs the pass nothing.
-        Ok((self.file_tool_authority.mcp.cached_snapshots(run_id), Vec::new()))
+        Ok((
+            self.file_tool_authority.mcp.cached_snapshots(run_id),
+            Vec::new(),
+        ))
     }
 
     fn prepare_pending_leases(
@@ -1247,7 +1261,9 @@ impl WorkflowExecutionPipeline {
         invocation_id: &StableId,
     ) -> Result<(), WorkflowPipelineError> {
         for outbox in broker.pending_dispatches().map_err(broker_error)? {
-            if &outbox.dispatch.invocation_id != invocation_id { continue; }
+            if &outbox.dispatch.invocation_id != invocation_id {
+                continue;
+            }
             let record = self
                 .records
                 .execution_for_dispatch(&outbox.dispatch)?
@@ -1484,7 +1500,9 @@ impl WorkflowExecutionPipeline {
         invocation_id: &StableId,
     ) -> Result<(), WorkflowPipelineError> {
         for outcome in self.records.outcomes()? {
-            if &outcome.invocation_id != invocation_id { continue; }
+            if &outcome.invocation_id != invocation_id {
+                continue;
+            }
             let events = self
                 .ledger
                 .events(&outcome.invocation_id)
@@ -2352,7 +2370,8 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
         run_events
             .ensure_healthy()
             .map_err(WorkflowPipelineError::Store)?;
-        run_events.capability_warnings(&envelope.payload["config"]["workflow"])
+        run_events
+            .capability_warnings(&envelope.payload["config"]["workflow"])
             .map_err(WorkflowPipelineError::Store)?;
         let model_observer = Arc::new(ModelRunEventObserver::for_model(
             run_events.clone(),
@@ -2404,30 +2423,33 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                 .clone()
                 .ok_or(WorkflowPipelineError::IncompleteEvidence)?;
             let stopped = self.records.steering_for(&self.prepared)?;
-            let authority = self.file_tool_authority.bind_with_run_events(
-                FrozenFileToolAuthorityContextV1 {
-                    delegation: None,
-                    chat_id: self.prepared.snapshot.chat_id.to_string(),
-                    approvals: self.prepared.approvals.clone(),
-                    review_messages: conversation.clone(),
-                    manifest: self.prepared.manifest.clone(),
-                    run_id: self.prepared.snapshot.run_id.clone(),
-                    request_id: self.prepared.request_id.clone(),
-                    node_id: self.prepared.worker_proposal.node_id.clone(),
-                    workspace,
-                    project_branch: self.prepared.project_branch.clone(),
-                    bindings: self.prepared.tool_bindings.clone(),
-                    deadline_epoch_millis: self.prepared.deadline_epoch_millis,
-                    model_gateway: Some(gateway.clone()),
-                    model_binding_id: Some(self.descriptor.capability_id.clone()),
-                    model_version_hash: Some(self.descriptor.version_hash.clone()),
-                    model_context: self.prepared.provider.model_context.clone(),
-                    maximum_tool_output_bytes: self.prepared.provider.maximum_tool_output_bytes,
-                    mcp_manifests: self.prepared.mcp_manifests.clone(),
-                    cancellation: cancellation.clone(),
-                },
-                run_events.clone(),
-            ).with_steering_node(stopped.as_ref().map(|state| state.node_id.clone()))
+            let authority = self
+                .file_tool_authority
+                .bind_with_run_events(
+                    FrozenFileToolAuthorityContextV1 {
+                        delegation: None,
+                        chat_id: self.prepared.snapshot.chat_id.to_string(),
+                        approvals: self.prepared.approvals.clone(),
+                        review_messages: conversation.clone(),
+                        manifest: self.prepared.manifest.clone(),
+                        run_id: self.prepared.snapshot.run_id.clone(),
+                        request_id: self.prepared.request_id.clone(),
+                        node_id: self.prepared.worker_proposal.node_id.clone(),
+                        workspace,
+                        project_branch: self.prepared.project_branch.clone(),
+                        bindings: self.prepared.tool_bindings.clone(),
+                        deadline_epoch_millis: self.prepared.deadline_epoch_millis,
+                        model_gateway: Some(gateway.clone()),
+                        model_binding_id: Some(self.descriptor.capability_id.clone()),
+                        model_version_hash: Some(self.descriptor.version_hash.clone()),
+                        model_context: self.prepared.provider.model_context.clone(),
+                        maximum_tool_output_bytes: self.prepared.provider.maximum_tool_output_bytes,
+                        mcp_manifests: self.prepared.mcp_manifests.clone(),
+                        cancellation: cancellation.clone(),
+                    },
+                    run_events.clone(),
+                )
+                .with_steering_node(stopped.as_ref().map(|state| state.node_id.clone()))
                 .with_resident(self.prepared.resident);
             let compiled = compile_graph_pass(&workflow, &self.prepared.tool_bindings)
                 .map_err(|error| WorkflowPipelineError::InvalidInput(error))?;
@@ -2488,7 +2510,8 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                     Some(&graph_observer),
                 )
             };
-            self.records.store_stopped_pass(&self.prepared.request_id, pass.stopped_state.as_ref())?;
+            self.records
+                .store_stopped_pass(&self.prepared.request_id, pass.stopped_state.as_ref())?;
             drop(stall_monitor);
             model_observer.settle(graph_pass_live_status(pass.status));
             run_events
@@ -2556,8 +2579,7 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
         };
         if matches!(
             outcome.status,
-            WorkflowExecutionStatusV1::AwaitingApproval
-                | WorkflowExecutionStatusV1::AwaitingAnswer
+            WorkflowExecutionStatusV1::AwaitingApproval | WorkflowExecutionStatusV1::AwaitingAnswer
         ) {
             // The pending approval record is the durable suspension point; the
             // invocation stays unsettled until a decision resumes the pass.
@@ -2760,7 +2782,10 @@ impl PipelineRecordStore {
         dispatch: &ApprovedDispatchV1,
     ) -> Result<Option<PreparedExecutionRecordV1>, WorkflowPipelineError> {
         for value in self.events_matching("pipeline.execution-prepared", |value| {
-            value.pointer("/brokerProposal/proposal_id").and_then(Value::as_str) == Some(dispatch.proposal_id.as_str())
+            value
+                .pointer("/brokerProposal/proposal_id")
+                .and_then(Value::as_str)
+                == Some(dispatch.proposal_id.as_str())
         })? {
             if value
                 .pointer("/brokerProposal/proposal_id")
@@ -2779,7 +2804,8 @@ impl PipelineRecordStore {
         run_id: &StableId,
     ) -> Result<Option<PreparedExecutionRecordV1>, WorkflowPipelineError> {
         for value in self.events_matching("pipeline.execution-prepared", |value| {
-            value["snapshot"]["chatId"] == chat_id.as_str() || value["snapshot"]["runId"] == run_id.as_str()
+            value["snapshot"]["chatId"] == chat_id.as_str()
+                || value["snapshot"]["runId"] == run_id.as_str()
         })? {
             let chat_matches =
                 value.pointer("/snapshot/chatId").and_then(Value::as_str) == Some(chat_id.as_str());
@@ -2804,7 +2830,9 @@ impl PipelineRecordStore {
         invocation_id: &StableId,
     ) -> Result<Option<ProviderOutcomeRecordV1>, WorkflowPipelineError> {
         Ok(self
-            .events_matching("pipeline.provider-outcome", |value| value["invocationId"] == invocation_id.as_str())?
+            .events_matching("pipeline.provider-outcome", |value| {
+                value["invocationId"] == invocation_id.as_str()
+            })?
             .into_iter()
             .map(|value| serde_json::from_value(value).map_err(json_error))
             .collect::<Result<Vec<ProviderOutcomeRecordV1>, _>>()?
@@ -2823,10 +2851,26 @@ impl PipelineRecordStore {
         self.events_matching(kind, |_| true)
     }
 
-    fn events_matching(&self, kind: &str, predicate: impl Fn(&Value) -> bool) -> Result<Vec<Value>, WorkflowPipelineError> {
-        self.cache.select(&self.store, PIPELINE_CHAT_ID, STORE_BRANCH_ID, Some(kind), |event| {
-            event.payload.get("record").filter(|record| predicate(record)).cloned()
-        }).map_err(WorkflowPipelineError::Store)
+    fn events_matching(
+        &self,
+        kind: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<Value>, WorkflowPipelineError> {
+        self.cache
+            .select(
+                &self.store,
+                PIPELINE_CHAT_ID,
+                STORE_BRANCH_ID,
+                Some(kind),
+                |event| {
+                    event
+                        .payload
+                        .get("record")
+                        .filter(|record| predicate(record))
+                        .cloned()
+                },
+            )
+            .map_err(WorkflowPipelineError::Store)
     }
 
     fn store_pending_approval(
@@ -2929,10 +2973,25 @@ impl LocalInvocationLedger {
         })
     }
 
-    fn broker_events_matching(&self, predicate: impl Fn(&Value) -> bool) -> Result<Vec<InvocationLedgerEventV1>, BrokerError> {
-        self.cache.select(&self.store, &self.aggregate_id, STORE_BRANCH_ID, None, |event| {
-            event.payload.get("event").filter(|value| predicate(value)).cloned()
-        }).map_err(|_| BrokerError::Unavailable)?
+    fn broker_events_matching(
+        &self,
+        predicate: impl Fn(&Value) -> bool,
+    ) -> Result<Vec<InvocationLedgerEventV1>, BrokerError> {
+        self.cache
+            .select(
+                &self.store,
+                &self.aggregate_id,
+                STORE_BRANCH_ID,
+                None,
+                |event| {
+                    event
+                        .payload
+                        .get("event")
+                        .filter(|value| predicate(value))
+                        .cloned()
+                },
+            )
+            .map_err(|_| BrokerError::Unavailable)?
             .into_iter()
             .map(|value| serde_json::from_value(value).map_err(|_| BrokerError::Unavailable))
             .collect()
@@ -2950,7 +3009,8 @@ impl LocalInvocationLedger {
         let expected_head = self
             .store
             .head_sequence(&self.aggregate_id, STORE_BRANCH_ID)
-            .map_err(|_| BrokerError::Unavailable)?.unwrap_or(0);
+            .map_err(|_| BrokerError::Unavailable)?
+            .unwrap_or(0);
         let batch_identity = canonical_hash(&json!({"events":events,"outbox":outbox}))
             .map_err(|_| BrokerError::Unavailable)?;
         let persisted_events = events
@@ -3068,10 +3128,15 @@ impl LocalInvocationLedger {
         }
         let wanted: BTreeSet<&StableId> = proposal_ids.iter().collect();
         let mut resolved = BTreeMap::new();
-        for event in self.broker_events_matching(|event| {
-            event.pointer("/Proposed/proposal/proposal_id").and_then(Value::as_str)
-                .is_some_and(|id| wanted.iter().any(|wanted| wanted.as_str() == id))
-        }).map_err(broker_error)? {
+        for event in self
+            .broker_events_matching(|event| {
+                event
+                    .pointer("/Proposed/proposal/proposal_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| wanted.iter().any(|wanted| wanted.as_str() == id))
+            })
+            .map_err(broker_error)?
+        {
             if let InvocationLedgerEventV1::Proposed {
                 invocation_id,
                 proposal,
@@ -3109,9 +3174,13 @@ impl InvocationLedgerPortV1 for LocalInvocationLedger {
         invocation_id: &StableId,
     ) -> Result<Vec<InvocationLedgerEventV1>, BrokerError> {
         Ok(self
-            .broker_events_matching(|event| event.as_object().is_some_and(|variants| {
-                variants.values().any(|fields| fields["invocation_id"].as_str() == Some(invocation_id.as_str()))
-            }))?
+            .broker_events_matching(|event| {
+                event.as_object().is_some_and(|variants| {
+                    variants.values().any(|fields| {
+                        fields["invocation_id"].as_str() == Some(invocation_id.as_str())
+                    })
+                })
+            })?
             .into_iter()
             .filter(|event| broker_event_invocation_id(event) == invocation_id)
             .collect())
@@ -3313,12 +3382,26 @@ fn compile_graph_snapshot(
                 )
             }
             "tool" => {
-                let tool_id = configuration.get("toolId").and_then(Value::as_str)
+                let tool_id = configuration
+                    .get("toolId")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| invalid_workflow("tool node has no toolId"))?;
-                if let Some(binding) = tool_bindings.iter().find(|binding| binding.capability_id == tool_id).cloned() {
-                    (WorkerExecutorKindV1::Brokered,
-                     Some(stable(if binding.capability_id.starts_with(MCP_CAPABILITY_PREFIX) { &binding.internal_id } else { &binding.capability_id })?),
-                     vec![binding])
+                if let Some(binding) = tool_bindings
+                    .iter()
+                    .find(|binding| binding.capability_id == tool_id)
+                    .cloned()
+                {
+                    (
+                        WorkerExecutorKindV1::Brokered,
+                        Some(stable(
+                            if binding.capability_id.starts_with(MCP_CAPABILITY_PREFIX) {
+                                &binding.internal_id
+                            } else {
+                                &binding.capability_id
+                            },
+                        )?),
+                        vec![binding],
+                    )
                 } else {
                     (WorkerExecutorKindV1::Pure, None, Vec::new())
                 }
@@ -3337,11 +3420,15 @@ fn compile_graph_snapshot(
                     .iter()
                     .find(|binding| binding.capability_id == tool_id)
                     .cloned();
-                if let Some(binding) = binding { (
-                    WorkerExecutorKindV1::Brokered,
-                    Some(stable(&binding.capability_id)?),
-                    vec![binding],
-                ) } else { (WorkerExecutorKindV1::Pure, None, Vec::new()) }
+                if let Some(binding) = binding {
+                    (
+                        WorkerExecutorKindV1::Brokered,
+                        Some(stable(&binding.capability_id)?),
+                        vec![binding],
+                    )
+                } else {
+                    (WorkerExecutorKindV1::Pure, None, Vec::new())
+                }
             }
             other => {
                 return Err(invalid_workflow(&format!(
@@ -3730,15 +3817,15 @@ fn broker_error(error: BrokerError) -> WorkflowPipelineError {
 
 #[cfg(test)]
 mod tests {
-    mod steering;
     mod approval_modes;
-    mod frozen_tools;
     mod descriptor_upgrade;
     mod external_agent_tools;
+    mod frozen_tools;
+    mod question;
+    mod steering;
     mod subagent_background;
     mod subagent_continuation;
     mod subagent_tools;
-    mod question;
     use crate::runtime::documents::bundled_workflow_template;
     use crate::runtime::{
         PROJECT_FILE_GREP_MAXIMUM_MATCHES_V1, PROJECT_FILE_LIST_MAXIMUM_ENTRIES_V1,
@@ -3867,7 +3954,10 @@ mod tests {
                 }
                 ScriptedBehavior::EmptyThenAnswer => {
                     assert!(
-                        request.input.to_string().contains("Aworkit provider notice"),
+                        request
+                            .input
+                            .to_string()
+                            .contains("Aworkit provider notice"),
                         "the empty turn must be reported to the model on the next request"
                     );
                 }
@@ -4167,7 +4257,10 @@ mod tests {
                         // marker appended to its single user message; the parent
                         // delegates once, the child reads and searches, and both
                         // loops finish with the fixed completion text.
-                        let child_turn = !request.tools.iter().any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
+                        let child_turn = !request
+                            .tools
+                            .iter()
+                            .any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
                         if child_turn {
                             emit(tool_call(
                                 "call.read",
@@ -4197,7 +4290,10 @@ mod tests {
                         json!({"task":"Nested delegation attempt."}),
                     ))?,
                     ToolScriptV1::SubagentLoop => {
-                        let child_turn = !request.tools.iter().any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
+                        let child_turn = !request
+                            .tools
+                            .iter()
+                            .any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
                         if child_turn {
                             emit(tool_call(
                                 "call.loop-read",
@@ -4297,7 +4393,10 @@ mod tests {
             if matches!(self.script, ToolScriptV1::SubagentLoop) {
                 // The child keeps requesting the same read until the advisory
                 // repeat reminder prompts it to finish normally.
-                let child_turn = !request.tools.iter().any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
+                let child_turn = !request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.capability_id == SUBAGENT_CAPABILITY_ID);
                 if child_turn
                     && !request
                         .retry_notice
@@ -4643,7 +4742,9 @@ mod tests {
                 content: "read it again".into(),
             },
         ]);
-        restarted.preflight(&follow_up).expect("Chat input is accepted");
+        restarted
+            .preflight(&follow_up)
+            .expect("Chat input is accepted");
         let unavailable_workspace = restarted.execute(follow_up.clone()).unwrap();
         assert_eq!(
             unavailable_workspace.status,
@@ -4833,7 +4934,10 @@ mod tests {
         assert_eq!(result.status, WorkflowExecutionStatusV1::Succeeded);
         assert_eq!(result.tool_activity.len(), 1, "{:?}", result.error);
         assert_eq!(result.tool_activity[0].status, "completed");
-        assert_eq!(result.tool_calls, 1, "the settled read is executed exactly once");
+        assert_eq!(
+            result.tool_calls, 1,
+            "the settled read is executed exactly once"
+        );
         assert!(
             result.model_turns > 2,
             "the reported failure granted the model further turns"
@@ -5287,7 +5391,9 @@ mod tests {
         let mut drifted = request(metadata);
         drifted.request_id = stable("command.pipeline-drifted").expect("drifted request");
         drifted.frozen_context_hash = format!("sha256:{}", "b".repeat(64));
-        let continued = pipeline.execute(drifted).expect("saved Chat configuration takes precedence");
+        let continued = pipeline
+            .execute(drifted)
+            .expect("saved Chat configuration takes precedence");
         assert_eq!(continued.status, WorkflowExecutionStatusV1::Succeeded);
         assert_eq!(continued.snapshot_hash, first.snapshot_hash);
         assert_eq!(restart_calls.load(Ordering::SeqCst), 1);
@@ -5692,12 +5798,28 @@ mod tests {
         let edges = request.workflow_snapshot["edges"].as_array_mut().unwrap();
         edges.iter_mut().find(|e| e["id"] == "e2").unwrap()["target"] = json!("missing.1");
         edges.push(json!({"id":"e2b","source":"missing.1","target":"agent.1"}));
-        request.workflow_snapshot["capabilityWarnings"] = json!(["Tool 'tool.uninstalled' is unavailable"]);
+        request.workflow_snapshot["capabilityWarnings"] =
+            json!(["Tool 'tool.uninstalled' is unavailable"]);
         let result = pipeline.execute(request).unwrap();
         assert_eq!(result.status, WorkflowExecutionStatusV1::Succeeded);
-        assert!(result.node_activity.iter().any(|a| a.node_id == "missing.1" && a.output.as_ref().is_some_and(|v| v["isError"] == true)));
-        assert!(result.node_activity.iter().any(|a| a.node_id == "agent.1" && a.status == "completed"));
-        assert!(pipeline.event_committer.committed_events().unwrap().iter().any(|e| e.kind == "workflow.capability-warning"));
+        assert!(
+            result.node_activity.iter().any(|a| a.node_id == "missing.1"
+                && a.output.as_ref().is_some_and(|v| v["isError"] == true))
+        );
+        assert!(
+            result
+                .node_activity
+                .iter()
+                .any(|a| a.node_id == "agent.1" && a.status == "completed")
+        );
+        assert!(
+            pipeline
+                .event_committer
+                .committed_events()
+                .unwrap()
+                .iter()
+                .any(|e| e.kind == "workflow.capability-warning")
+        );
     }
 
     #[test]
@@ -6869,7 +6991,13 @@ mod tests {
     ) {
         let (pipeline, metadata, peer_calls, observed_arguments, observed_results, _) =
             setup_mcp_pipeline_counting(root, behavior, Arc::new(AtomicUsize::new(0)));
-        (pipeline, metadata, peer_calls, observed_arguments, observed_results)
+        (
+            pipeline,
+            metadata,
+            peer_calls,
+            observed_arguments,
+            observed_results,
+        )
     }
 
     /// The same pipeline, with the session-initialization counter supplied so a
@@ -7091,14 +7219,14 @@ mod tests {
         );
         assert_eq!(result.tool_activity[0].status, "failed");
         assert_eq!(
-            result.tool_activity[0].capability_id,
-            MCP_FIXTURE_CAPABILITY,
+            result.tool_activity[0].capability_id, MCP_FIXTURE_CAPABILITY,
             "the tool keeps its identity while its server is down"
         );
     }
 
     #[test]
-    fn mcp_oversized_result_becomes_a_bounded_output_without_crashing_the_pass() {        let root = TempDir::new().expect("temporary directory");
+    fn mcp_oversized_result_becomes_a_bounded_output_without_crashing_the_pass() {
+        let root = TempDir::new().expect("temporary directory");
         let (pipeline, metadata, peer_calls, _arguments, observed_results) =
             setup_mcp_pipeline(&root, ScriptedMcpBehavior::OversizedResult);
         let request = mcp_graph_request(&pipeline, metadata);
@@ -7169,7 +7297,11 @@ mod tests {
         );
         let run_id = stable("run.mcp-cancel").expect("run");
         let snapshot = runtime
-            .open_frozen(&run_id, &mcp_fixture_manifest(generation), &CancellationToken::default())
+            .open_frozen(
+                &run_id,
+                &mcp_fixture_manifest(generation),
+                &CancellationToken::default(),
+            )
             .expect("open frozen session");
         assert_eq!(snapshot.catalog.tools.len(), 1);
 

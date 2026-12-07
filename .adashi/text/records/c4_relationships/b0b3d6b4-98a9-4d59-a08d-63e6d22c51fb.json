@@ -1,0 +1,18 @@
+{
+  "collection": "c4_relationships",
+  "data": {
+    "description": "Admits an inbound Telegram message through the one Resident queue admission and persists delivery rows in the same database.",
+    "destination_external_id": "aworkit.local_store.resident_store",
+    "external_id": "rel.telegram_gateway.store",
+    "id": 1866807635,
+    "source_external_id": "aworkit.trusted_core.telegram_gateway",
+    "tags": "",
+    "technology": "",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "b0b3d6b4-98a9-4d59-a08d-63e6d22c51fb",
+  "schemaVersion": 1
+}

@@ -52,10 +52,7 @@ pub(super) fn prepare(
     // A capability this pass may now call must be listed for the worker exactly
     // as it would have been listed at first-input freeze.
     for capability_id in tool_capability_refs(&saved.tool_bindings)? {
-        if !config
-            .allowed_tool_capability_refs
-            .contains(&capability_id)
-        {
+        if !config.allowed_tool_capability_refs.contains(&capability_id) {
             config.allowed_tool_capability_refs.push(capability_id);
         }
     }
@@ -189,7 +186,10 @@ fn extend_manifest_capability_bindings(
             }
             // A ComfyUI workflow tool is dynamic for the same reason: its
             // descriptor is generated from Settings rather than compiled in.
-            None if crate::runtime::comfyui::is_comfyui_workflow_capability(&tool.capability_id) => {
+            None if crate::runtime::comfyui::is_comfyui_workflow_capability(
+                &tool.capability_id,
+            ) =>
+            {
                 let descriptor = comfyui_tool_descriptor(&tool.capability_id)?;
                 file_tool_capability_binding_with_nodes(
                     &tool,

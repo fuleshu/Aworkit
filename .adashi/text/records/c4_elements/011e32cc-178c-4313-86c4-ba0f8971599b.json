@@ -1,0 +1,25 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": {
+      "lines": [
+        "Presents the two Telegram roles and their state. Settings gains one Telegram section: enable, the system bot token as a write-only field with Verify, the verified @username, the default notification chat paired by a one-time /start code, and Send test message. The Resident panel gains one Telegram group: enable, bot token with Verify, the verified username, the paired Telegram user, and a health line naming connected, invalid token, not paired or stopped after repeated failures. Tokens are submitted once and never read back; the surface shows only whether a token exists and the revision it was saved at. A verification or pairing failure is stated beside the field that caused it, and a refused command keeps every typed value. Removing or replacing a Resident bot stops its poller through the gateway and leaves the Resident's conversation intact.\n",
+        "\n",
+        "Non-responsibilities: no transport, no polling, no queue admission, no delivery retry and no second settings store."
+      ]
+    },
+    "element_type": "Component",
+    "external_id": "aworkit.desktop_ui.telegram_settings",
+    "id": 22332912368,
+    "name": "Telegram Settings & Resident Bot Panel",
+    "parent_external_id": "aworkit.desktop_ui",
+    "tags": "",
+    "technology": "",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "011e32cc-178c-4313-86c4-ba0f8971599b",
+  "schemaVersion": 1
+}

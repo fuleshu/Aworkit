@@ -551,9 +551,9 @@ mod tests {
                 },
                 cwd: None,
                 env: Vec::new(),
-            
-                                                          environment: Default::default(),
-                                                      },
+
+                environment: Default::default(),
+            },
             credential_bindings: Vec::new(),
             mcp_server_ids: Vec::new(),
             capabilities: ExternalAgentCapabilitiesV2::default(),
@@ -711,7 +711,11 @@ mod tests {
             probe_claude_code(&request(target("claude_code", false))).expect("Claude resolves");
         assert_eq!(ready.protocol, "claude-code-cli");
         assert!(!ready.requires_openai_auth);
-        assert!(ready.message.contains("Claude Code found"), "{}", ready.message);
+        assert!(
+            ready.message.contains("Claude Code found"),
+            "{}",
+            ready.message
+        );
 
         let mut missing = target("claude_code", false);
         missing.connection = IntegrationTransportV2::Stdio {
@@ -719,9 +723,9 @@ mod tests {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
-        
-                                                               environment: Default::default(),
-                                                           };
+
+            environment: Default::default(),
+        };
         let error = probe_claude_code(&request(missing)).expect_err("a missing CLI is not ready");
         assert!(error.contains("was not found"), "{error}");
 

@@ -164,7 +164,11 @@ impl ProviderEnginePortV1 for ContinuationProvider {
                 } else if parent && (exchanges == 2 || exchanges == 3) {
                     let child = delegated_child_at(request, 0);
                     emit(call(
-                        if exchanges == 2 { "cancel" } else { "cancel-again" },
+                        if exchanges == 2 {
+                            "cancel"
+                        } else {
+                            "cancel-again"
+                        },
                         SUBAGENT_CANCEL_CAPABILITY_ID,
                         json!({"childId":child}),
                     ))?;
@@ -381,7 +385,9 @@ fn continuation_resumes_the_same_child_prefix_across_turns() {
     // The immutable prompt prefix is byte-identical across every child turn,
     // and the child never inherits a delegation or control tool.
     assert!(
-        children.iter().all(|request| request.input == children[0].input),
+        children
+            .iter()
+            .all(|request| request.input == children[0].input),
         "the child prompt prefix never changes between turns"
     );
     assert!(
@@ -470,7 +476,10 @@ fn fork_projection_is_bounded_by_frozen_message_limit() {
     let (pipeline, request, scenario) = prepare(
         &root,
         &[
-            (SUBAGENT_FORK_CAPABILITY_ID, &[("forkMaximumItems", maximum)]),
+            (
+                SUBAGENT_FORK_CAPABILITY_ID,
+                &[("forkMaximumItems", maximum)],
+            ),
             (FILE_READ_CAPABILITY_ID, &[]),
         ],
         Scenario::Fork,
@@ -573,10 +582,7 @@ fn fanout_exhaustion_is_refused_before_the_second_child_exists() {
     let (pipeline, request, scenario) = prepare(
         &root,
         &[
-            (
-                SUBAGENT_CAPABILITY_ID,
-                &[("maximumChildren", json!(1))],
-            ),
+            (SUBAGENT_CAPABILITY_ID, &[("maximumChildren", json!(1))]),
             (FILE_READ_CAPABILITY_ID, &[]),
         ],
         Scenario::Fanout,
@@ -594,11 +600,9 @@ fn fanout_exhaustion_is_refused_before_the_second_child_exists() {
     let refused = results.iter().filter(|result| result.is_error).count();
     assert_eq!(refused, 1, "{results:?}");
     assert!(
-        results
-            .iter()
-            .any(|result| result.content["error"]
-                .as_str()
-                .is_some_and(|error| error.contains("fan-out"))),
+        results.iter().any(|result| result.content["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("fan-out"))),
         "{results:?}"
     );
     assert_eq!(child_requests(&scenario).len(), 1);
@@ -609,10 +613,7 @@ fn depth_exhaustion_is_refused_before_any_child_exists() {
     let root = TempDir::new().unwrap();
     let (pipeline, request, scenario) = prepare(
         &root,
-        &[(
-            SUBAGENT_CAPABILITY_ID,
-            &[("maximumDepth", json!(0))],
-        )],
+        &[(SUBAGENT_CAPABILITY_ID, &[("maximumDepth", json!(0))])],
         Scenario::Depth,
     );
     let result = pipeline.execute(request).unwrap();

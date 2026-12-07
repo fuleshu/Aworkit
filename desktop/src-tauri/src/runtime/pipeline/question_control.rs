@@ -17,9 +17,10 @@ impl WorkflowExecutionPipeline {
         chat_id: &str,
         answer: &QuestionAnswerV1,
     ) -> Result<(), WorkflowPipelineError> {
-        let pending = self.records.pending_approval(question_id)?.ok_or_else(|| {
-            WorkflowPipelineError::InvalidInput("Unknown question".into())
-        })?;
+        let pending = self
+            .records
+            .pending_approval(question_id)?
+            .ok_or_else(|| WorkflowPipelineError::InvalidInput("Unknown question".into()))?;
         if pending.chat_id != chat_id {
             return Err(WorkflowPipelineError::InvalidInput(
                 "Question does not belong to the active Chat".into(),
@@ -34,7 +35,9 @@ impl WorkflowExecutionPipeline {
             })?;
         if let Some(recorded) = self.file_tool_authority.question_answer_for(question_id)? {
             let recorded: QuestionAnswerV1 = serde_json::from_value(recorded).map_err(|error| {
-                WorkflowPipelineError::Store(format!("recorded question answer is invalid: {error}"))
+                WorkflowPipelineError::Store(format!(
+                    "recorded question answer is invalid: {error}"
+                ))
             })?;
             // A repeated delivery of the same answer is a replay, not a change.
             return if recorded == *answer {
@@ -56,13 +59,18 @@ impl WorkflowExecutionPipeline {
         answer: &QuestionAnswerV1,
     ) -> Result<WorkflowExecutionResultV1, WorkflowPipelineError> {
         self.validate_question_target(question_id, chat_id, answer)?;
-        if self.file_tool_authority.question_answer_for(question_id)?.is_some() {
+        if self
+            .file_tool_authority
+            .question_answer_for(question_id)?
+            .is_some()
+        {
             // The same answer is being delivered again, which is a replay of a
             // decision already applied: the committed outcome is returned and
             // the pass is never resumed a second time.
-            let pending = self.records.pending_approval(question_id)?.ok_or_else(|| {
-                WorkflowPipelineError::InvalidInput("Unknown question".into())
-            })?;
+            let pending = self
+                .records
+                .pending_approval(question_id)?
+                .ok_or_else(|| WorkflowPipelineError::InvalidInput("Unknown question".into()))?;
             let prepared = self
                 .records
                 .execution(&stable(&pending.request_id)?)?
@@ -75,7 +83,8 @@ impl WorkflowExecutionPipeline {
         }
         let encoded = serde_json::to_value(answer)
             .map_err(|error| WorkflowPipelineError::Store(error.to_string()))?;
-        self.file_tool_authority.record_question_answer_for(question_id, &encoded)?;
+        self.file_tool_authority
+            .record_question_answer_for(question_id, &encoded)?;
         // The answer is durable. The resumed pass re-invokes the same tool call,
         // which finds it and settles without executing anything, so no question
         // is asked twice and no answer is consumed twice.

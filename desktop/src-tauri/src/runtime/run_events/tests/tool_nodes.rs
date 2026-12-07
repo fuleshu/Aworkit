@@ -163,8 +163,7 @@ fn external_agent_node_settles_without_opening_an_agent_loop() {
             })
             .unwrap();
         assert_eq!(
-            tool.payload["parentSpanId"],
-            "span.node.run.review.request.review.review.1",
+            tool.payload["parentSpanId"], "span.node.run.review.request.review.review.1",
             "the delegation belongs to its own node, not to an Agent loop"
         );
         assert_eq!(

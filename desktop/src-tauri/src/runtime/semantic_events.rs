@@ -62,7 +62,9 @@ pub(crate) trait SemanticEventCommitter: Send + Sync {
     /// decoded stream instead of re-reading and deep-cloning history for each
     /// caller; committers without a cache keep the owning behaviour.
     fn committed_events_shared(&self) -> Result<SharedEvents, String> {
-        Ok(Arc::new(self.committed_events()?.into_iter().map(Arc::new).collect()))
+        Ok(Arc::new(
+            self.committed_events()?.into_iter().map(Arc::new).collect(),
+        ))
     }
 }
 

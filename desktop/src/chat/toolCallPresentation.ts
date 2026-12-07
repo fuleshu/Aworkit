@@ -42,6 +42,7 @@ const CAPABILITY_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "tool.goal": "Chat goal",
   "tool.ask_user": "Ask the user",
   "tool.browse": "File or folder picker",
+  "tool.telegram.notify": "Telegram notification",
   "tool.web_search": "Web search",
   "tool.web_fetch": "Web page fetch",
   "tool.web_extract": "Web page extract",

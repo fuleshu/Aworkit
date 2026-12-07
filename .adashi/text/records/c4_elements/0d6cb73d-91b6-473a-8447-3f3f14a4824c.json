@@ -1,0 +1,19 @@
+{
+  "collection": "c4_elements",
+  "data": {
+    "description": "Telegram's public HTTPS Bot API. Aworkit reaches it only with bot tokens issued by @BotFather: getUpdates long polling for inbound Resident messages, getFile plus file download for photos, sendMessage/sendChatAction for outbound, getMe for token verification. It holds no Aworkit state and offers no delivery guarantee beyond 24 h update retention.",
+    "element_type": "Software System",
+    "external_id": "ext.telegram_bot_api",
+    "id": 22332912366,
+    "name": "Telegram Bot API",
+    "parent_external_id": null,
+    "tags": "external",
+    "technology": "HTTPS JSON API",
+    "workspace_id": {
+      "ref": "fe6d0078-02a0-8b6c-91e8-8c149feeb4e8"
+    }
+  },
+  "deleted": false,
+  "identity": "0d6cb73d-91b6-473a-8447-3f3f14a4824c",
+  "schemaVersion": 1
+}

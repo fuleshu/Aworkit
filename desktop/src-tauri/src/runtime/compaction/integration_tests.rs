@@ -85,36 +85,74 @@ fn gateway(
 #[test]
 fn new_turn_context_preserves_prefix_and_is_admitted_once_after_reopen() {
     for callable in [true, false] {
-        let mut f = Fixture::with_tools(if callable { &[FILE_READ_CAPABILITY_ID] } else { &[] });
+        let mut f = Fixture::with_tools(if callable {
+            &[FILE_READ_CAPABILITY_ID]
+        } else {
+            &[]
+        });
         f.authority.context.model_context = json!({"policy":{"auto":false}});
-        f.committer.commit(vec![SemanticEventDraft::new("message.user", json!({"body":"first"}))]).unwrap();
+        f.committer
+            .commit(vec![SemanticEventDraft::new(
+                "message.user",
+                json!({"body":"first"}),
+            )])
+            .unwrap();
         let (gateway, calls, plan) = gateway(|_| panic!("No auxiliary call needed"));
         let prepare = |f: &Fixture, outer: &str, label: &str| {
             let mut request = f.request();
-            request.input["messages"].as_array_mut().unwrap().insert(0,
-                json!({"role":"system","content":"Frozen agent instructions"}));
+            request.input["messages"].as_array_mut().unwrap().insert(
+                0,
+                json!({"role":"system","content":"Frozen agent instructions"}),
+            );
             request.context_messages.push(ModelToolContextV1 {
-                content: label.into(), role: Some("user".into()), ..Default::default()
+                content: label.into(),
+                role: Some("user".into()),
+                ..Default::default()
             });
-            f.authority.manage_model_context(&gateway, &plan, &stable(outer).unwrap(), 0,
-                Some(&f.agent), &mut request, &CancellationToken::default(), Trigger::Pressure).unwrap();
+            f.authority
+                .manage_model_context(
+                    &gateway,
+                    &plan,
+                    &stable(outer).unwrap(),
+                    0,
+                    Some(&f.agent),
+                    &mut request,
+                    &CancellationToken::default(),
+                    Trigger::Pressure,
+                )
+                .unwrap();
             request
         };
         let first = prepare(&f, "outer.first", "PLAN ONE");
-        assert_eq!(c::units(&first).unwrap(), c::units(&prepare(&f, "outer.first", "PLAN ONE")).unwrap());
-        f.committer.commit(vec![
-            SemanticEventDraft::new("message.assistant", json!({"body":"First answer"})),
-            SemanticEventDraft::new("message.user", json!({"body":"New user request"})),
-        ]).unwrap();
-        f.authority.runtime.records = Arc::new(ToolRecordStore::open(&f.root.path().join("events.sqlite3")).unwrap());
+        assert_eq!(
+            c::units(&first).unwrap(),
+            c::units(&prepare(&f, "outer.first", "PLAN ONE")).unwrap()
+        );
+        f.committer
+            .commit(vec![
+                SemanticEventDraft::new("message.assistant", json!({"body":"First answer"})),
+                SemanticEventDraft::new("message.user", json!({"body":"New user request"})),
+            ])
+            .unwrap();
+        f.authority.runtime.records =
+            Arc::new(ToolRecordStore::open(&f.root.path().join("events.sqlite3")).unwrap());
         let second = prepare(&f, "outer.second", "PLAN TWO");
         let prefix = c::units(&first).unwrap();
         let units = c::units(&second).unwrap();
-        assert_eq!(second.input, first.input, "Frozen header and base history stay byte-stable");
+        assert_eq!(
+            second.input, first.input,
+            "Frozen header and base history stay byte-stable"
+        );
         assert_eq!(&units[..prefix.len()], prefix.as_slice());
         let tail = serde_json::to_string(&units[prefix.len()..]).unwrap();
         assert!(tail.find("New user request").unwrap() < tail.find("PLAN TWO").unwrap());
-        assert_eq!(serde_json::to_string(&units).unwrap().matches("PLAN ONE").count(), 1);
+        assert_eq!(
+            serde_json::to_string(&units)
+                .unwrap()
+                .matches("PLAN ONE")
+                .count(),
+            1
+        );
         assert_eq!(tail.matches("PLAN TWO").count(), 1);
         let replay = prepare(&f, "outer.second", "PLAN TWO");
         assert_eq!(units, c::units(&replay).unwrap());
@@ -128,8 +166,11 @@ fn new_turn_context_preserves_prefix_and_is_admitted_once_after_reopen() {
                 "document": crate::runtime::context_inspection::ContextDocument::from_request(&edited)
             }))]).unwrap();
             let resumed = prepare(&f, "outer.second", "PLAN TWO");
-            assert_eq!(c::units(&edited).unwrap(), c::units(&resumed).unwrap(),
-                "Edits neither duplicate nor resurrect admitted graph context");
+            assert_eq!(
+                c::units(&edited).unwrap(),
+                c::units(&resumed).unwrap(),
+                "Edits neither duplicate nor resurrect admitted graph context"
+            );
         }
         assert!(calls.lock().unwrap().is_empty());
     }
@@ -994,7 +1035,9 @@ fn a_compaction_re_emits_the_live_goal_the_task_list_and_touched_files() {
         .invoke(&outer, 3, &call, &CancellationToken::default())
         .unwrap();
     let read = aworkit_capability_host::ModelToolExchangeV1 {
-        assistant_content: vec![aworkit_capability_host::ModelAssistantContentV1::ToolCall { call }],
+        assistant_content: vec![aworkit_capability_host::ModelAssistantContentV1::ToolCall {
+            call,
+        }],
         results: vec![settled.result],
     };
     f.authority.commit_exchange(&outer, 3, &read).unwrap();
@@ -1013,8 +1056,7 @@ fn a_cleared_goal_and_an_empty_task_list_are_not_re_emitted() {
     let mut f = Fixture::with_tools(&[ID, GOAL_CAPABILITY_ID, TODO_CAPABILITY_ID]);
     f.authority.context.review_messages[0].content =
         "Established requirements and implementation history. ".repeat(1800);
-    f.authority.context.model_context =
-        json!({"contextWindow":16000,"policy":{"auto":false,"retainTokens":0,"pruneToolResults":false}});
+    f.authority.context.model_context = json!({"contextWindow":16000,"policy":{"auto":false,"retainTokens":0,"pruneToolResults":false}});
     let run = f.authority.context.run_id.clone();
     f.authority
         .runtime
@@ -1139,10 +1181,7 @@ fn a_state_change_is_appended_at_the_tail_instead_of_rewriting_the_context() {
     f.authority
         .runtime
         .records
-        .record_todo_state(
-            &run,
-            &json!([{"content":"first task","status":"pending"}]),
-        )
+        .record_todo_state(&run, &json!([{"content":"first task","status":"pending"}]))
         .unwrap();
     let (gateway, _requests, plan) = gateway(|_| Ok("Condensed checkpoint.".into()));
     let compacted = compact_manual(&f, &gateway, &plan, &outer, &mut request);
@@ -1210,7 +1249,8 @@ fn a_state_change_is_appended_at_the_tail_instead_of_rewriting_the_context() {
     let live = copies.last().unwrap();
     assert!(live.content.contains("second task"));
     assert!(
-        live.content.ends_with("(Supersedes the earlier copy of this state in this context.)"),
+        live.content
+            .ends_with("(Supersedes the earlier copy of this state in this context.)"),
         "the appended copy says which one wins: {}",
         live.content
     );
@@ -1318,9 +1358,11 @@ fn the_occupancy_notice_is_appended_between_compactions_and_consolidated_by_one(
     let copies = occupancy(&request);
     assert_eq!(copies.len(), 2, "{:?}", request.context_messages);
     assert!(
-        copies.last().unwrap().content.ends_with(
-            "(Supersedes the earlier copy of this state in this context.)"
-        ),
+        copies
+            .last()
+            .unwrap()
+            .content
+            .ends_with("(Supersedes the earlier copy of this state in this context.)"),
         "{}",
         copies.last().unwrap().content
     );
@@ -1352,7 +1394,6 @@ fn the_occupancy_notice_is_appended_between_compactions_and_consolidated_by_one(
     );
 }
 
-
 #[test]
 fn a_compaction_keeps_the_user_direction_and_consolidates_prior_checkpoints() {
     // The first user turn survives a real compaction verbatim instead of
@@ -1383,8 +1424,7 @@ fn a_compaction_keeps_the_user_direction_and_consolidates_prior_checkpoints() {
 #[test]
 fn a_compaction_replaces_a_prior_checkpoint_instead_of_pinning_it() {
     let mut f = Fixture::new();
-    f.authority.context.model_context =
-        json!({"contextWindow":16000,"policy":{"auto":false,"retainTokens":0,"pruneToolResults":false}});
+    f.authority.context.model_context = json!({"contextWindow":16000,"policy":{"auto":false,"retainTokens":0,"pruneToolResults":false}});
     let outer = stable("outer.consolidate").unwrap();
     let pin = "PINNED USER DIRECTION 7391";
     let mut request = f.request();
@@ -1411,7 +1451,9 @@ fn a_compaction_replaces_a_prior_checkpoint_instead_of_pinning_it() {
         .invoke(&outer, 1, &call, &CancellationToken::default())
         .unwrap();
     let exchange = aworkit_capability_host::ModelToolExchangeV1 {
-        assistant_content: vec![aworkit_capability_host::ModelAssistantContentV1::ToolCall { call }],
+        assistant_content: vec![aworkit_capability_host::ModelAssistantContentV1::ToolCall {
+            call,
+        }],
         results: vec![settled.result],
     };
     f.authority.commit_exchange(&outer, 1, &exchange).unwrap();
@@ -1447,7 +1489,11 @@ fn a_compaction_replaces_a_prior_checkpoint_instead_of_pinning_it() {
 fn the_summary_prompt_is_the_live_prompt_prefix_plus_the_directive() {
     let mut f = Fixture::new();
     let (outer, mut request) = history(&mut f);
-    let live: Vec<Value> = c::units(&request).unwrap().iter().map(prompt_shape).collect();
+    let live: Vec<Value> = c::units(&request)
+        .unwrap()
+        .iter()
+        .map(prompt_shape)
+        .collect();
     let (gateway, requests, plan) = gateway(|_| Ok("Condensed checkpoint.".into()));
     let result = f
         .authority
@@ -1474,7 +1520,11 @@ fn the_summary_prompt_is_the_live_prompt_prefix_plus_the_directive() {
     // The auxiliary call reuses the exact live prompt prefix and adds only the
     // directive, so a provider prefix cache can match almost all of it.
     let prefix: Vec<Value> = prefix.iter().map(prompt_shape).collect();
-    assert_eq!(prefix, live[..prefix.len()], "summary prefix diverged from the live prompt");
+    assert_eq!(
+        prefix,
+        live[..prefix.len()],
+        "summary prefix diverged from the live prompt"
+    );
     assert!(!prefix.is_empty());
     assert!(
         prefix.len() < live.len(),
@@ -2153,7 +2203,13 @@ fn commit_stale_checkpoint(
 fn checkpoint_with_an_older_tool_interface_restores_under_the_current_selection() {
     let mut f = Fixture::new();
     let (outer, request) = history(&mut f);
-    commit_stale_checkpoint(&f, outer.as_str(), &request, FILE_READ_CAPABILITY_ID, "read_legacy");
+    commit_stale_checkpoint(
+        &f,
+        outer.as_str(),
+        &request,
+        FILE_READ_CAPABILITY_ID,
+        "read_legacy",
+    );
     let (gateway, calls, plan) = gateway(|_| panic!("No auxiliary call needed"));
     let mut next = f.request();
     f.prepare(outer.as_str(), 0, &mut next);
@@ -2172,7 +2228,10 @@ fn checkpoint_with_an_older_tool_interface_restores_under_the_current_selection(
         .unwrap();
     assert!(prepared.error.is_none(), "{:?}", prepared.error);
     assert!(calls.lock().unwrap().is_empty());
-    assert_eq!(next.tools, request.tools, "the pass keeps its own selection");
+    assert_eq!(
+        next.tools, request.tools,
+        "the pass keeps its own selection"
+    );
     assert_eq!(
         next.exchanges, request.exchanges,
         "the recorded call is re-pointed at the provider name this pass offers"
@@ -2286,11 +2345,13 @@ fn appended_committed_exchanges_are_admitted_under_the_current_selection() {
             }
         }
     }
-    assert!(!f.committer
-        .committed_events()
-        .unwrap()
-        .iter()
-        .any(|e| e.kind == "context.selection-declined"));
+    assert!(
+        !f.committer
+            .committed_events()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "context.selection-declined")
+    );
 }
 
 #[test]

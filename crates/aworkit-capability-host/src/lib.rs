@@ -60,15 +60,16 @@ mod openai_compatible;
 mod plugin;
 mod process;
 mod process_session;
-pub use process_session::{ProcessSession, ProcessSnapshot, ProcessOutput, ProcessOutputCursor};
+pub use process_session::{ProcessOutput, ProcessOutputCursor, ProcessSession, ProcessSnapshot};
 mod provider_tools;
 mod provider_transport;
 mod registry;
-pub mod skills;
 pub mod shell;
-pub mod workspace_instructions;
+pub mod skills;
+pub mod telegram;
 mod tools;
 mod web;
+pub mod workspace_instructions;
 pub use anthropic_messages::{
     AnthropicConnectionTestV1, AnthropicMessagesLimitsV1, AnthropicMessagesProvider,
     AnthropicMessagesProviderConfig, AnthropicMessagesProviderError, AnthropicModelV1,
@@ -81,8 +82,8 @@ pub use codex_app_server::{
 pub use comfyui::{
     ComfyUiClient, ComfyUiError, ComfyUiImageRefV1, ComfyUiRunResultV1, ComfyUiValueKindV1,
     ComfyUiWorkflowInputV1, ComfyUiWorkflowInspectionV1, DEFAULT_COMFYUI_ENDPOINT,
-    MAXIMUM_IMAGE_BYTES, inspect_api_workflow, inspect_api_workflow_with_object_info, is_link_value,
-    validate_comfyui_endpoint,
+    MAXIMUM_IMAGE_BYTES, inspect_api_workflow, inspect_api_workflow_with_object_info,
+    is_link_value, validate_comfyui_endpoint,
 };
 pub use external_agent::*;
 pub use files::{

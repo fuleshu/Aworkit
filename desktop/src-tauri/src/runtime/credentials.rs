@@ -57,7 +57,10 @@ impl CredentialVault {
     }
 
     /// New command-local broker. Only opaque metadata is copied, never secret values.
-    pub(crate) fn fork(&self, metadata: &[CredentialMetadataConfigurationV2]) -> Result<Self, String> {
+    pub(crate) fn fork(
+        &self,
+        metadata: &[CredentialMetadataConfigurationV2],
+    ) -> Result<Self, String> {
         Self::with_store(self.store.clone(), metadata)
     }
 

@@ -129,9 +129,15 @@ pub enum ModelAssistantContentV1 {
     /// provider caches and the prompt the client believes it sent drift apart,
     /// and one cache block can be re-billed in full. Retaining the exact text
     /// keeps every prompt a deterministic extension of the previous one.
-    Reasoning { text: String },
-    Text { text: String },
-    ToolCall { call: ModelToolCallV1 },
+    Reasoning {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    ToolCall {
+        call: ModelToolCallV1,
+    },
 }
 
 /// One completed assistant tool-request turn and all correlated host results.
@@ -402,7 +408,8 @@ fn validate_context_request(request: &ModelToolRequestV1) -> Result<(), Provider
     let mut images = normalize_model_input(&request.input)?
         .into_iter()
         .flat_map(|m| m.images.into_iter().map(|image| image.attachment))
-        .collect::<Vec<_>>();    let mut compact_contexts = Vec::new();
+        .collect::<Vec<_>>();
+    let mut compact_contexts = Vec::new();
     for context in &request.context_messages {
         if !matches!(context.role.as_deref(), None | Some("user" | "assistant")) {
             return Err(invalid_tool_request());
@@ -501,7 +508,9 @@ fn validate_exchange(
         .iter()
         .filter_map(|content| match content {
             ModelAssistantContentV1::ToolCall { call } => Some(call),
-            ModelAssistantContentV1::Text { .. } | ModelAssistantContentV1::Reasoning { .. } => None,
+            ModelAssistantContentV1::Text { .. } | ModelAssistantContentV1::Reasoning { .. } => {
+                None
+            }
         })
         .collect::<Vec<_>>();
     // A runtime completion barrier may retain a text-only attempted response
@@ -514,9 +523,7 @@ fn validate_exchange(
     let mut call_ids = BTreeSet::new();
     for content in &exchange.assistant_content {
         match content {
-            ModelAssistantContentV1::Text { text }
-                if text.is_empty() || text.contains('\0') =>
-            {
+            ModelAssistantContentV1::Text { text } if text.is_empty() || text.contains('\0') => {
                 return Err(invalid_tool_request());
             }
             ModelAssistantContentV1::Text { .. } => {}
@@ -585,12 +592,17 @@ pub(crate) fn normalize_tool_call(
     ordinal: usize,
     provider_namespace: &str,
 ) -> Result<ModelToolCallV1, ProviderError> {
-    let definition = tools
-        .iter()
-        .find(|tool| tool.name == name)
-        .ok_or(ProviderError::InvalidToolCall("tool name is absent from the offered catalog"))?;
+    let definition =
+        tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .ok_or(ProviderError::InvalidToolCall(
+                "tool name is absent from the offered catalog",
+            ))?;
     if !arguments.is_object() || json_depth(&arguments, 0) > MAX_JSON_DEPTH {
-        return Err(ProviderError::InvalidToolCall("arguments must be a JSON object within the supported nesting depth"));
+        return Err(ProviderError::InvalidToolCall(
+            "arguments must be a JSON object within the supported nesting depth",
+        ));
     }
     if provider_call_id
         .as_deref()
@@ -599,7 +611,9 @@ pub(crate) fn normalize_tool_call(
             .as_ref()
             .is_some_and(|context| context.is_empty())
     {
-        return Err(ProviderError::InvalidToolCall("invalid call identifier or provider metadata"));
+        return Err(ProviderError::InvalidToolCall(
+            "invalid call identifier or provider metadata",
+        ));
     }
     let call_id = provider_call_id.clone().unwrap_or_else(|| {
         let mut digest = Sha256::new();

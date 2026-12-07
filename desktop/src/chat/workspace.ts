@@ -23,6 +23,7 @@ export class ChatWorkspaceController {
       | "resident_source_upsert"
       | "resident_source_delete"
       | "resident_settings_update"
+      | "resident_telegram_update"
     >,
     targetId?: string,
   ): ChatIntent {

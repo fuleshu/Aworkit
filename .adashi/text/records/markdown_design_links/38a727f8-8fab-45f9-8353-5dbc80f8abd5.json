@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.trusted_core.telegram_gateway",
+    "document_id": {
+      "ref": "b2de6c6e-a0f0-4b04-972d-e98c330d3ea1"
+    },
+    "id": 56348454649,
+    "sort_order": 0,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "38a727f8-8fab-45f9-8353-5dbc80f8abd5",
+  "schemaVersion": 1
+}

@@ -1,0 +1,15 @@
+{
+  "collection": "resource_versions",
+  "data": {
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "resource_id": "telegram-bot-state",
+    "resource_kind": "design.uml",
+    "updated_at": "2026-12-07 10:54:50",
+    "version": 1
+  },
+  "deleted": false,
+  "identity": "7ecfe184-0d1e-4644-bdc5-e85f570cfb25",
+  "schemaVersion": 1
+}

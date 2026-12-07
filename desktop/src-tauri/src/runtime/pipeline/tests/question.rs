@@ -40,7 +40,9 @@ fn an_ask_user_call_suspends_the_run_with_a_typed_question() {
     let chat_id = request.chat_id.clone();
     let run_id = request.run_id.clone();
 
-    let suspended = pipeline.execute(request.clone()).expect("question execution");
+    let suspended = pipeline
+        .execute(request.clone())
+        .expect("question execution");
     assert_eq!(
         suspended.status,
         WorkflowExecutionStatusV1::AwaitingAnswer,
@@ -92,7 +94,11 @@ fn an_ask_user_call_suspends_the_run_with_a_typed_question() {
     );
     assert!(
         pipeline
-            .validate_question_target("question.unknown", chat_id.as_str(), &QuestionAnswerV1::cancelled())
+            .validate_question_target(
+                "question.unknown",
+                chat_id.as_str(),
+                &QuestionAnswerV1::cancelled()
+            )
             .is_err(),
         "an unknown question id is refused"
     );
@@ -158,7 +164,10 @@ fn a_delivered_answer_reaches_the_model_once_and_resumes_the_same_pass() {
         "{:?}",
         resumed.error
     );
-    assert_eq!(resumed.assistant_text.as_deref(), Some("tool loop complete"));
+    assert_eq!(
+        resumed.assistant_text.as_deref(),
+        Some("tool loop complete")
+    );
     // The model saw the answer as an ordinary tool result.
     {
         let results = observed.lock().expect("results");
@@ -166,7 +175,11 @@ fn a_delivered_answer_reaches_the_model_once_and_resumes_the_same_pass() {
         assert_eq!(results[0]["optionId"], "beta");
         assert_eq!(results[0]["freeText"], "start with beta");
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "one question, one final turn");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one question, one final turn"
+    );
 
     // Consuming the answer twice is a replay, not a second delivery.
     observed.lock().expect("results").clear();

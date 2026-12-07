@@ -233,18 +233,20 @@ fn consume_tool_deltas(
     if value.is_null() {
         return Ok(());
     }
-    let calls = value
-        .as_array()
-        .ok_or(ProviderError::InvalidToolCall("tool_calls must be an array"))?;
+    let calls = value.as_array().ok_or(ProviderError::InvalidToolCall(
+        "tool_calls must be an array",
+    ))?;
     for call in calls {
-        let call = call
-            .as_object()
-            .ok_or(ProviderError::InvalidToolCall("tool-call delta must be an object"))?;
+        let call = call.as_object().ok_or(ProviderError::InvalidToolCall(
+            "tool-call delta must be an object",
+        ))?;
         let index = call
             .get("index")
             .and_then(Value::as_u64)
             .and_then(|index| usize::try_from(index).ok())
-            .ok_or(ProviderError::InvalidToolCall("tool-call delta has no valid index"))?;
+            .ok_or(ProviderError::InvalidToolCall(
+                "tool-call delta has no valid index",
+            ))?;
         let pending = state.calls.entry(index).or_default();
         append_optional_string(call, "id", &mut pending.provider_call_id)?;
         if let Some(kind) = call.get("type")
@@ -253,9 +255,9 @@ fn consume_tool_deltas(
             return Err(ProviderError::InvalidToolCall("tool type must be function"));
         }
         if let Some(function) = call.get("function") {
-            let function = function
-                .as_object()
-                .ok_or(ProviderError::InvalidToolCall("function delta must be an object"))?;
+            let function = function.as_object().ok_or(ProviderError::InvalidToolCall(
+                "function delta must be an object",
+            ))?;
             append_optional_string(function, "name", &mut pending.name)?;
             append_optional_string(function, "arguments", &mut pending.arguments)?;
         }
@@ -280,7 +282,9 @@ fn append_optional_string(
             target.push_str(value);
             Ok(())
         }
-        Some(_) => Err(ProviderError::InvalidToolCall("tool-call fields must be strings")),
+        Some(_) => Err(ProviderError::InvalidToolCall(
+            "tool-call fields must be strings",
+        )),
     }
 }
 
@@ -338,7 +342,9 @@ fn finalize_calls(
         return Err(ProviderError::InvalidToolCall("no tools were offered"));
     }
     if finish_reason != "tool_calls" {
-        return Err(ProviderError::InvalidToolCall("calls conflicted with the finish reason"));
+        return Err(ProviderError::InvalidToolCall(
+            "calls conflicted with the finish reason",
+        ));
     }
     // Validate the whole batch before exposing any call as requested.
     let mut calls = Vec::with_capacity(state.calls.len());
@@ -353,8 +359,9 @@ fn finalize_calls(
         if !ids.insert(pending.provider_call_id.clone()) {
             return Err(ProviderError::InvalidToolCall("duplicate call identifier"));
         }
-        let arguments = serde_json::from_str::<Value>(&pending.arguments)
-            .map_err(|_| ProviderError::InvalidToolCall("function arguments are missing or invalid JSON"))?;
+        let arguments = serde_json::from_str::<Value>(&pending.arguments).map_err(|_| {
+            ProviderError::InvalidToolCall("function arguments are missing or invalid JSON")
+        })?;
         let call = normalize_tool_call(
             tools,
             Some(pending.provider_call_id),
@@ -464,18 +471,24 @@ mod tests {
         let mut state = StreamState {
             finish_reason: Some("tool_calls".into()),
             calls: BTreeMap::from([
-                (0, PendingToolCall {
-                    provider_call_id: "call_valid".into(),
-                    name: "read".into(),
-                    arguments: "{}".into(),
-                    ..PendingToolCall::default()
-                }),
-                (1, PendingToolCall {
-                    provider_call_id: "call_broken".into(),
-                    name: "read".into(),
-                    arguments: "{".into(),
-                    ..PendingToolCall::default()
-                }),
+                (
+                    0,
+                    PendingToolCall {
+                        provider_call_id: "call_valid".into(),
+                        name: "read".into(),
+                        arguments: "{}".into(),
+                        ..PendingToolCall::default()
+                    },
+                ),
+                (
+                    1,
+                    PendingToolCall {
+                        provider_call_id: "call_broken".into(),
+                        name: "read".into(),
+                        arguments: "{".into(),
+                        ..PendingToolCall::default()
+                    },
+                ),
             ]),
             ..StreamState::default()
         };
@@ -487,8 +500,12 @@ mod tests {
         }];
         let error = finalize_calls(&tools, "fixture", &mut state, &mut |_| {
             panic!("a rejected batch must never emit a tool call")
-        }).expect_err("invalid JSON");
-        assert_eq!(error, ProviderError::InvalidToolCall("function arguments are missing or invalid JSON"));
+        })
+        .expect_err("invalid JSON");
+        assert_eq!(
+            error,
+            ProviderError::InvalidToolCall("function arguments are missing or invalid JSON")
+        );
     }
 
     #[test]
@@ -507,13 +524,23 @@ mod tests {
             &[],
             "openai.fixture",
             &CancellationToken::default(),
-            &mut |event| { events.push(event); Ok(()) },
-        ).expect("keepalive stream completes");
-        let progress = events.iter().filter_map(|event| match event {
-            ModelToolEventV1::Progress { text } => Some(text.as_str()),
-            _ => None,
-        }).collect::<Vec<_>>();
-        assert_eq!(progress, ["Provider connection is active; waiting for its response.\n"]);
+            &mut |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
+        .expect("keepalive stream completes");
+        let progress = events
+            .iter()
+            .filter_map(|event| match event {
+                ModelToolEventV1::Progress { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            progress,
+            ["Provider connection is active; waiting for its response.\n"]
+        );
         assert!(events.iter().any(|event| matches!(event,
             ModelToolEventV1::AssistantOutput { text } if text == "Ready")));
     }
@@ -533,7 +560,10 @@ mod tests {
             &[],
             "openai.fixture",
             &CancellationToken::default(),
-            &mut |event| { events.push(event); Ok(()) },
+            &mut |event| {
+                events.push(event);
+                Ok(())
+            },
         )
         .expect("a truncated bounded answer still completes");
         assert!(events.iter().any(|event| matches!(event,

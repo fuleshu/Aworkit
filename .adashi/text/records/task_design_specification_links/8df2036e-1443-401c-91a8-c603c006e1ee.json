@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-07 10:54:57",
+    "design_external_id": "aworkit.telegram-integration",
+    "id": 121022442626,
+    "sort_order": 0,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "fc8442a3-ba26-4d68-ae3f-5f5b2293ea47"
+    }
+  },
+  "deleted": false,
+  "identity": "8df2036e-1443-401c-91a8-c603c006e1ee",
+  "schemaVersion": 1
+}

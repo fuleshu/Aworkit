@@ -213,12 +213,7 @@ impl ModelToolInvocationPortV1 for Harness {
     ) -> Result<SettledModelToolCallV1, String> {
         Err("this provider never requested a tool".into())
     }
-    fn commit_exchange(
-        &self,
-        _: &StableId,
-        _: u32,
-        _: &ModelToolExchangeV1,
-    ) -> Result<(), String> {
+    fn commit_exchange(&self, _: &StableId, _: u32, _: &ModelToolExchangeV1) -> Result<(), String> {
         Ok(())
     }
 }
@@ -323,7 +318,11 @@ fn an_authentication_failure_is_not_retried_and_names_the_setting() {
     let text = failure.error.to_string();
     assert!(text.contains("invalid api key"), "{text}");
     assert!(text.contains("Check the provider binding"), "{text}");
-    assert_eq!(probe.dispatches(), 1, "an authentication failure is not retried");
+    assert_eq!(
+        probe.dispatches(),
+        1,
+        "an authentication failure is not retried"
+    );
     let answers = harness.answers.lock().unwrap();
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].0, "authentication_or_configuration");

@@ -12,6 +12,7 @@ use workflow_tools::freeze_graph_bindings;
 mod snapshot_page;
 pub use snapshot_page::ChatFeedReader;
 mod comfyui;
+mod telegram;
 mod tool_plugins;
 
 use std::{
@@ -337,6 +338,11 @@ pub struct DesktopRuntime {
     /// Like the watch registry: in memory only, no durable evidence, and it
     /// owns every thread it starts.
     pub(super) http: super::resident::HttpRegistry,
+    /// Telegram pollers and pairing windows, in memory only.
+    ///
+    /// A poller is reconciled from settings by the supervisor tick and owns no
+    /// durable evidence beyond its stored update offset.
+    pub(super) telegram_gateway: super::telegram::TelegramGateway,
     credentials: CredentialVault,
     credential_journal: CredentialOperationJournal,
     provider: Arc<dyn ProviderPort>,
@@ -474,6 +480,7 @@ impl DesktopRuntime {
             residents: history.resident_store(),
             watchers: super::resident::WatchRegistry::default(),
             http: super::resident::HttpRegistry::default(),
+            telegram_gateway: super::telegram::TelegramGateway::default(),
             chat_commands: Default::default(),
             worker_feedback: None,
             chat_workspaces: super::chat_workspace::ChatWorkspaceStore::new(&data_root),
@@ -1381,8 +1388,7 @@ impl DesktopRuntime {
         // The pass carries its own reply to "is a human available?": a Resident
         // is unattended, so its tool loop refuses a call that would suspend for
         // a user and its compaction never splits a pass.
-        execution_request.resident =
-            self.is_resident_chat(context.identity.chat_id.as_str())?;
+        execution_request.resident = self.is_resident_chat(context.identity.chat_id.as_str())?;
         execution_request.steer_from_request_id = self.steering_request_id(&input)?;
         execution_request.approvals = super::approvals::ApprovalContext {
             mode: context.approval_mode.unwrap_or_default(),
@@ -4222,6 +4228,13 @@ fn freeze_builtin_tool(
         ));
     }
     let mut snapshot = super::tool_registry::freeze_settings(configured)?;
+    // The Telegram notifier can only write to the one chat paired for the
+    // system bot, so its recipient and token reference are frozen here from
+    // Settings instead of from the tool's own configuration. A disabled,
+    // unpaired or tokenless bot refuses this binding and names the setting.
+    if tool_id == super::tool_loop::TELEGRAM_NOTIFY_CAPABILITY_ID {
+        super::tool_loop::freeze_telegram_notify_settings(&mut snapshot, &settings.telegram)?;
+    }
     // An external delegation tool freezes the exact product target it resolved
     // to, so a later Settings change cannot alter a running Chat's delegation.
     if super::external_agent::delegation_tool_adapter(tool_id).is_some() {
@@ -4239,8 +4252,8 @@ fn freeze_builtin_tool(
     Ok(FrozenToolBindingV1 {
         tool_id: tool_id.to_owned(),
         tool_hash: canonical_hash(&snapshot)?,
-        tool_snapshot: snapshot,
-        credentials: freeze_tool_credentials(configured, settings)?,
+        tool_snapshot: snapshot.clone(),
+        credentials: freeze_tool_credentials(&snapshot, settings)?,
         definition: None,
     })
 }
@@ -4786,6 +4799,9 @@ fn replace_credential_references(
             agent.capabilities = Default::default();
         }
     }
+    if settings.telegram.credential_ref.as_deref() == Some(previous) {
+        settings.telegram.credential_ref = Some(replacement.to_owned());
+    }
 }
 
 fn transport_bindings(
@@ -4842,6 +4858,7 @@ fn credential_is_referenced(settings: &SettingsDocument, reference: &str) -> boo
                 .any(|binding| binding.credential_ref == reference)
                 || transport_references_credential(&agent.connection, reference)
         })
+        || settings.telegram.credential_ref.as_deref() == Some(reference)
 }
 
 fn validate_provider_operation_draft(provider: &ProviderConfigurationV2) -> Result<(), String> {
@@ -5902,9 +5919,8 @@ mod tests {
             .expect("bundled workflow");
         workflow["nodes"][1]["configuration"]["toolIds"] = json!([SUBAGENT_CAPABILITY_ID]);
 
-        let frozen =
-            freeze_graph_bindings(&workflow, &settings, &BTreeMap::new(), false)
-                .expect("subagent freeze");
+        let frozen = freeze_graph_bindings(&workflow, &settings, &BTreeMap::new(), false)
+            .expect("subagent freeze");
         assert_eq!(
             frozen
                 .tools

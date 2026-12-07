@@ -15,9 +15,10 @@
   id, so you can swap a provider or model without touching a workflow.
 - **Built-in tools and integrations.** File tools, shell and Python, web search
   and extraction, skills, sub-agents, MCP servers, external coding agents,
-  ComfyUI image workflows and installable tool plugins — see
-  [Tools](tools.md), [MCP servers](mcp.md), [Plugins and skills](plugins.md) and
-  [ComfyUI](comfyui.md).
+  ComfyUI image workflows, Telegram notifications and installable tool
+  plugins — see [Tools](tools.md), [MCP servers](mcp.md),
+  [Plugins and skills](plugins.md), [ComfyUI](comfyui.md) and
+  [Telegram](telegram.md).
 - **Approvals and transparency.** Actions that write files, run commands or
   spend money can require your explicit approval, per chat and per step. Expand
   any step to see its exact input, output and raw JSON.
@@ -35,4 +36,5 @@
 | MCP servers | [MCP servers](mcp.md) |
 | Tool plugins and skills | [Plugins and skills](plugins.md) |
 | ComfyUI image workflows | [ComfyUI](comfyui.md) |
+| Telegram notifications and Resident bots | [Telegram](telegram.md) |
 | Optional extras to install | [Example workflows and the FFmpeg plugin](optional-extras.md) |

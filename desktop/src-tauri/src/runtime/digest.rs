@@ -60,10 +60,8 @@ mod tests {
     #[test]
     fn object_key_order_never_changes_the_digest() {
         assert_eq!(
-            canonical_hash(&json!({"executable": "python", "env": {"a": "1", "b": "2"}}))
-                .unwrap(),
-            canonical_hash(&json!({"env": {"b": "2", "a": "1"}, "executable": "python"}))
-                .unwrap()
+            canonical_hash(&json!({"executable": "python", "env": {"a": "1", "b": "2"}})).unwrap(),
+            canonical_hash(&json!({"env": {"b": "2", "a": "1"}, "executable": "python"})).unwrap()
         );
     }
 
@@ -99,7 +97,10 @@ mod tests {
         let value = json!({"a": 1});
         let hash = canonical_hash(&value).unwrap();
         assert!(is_sha256(&hash));
-        assert_eq!(hash, format!("sha256:{}", canonical_digest(&value).unwrap()));
+        assert_eq!(
+            hash,
+            format!("sha256:{}", canonical_digest(&value).unwrap())
+        );
         assert!(!is_sha256("sha256:xyz"));
         assert!(!is_sha256(&hash[..70]));
     }

@@ -81,6 +81,7 @@ function configuration(): SettingsConfigurationV2 {
       workflowFolder: null,
       workflowTools: [],
     },
+    telegram: { enabled: false },
   };
 }
 

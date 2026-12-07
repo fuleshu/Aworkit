@@ -43,9 +43,8 @@ pub struct ComfyUiProbeV1 {
 #[must_use]
 pub fn probe(endpoint: &str) -> ComfyUiProbeV1 {
     let started = Instant::now();
-    let latency = |started: Instant| {
-        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-    };
+    let latency =
+        |started: Instant| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let client = match ComfyUiClient::new(endpoint) {
         Ok(client) => client,
         Err(error) => {
@@ -69,7 +68,9 @@ pub fn probe(endpoint: &str) -> ComfyUiProbeV1 {
                 version: version.clone(),
                 latency_millis: latency(started),
                 message: match version {
-                    Some(version) => format!("ComfyUI {version} is reachable at {}.", client.endpoint()),
+                    Some(version) => {
+                        format!("ComfyUI {version} is reachable at {}.", client.endpoint())
+                    }
                     None => format!("ComfyUI is reachable at {}.", client.endpoint()),
                 },
             }
@@ -107,7 +108,10 @@ pub fn plan_launch(
     install_path: &Path,
     launch_arguments: &[String],
 ) -> Result<ComfyUiLaunchPlanV1, String> {
-    let Some(first) = launch_arguments.first().filter(|value| !value.trim().is_empty()) else {
+    let Some(first) = launch_arguments
+        .first()
+        .filter(|value| !value.trim().is_empty())
+    else {
         return Err("configure a ComfyUI launch command before starting the local server".into());
     };
     if !install_path.is_dir() {
@@ -241,8 +245,13 @@ pub fn start_and_wait(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
-    let child = aworkit_process::command::spawn_background_group(&mut command)
-        .map_err(|error| format!("could not start ComfyUI from {}: {error}", program.display()))?;
+    let child =
+        aworkit_process::command::spawn_background_group(&mut command).map_err(|error| {
+            format!(
+                "could not start ComfyUI from {}: {error}",
+                program.display()
+            )
+        })?;
     let process_id = child.id();
 
     let deadline = Instant::now() + maximum_wait.min(MAXIMUM_STARTUP_WAIT);
@@ -254,11 +263,7 @@ pub fn start_and_wait(
                 process_id: Some(process_id),
                 output_tail: String::new(),
                 log_path: log_path.to_string_lossy().into_owned(),
-                message: format!(
-                    "{} Started from {}.",
-                    probe.message,
-                    install_path.display()
-                ),
+                message: format!("{} Started from {}.", probe.message, install_path.display()),
             });
         }
         std::thread::sleep(READINESS_INTERVAL);
@@ -355,7 +360,11 @@ mod tests {
     fn probe_reports_an_unreachable_endpoint_without_starting_anything() {
         let probe = probe("http://127.0.0.1:1");
         assert!(!probe.reachable);
-        assert!(probe.message.contains("http://127.0.0.1:1/"), "{}", probe.message);
+        assert!(
+            probe.message.contains("http://127.0.0.1:1/"),
+            "{}",
+            probe.message
+        );
     }
 
     #[test]
@@ -378,7 +387,11 @@ mod tests {
 
         let plan = plan_launch(
             install,
-            &["E:\\tools\\comfy.exe".into(), "--port".into(), "8188".into()],
+            &[
+                "E:\\tools\\comfy.exe".into(),
+                "--port".into(),
+                "8188".into(),
+            ],
         )
         .unwrap();
         assert_eq!(plan.program, "E:\\tools\\comfy.exe");

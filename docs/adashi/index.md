@@ -24,6 +24,8 @@ Agents retrieve canonical documents and readTokens through Adashi MCP before edi
 - [Residents specification: amendments after implementation](design-d2b4f607dfff89c72926431852b2aa7ebd2681a2c0996922d6d272f323501a1c.md) — `aworkit.residents.specification-amendments`
 - [Resident supervisor implementation: dispatch, settlement and Stop binding](design-a772f247cb494a7e287f290b4aa241ea035232787fb0d88a99cd31bb9e440b30.md) — `aworkit.residents.supervisor-implementation`
 - [Resident watch source implementation: settling, admission and pause behaviour](design-cf8487ca3ba0dd371b9911c4c06812816777db5db5817db9596cbb1089e41605.md) — `aworkit.residents.watch-source-implementation`
+- [Telegram implementation notes](design-489c2ce3b8e269a88c71277ffc3f2bd77d0291e2c65d56587577234926230235.md) — `aworkit.telegram-implementation`
+- [Telegram integration](design-8c2d9f898a6810a8ccafe7cf9d2eb220515366647817b8d2d36dd42e34f1a962.md) — `aworkit.telegram-integration`
 - [Validation and freeze: why it keeps breaking, and the ordered fix](design-c43d3c60579c2580a64d3349157aeadeaf173e82fb68e68acf9c610790b8d9bb.md) — `aworkit.validate_freeze_hardening`
 - [Validate/freeze hardening: implementation record (task 184)](design-2720c07918e84fe427ea159f4a78fe3bd24a30766fa1419b2a308fad0970c06c.md) — `aworkit.validate_freeze_hardening.implementation_record`
 - [Compaction budget model: every budget is a share of the window](design-314864b721718fd83b8db8de7a418d90dcd0bd3b99c1ec7d087e1af9aed16b2b.md) — `aworkit.workflow_worker.context_compaction_budget`

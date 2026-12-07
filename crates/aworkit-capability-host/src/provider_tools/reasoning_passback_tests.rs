@@ -103,7 +103,10 @@ fn retained_reasoning_replays_as_reasoning_content() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, vec!["content", "reasoning_content", "role", "tool_calls"]);
+    assert_eq!(
+        keys,
+        vec!["content", "reasoning_content", "role", "tool_calls"]
+    );
 }
 
 #[test]
@@ -173,12 +176,7 @@ fn consecutive_prompts_stay_extensions_of_one_another() {
     });
     let second = render(&next);
 
-    let messages = |body: &Value| {
-        body["messages"]
-            .as_array()
-            .expect("messages array")
-            .clone()
-    };
+    let messages = |body: &Value| body["messages"].as_array().expect("messages array").clone();
     let (earlier, current) = (messages(&first), messages(&second));
     assert!(
         current.len() > earlier.len(),

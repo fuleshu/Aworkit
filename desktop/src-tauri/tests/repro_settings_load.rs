@@ -19,7 +19,12 @@ fn loads_live_settings_body() {
             settings
         }
         Err(error) => {
-            println!("deserialize: ERR at line {} col {}: {}", error.line(), error.column(), error);
+            println!(
+                "deserialize: ERR at line {} col {}: {}",
+                error.line(),
+                error.column(),
+                error
+            );
             return;
         }
     };
