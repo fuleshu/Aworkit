@@ -34,6 +34,12 @@ pedantic = { level = "warn", priority = -1 }
 debug = 1
 incremental = true
 
+# Dependencies carry no DWARF: it accounted for ~90% of target/ volume and is only
+# consumed by a debugger or RUST_BACKTRACE symbolication, neither of which this
+# repo uses. Workspace crates keep debug = 1 above so panic backtraces stay legible.
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.build-override]
 debug = false
 incremental = false
@@ -41,6 +47,9 @@ incremental = false
 [profile.test]
 debug = 1
 incremental = true
+
+[profile.test.package."*"]
+debug = false
 
 [profile.test.build-override]
 debug = false

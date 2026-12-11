@@ -67,6 +67,12 @@ gtk = "0.18"
 debug = 1
 incremental = true
 
+# Same policy as the root workspace: no DWARF for dependencies, line tables kept
+# for this crate. Debug info is only read by a debugger or RUST_BACKTRACE
+# symbolication; nothing in this repo uses either.
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.build-override]
 debug = false
 incremental = false
@@ -74,6 +80,9 @@ incremental = false
 [profile.test]
 debug = 1
 incremental = true
+
+[profile.test.package."*"]
+debug = false
 
 [profile.test.build-override]
 debug = false
