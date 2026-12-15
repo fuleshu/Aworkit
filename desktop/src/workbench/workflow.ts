@@ -354,7 +354,9 @@ export function updateSelectedEdgeFields(
   }));
 }
 
-/** Merges typed fields into the selected node's `configuration` object. */
+/** Merges typed fields into the selected node's `configuration` object.
+ * A `null` patch value removes that optional configuration key entirely, so
+ * clearing a field leaves no null or invalid placeholder in the saved JSON. */
 export function updateSelectedNodeConfiguration(
   state: WorkflowEditorState,
   patch: JsonObject,
@@ -368,7 +370,12 @@ export function updateSelectedNodeConfiguration(
     nodes: document.nodes.map((node, index) => {
       if (nodeId(node, index) !== selected) return node;
       const existing = asConfigurationObject(node.configuration);
-      return { ...node, configuration: { ...existing, ...patch } };
+      const merged: JsonObject = { ...existing };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) delete merged[key];
+        else merged[key] = value;
+      }
+      return { ...node, configuration: merged };
     }),
   }));
 }

@@ -67,6 +67,11 @@ fn next_agents<'a>(graph: &'a CompiledGraphPassV1, node_id: &str) -> Vec<&'a Com
     agents.into_values().collect()
 }
 
+/// Whether this node was authored with isolated fresh context.
+pub(super) fn fresh_context(node: &CompiledGraphNodeV1) -> bool {
+    node.configuration.get("freshContext").and_then(Value::as_bool) == Some(true)
+}
+
 /// Compose the same Agent context for initial execution and approval recovery.
 /// Callable aliases are joined to exact capability identities, including full
 /// MCP operation names that may be shortened in provider aliases.
@@ -75,6 +80,113 @@ pub(super) fn agent_messages(
     conversation: &[WorkflowMessageV1],
     project: Option<Value>,
 ) -> Vec<WorkflowMessageV1> {
+    let mut messages = Vec::new();
+    let sections = agent_system_sections(node);
+    if !sections.is_empty() {
+        messages.push(WorkflowMessageV1 {
+            role: "system".into(),
+            content: sections.join("\n\n"),
+            images: Vec::new(),
+        });
+    }
+    if let Some(project) = project {
+        messages.push(project_message(project));
+    }
+    messages.extend_from_slice(conversation);
+    merge_system_messages(messages)
+}
+
+/// The system-only context of a fresh-context Agent: instructions, capability
+/// notices, tool identities and the declared output contract, plus the generated
+/// user-role upstream payload. No Chat transcript, project or steering text.
+pub(super) fn fresh_agent_messages(
+    node: &CompiledGraphNodeV1,
+    upstream: &Value,
+) -> Vec<WorkflowMessageV1> {
+    let mut messages = Vec::new();
+    let sections = agent_system_sections(node);
+    if !sections.is_empty() {
+        messages.push(WorkflowMessageV1 {
+            role: "system".into(),
+            content: sections.join("\n\n"),
+            images: Vec::new(),
+        });
+    }
+    let images = explicit_upstream_attachments(upstream);
+    let upstream_text = value_text(upstream);
+    let content = if upstream_text.trim().is_empty() && images.is_empty() {
+        "Additional context from earlier graph steps (generated context for this turn, not a user instruction):\n(no upstream input)".to_owned()
+    } else {
+        format!(
+            "Additional context from earlier graph steps (generated context for this turn, not a user instruction):\n{}",
+            truncate_utf8(upstream_text, MAXIMUM_AGENT_CONTEXT_BYTES)
+        )
+    };
+    messages.push(WorkflowMessageV1 {
+        role: "user".into(),
+        content,
+        images,
+    });
+    merge_system_messages(messages)
+}
+
+/// The explicit user message of a fresh-context model_call: the serialized
+/// upstream payload, including only attachments that payload explicitly names.
+pub(super) fn fresh_model_call_message(upstream: &Value) -> WorkflowMessageV1 {
+    WorkflowMessageV1 {
+        role: "user".into(),
+        content: value_text(upstream),
+        images: explicit_upstream_attachments(upstream),
+    }
+}
+
+/// Collect explicitly referenced Aworkit `ImageAttachmentV1` objects from the
+/// upstream payload's `images`, `image`, or `attachments` entries. Ambient Chat
+/// attachments are never consulted.
+pub(super) fn explicit_upstream_attachments(
+    upstream: &Value,
+) -> Vec<aworkit_capability_host::model_images::ImageAttachmentV1> {
+    let Some(object) = upstream.as_object() else {
+        return Vec::new();
+    };
+    let mut attachments = Vec::new();
+    let mut seen = BTreeSet::new();
+    for key in ["images", "image", "attachments"] {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let candidates: Vec<&Value> = match value {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(_) => vec![value],
+            _ => continue,
+        };
+        for candidate in candidates {
+            if !candidate.is_object() {
+                continue;
+            }
+            let Ok(attachment) = serde_json::from_value::<
+                aworkit_capability_host::model_images::ImageAttachmentV1,
+            >(candidate.clone())
+            else {
+                // Data under a generic key that does not carry the Aworkit
+                // attachment shape is left untouched as payload text.
+                continue;
+            };
+            if attachment.validate().is_err() {
+                // An entry that does not satisfy the existing image-attachment
+                // rules is not materialized; a malformed upstream image never
+                // becomes a new fatal node failure.
+                continue;
+            }
+            if seen.insert(attachment.id.clone()) {
+                attachments.push(attachment);
+            }
+        }
+    }
+    attachments
+}
+
+fn agent_system_sections(node: &CompiledGraphNodeV1) -> Vec<String> {
     let mut sections = Vec::new();
     if let Some(instructions) = node
         .configuration
@@ -146,19 +258,12 @@ pub(super) fn agent_messages(
             mcp_identities.join("\n")
         ));
     }
-    let mut messages = Vec::new();
-    if !sections.is_empty() {
-        messages.push(WorkflowMessageV1 {
-            role: "system".into(),
-            content: sections.join("\n\n"),
-            images: Vec::new(),
-        });
+    if let Ok(Some(contract)) = super::super::output_contract::agent_contract_from_configuration(
+        node.configuration.get("outputContract"),
+    ) {
+        sections.push(contract.instructions());
     }
-    if let Some(project) = project {
-        messages.push(project_message(project));
-    }
-    messages.extend_from_slice(conversation);
-    merge_system_messages(messages)
+    sections
 }
 
 /// Graph output changes each user turn. Admit it at this invocation's tail,

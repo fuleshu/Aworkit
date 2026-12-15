@@ -1,0 +1,44 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"desktop/src-tauri/src/runtime/tool_registry/tests.rs\",\"desktop/tool-plugins/ffmpeg/ffmpeg_bridge.py\",\"desktop/tool-plugins/ffmpeg/tool-plugin.json\",\"desktop/tool-plugins/ffmpeg/skills/ffmpeg/SKILL.md\",\"desktop/tool-plugins/ffmpeg/README.md\",\"desktop/tool-plugins/ffmpeg/test_ffmpeg_bridge.py\"]",
+    "completed_at": "2026-12-15 20:44:23",
+    "completion_memo": "Implemented WP3 and completed review fix: ffmpeg_sample_frames (count 1..16, merged/sorted/clamped timestamps, labeled 4-column contact sheet with per-tile timestamp burn-in, contact-sheet-only semi-transparent tiktok_9x16/reels_9x16 safe-zone overlays, input overwrite guards) and read-only ffmpeg_qc_probe (ffprobe specs/tags + single-pass ebur128 peak + blackdetect + freezedetect, deterministic JSON, threshold/metadata leak failures, null audio handling). Updated tool-plugin.json (10 tools, v1.1.0), SKILL.md VLM Judge workflow, README, and test_ffmpeg_bridge.py real FFmpeg tests. Review fix updated desktop/src-tauri/src/runtime/tool_registry/tests.rs reference-plugin assertions to 10 tools and new tool annotations. Independently verified: python3 desktop/tool-plugins/ffmpeg/test_ffmpeg_bridge.py all checks passed; focused tool_registry reference plugin test passed; full desktop lib 915 passed/0 failed/1 ignored.",
+    "confirmation_commit_id": null,
+    "confirmed_at": "2026-12-15 19:54:06",
+    "created_at": "2026-12-15 19:47:18",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Implement Work Package 3 of /home/timofl/SparkShare/AWORKIT_ADASHI_HANDOFF.md in desktop/tool-plugins/ffmpeg.\n",
+        "\n",
+        "Read design markdown `aworkit.capability_host.ffmpeg_qc_extensions` fully before coding (adashi_design get_scope or get_documents).\n",
+        "\n",
+        "Scope:\n",
+        "1. Add MCP tools (ffmpeg_bridge.py + tool_definitions + dispatch) and tool-plugin.json entries:\n",
+        "   - ffmpeg_sample_frames: inputs input_path (required), output_dir (required), count (int default 8, max 16), timestamps (optional list of float seconds merged & sorted with evenly spaced frames), contact_sheet (bool default true), safe_zone_overlay enum none|tiktok_9x16|reels_9x16 default none (semi-transparent danger-zone margins on contact sheet only), max_width (int default 720). Outputs {frames:[{timestampSec,path}], contactSheetPath, width, height, durationSec}. Must not modify/overwrite input_path. Contact sheet must be labeled grid with per-tile timestamp burn-in.\n",
+        "   - ffmpeg_qc_probe: readOnlyHint true, destructiveHint false; inputs input_path (required) + thresholds expected_width, expected_height, expected_fps, target_lufs, lufs_tolerance, max_true_peak_dbtp, black_min_duration, freeze_min_duration, forbid_metadata_patterns. Runs ffprobe + single-pass FFmpeg filter graph (ebur128=peak=true, blackdetect, freezedetect), inspects all container and stream tags. Deterministic JSON output exactly matching handoff: passed, video{width,height,fps,codec,pixFmt,durationSec}, audio{codec,sampleRate,channels,integratedLufs,truePeakDbtp}, anomalies{blackIntervals,freezeIntervals,metadataLeaks}, failures[].\n",
+        "2. Update desktop/tool-plugins/ffmpeg/skills/ffmpeg/SKILL.md to document both tools and the VLM Judge workflow: ffmpeg_qc_probe first, then ffmpeg_sample_frames (with safe_zone_overlay) before visual critique.\n",
+        "3. Extend desktop/tool-plugins/ffmpeg/test_ffmpeg_bridge.py with automated tests: generate synthetic testsrc2+sine clip via FFmpeg, inject black interval and custom metadata tag, verify ffmpeg_qc_probe catches both, verify ffmpeg_sample_frames produces valid PNG/JPEG frames and contact sheet, timestamps merge, bounds, input untouched. Keep existing tests passing.\n",
+        "4. Zero third-party Python dependencies; stdlib only; Windows x64 and Linux arm64/x64 compatible (explicit argv, no shell, path handling like existing code).\n",
+        "\n",
+        "Verification required before finishing:\n",
+        "- python3 desktop/tool-plugins/ffmpeg/test_ffmpeg_bridge.py (must pass with ffmpeg installed; do not skip new tests)\n",
+        "- Validate tool-plugin.json parses as JSON and tool names/schemas match server definitions.\n",
+        "- Report exact commands and results in completion memo.\n",
+        "\n",
+        "Do not create release builds/installers. Do not edit files outside the ffmpeg plugin except (only if required) design records; do not touch Rust/other work packages."
+      ]
+    },
+    "id": 184963511321,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "closed",
+    "title": "WP3 — Bundled FFmpeg plugin: ffmpeg_sample_frames and ffmpeg_qc_probe extensions",
+    "updated_at": "2026-12-15 20:44:33"
+  },
+  "deleted": false,
+  "identity": "1716e26f-bfa9-4d3e-98d4-19934e3fa40f",
+  "schemaVersion": 1
+}

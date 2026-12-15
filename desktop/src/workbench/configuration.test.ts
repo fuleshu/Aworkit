@@ -829,6 +829,49 @@ describe("Settings configuration v2", () => {
     );
   });
 
+  it("accepts upload_image parameters and bounded per-workflow timeouts", () => {
+    const tool = (
+      timeoutSeconds?: number,
+      valueKind = "upload_image",
+    ) => ({
+      id: "video-tool",
+      name: "Video tool",
+      description: "Creates a video.",
+      workflowPath: "D:\\wf\\video.json",
+      enabled: true,
+      ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+      parameters: [
+        {
+          name: "image",
+          description: "Local image",
+          valueKind,
+          required: true,
+          defaultValue: null,
+          nodeId: "10",
+          inputName: "image",
+          choices: [],
+        },
+      ],
+    });
+    const value = configuration();
+    value.comfyui.workflowTools = [tool(900) as never];
+    expect(settingsConfigurationV2Schema.safeParse(value).success).toBe(true);
+    // Older tools omit timeoutSeconds and still parse, as do boundary values.
+    value.comfyui.workflowTools = [tool() as never];
+    expect(settingsConfigurationV2Schema.safeParse(value).success).toBe(true);
+    for (const timeoutSeconds of [30, 600, 3_600]) {
+      value.comfyui.workflowTools = [tool(timeoutSeconds) as never];
+      expect(settingsConfigurationV2Schema.safeParse(value).success).toBe(true);
+    }
+    for (const timeoutSeconds of [29, 3_601, 600.5]) {
+      value.comfyui.workflowTools = [tool(timeoutSeconds) as never];
+      expect(settingsConfigurationV2Schema.safeParse(value).success).toBe(false);
+    }
+    // Unknown parameter kinds stay rejected.
+    value.comfyui.workflowTools = [tool(600, "upload_video") as never];
+    expect(settingsConfigurationV2Schema.safeParse(value).success).toBe(false);
+  });
+
   it("reports invalid ComfyUI endpoints and duplicate parameter names in the ComfyUI section", () => {
     const value = configuration();
     value.comfyui.endpoint = "ftp://user:secret@example.test/workflow?token=x#part";

@@ -12,7 +12,7 @@ block. Cross-cutting rules that should arrive at a lifecycle hook belong in Adas
 Do not create release versions and installer bundles for testing new/changed code. Keep testing focused to the actual task.
 
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=7618709161684527 -->
+<!-- adashi:generated revision=1026131687013904 -->
 # Architecture (generated)
 Generated from the Adashi design model; do not edit, change the model.
 Top layer: 15 of 111 elements, 2 of 321 relationships. Deeper detail: the adashi_design get_scope and get_bindings operations.
@@ -34,5 +34,5 @@ Markdown design specifications:
 Adashi skills: [on-demand index](docs/adashi/skills/index.md)
 Shared Adashi workflow: [current instructions](docs/adashi/agent-workflow.md)
 Markdown designs: [complete index](docs/adashi/index.md)
-28 more Markdown design(s); see the root index.
+31 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

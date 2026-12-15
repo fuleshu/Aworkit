@@ -1,0 +1,43 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-capability-host/src/comfyui.rs\",\"crates/aworkit-capability-host/src/lib.rs\",\"desktop/src-tauri/src/runtime/comfyui/authoring.rs\",\"desktop/src-tauri/src/runtime/comfyui/mod.rs\",\"desktop/src-tauri/src/runtime/comfyui/settings.rs\",\"desktop/src-tauri/src/runtime/comfyui/tools.rs\",\"desktop/src-tauri/src/runtime/tool_loop.rs\",\"desktop/src-tauri/src/runtime/tool_loop/comfyui_media.rs\",\"desktop/src-tauri/src/runtime/tool_loop/comfyui_tool.rs\",\"desktop/src-tauri/src/runtime/tool_loop/comfyui_tests.rs\",\"desktop/src-tauri/src/runtime/images.rs\",\"desktop/src-tauri/src/runtime/documents.rs\",\"desktop/src-tauri/src/runtime/history.rs\",\"desktop/src-tauri/src/runtime/service.rs\",\"desktop/src-tauri/src/runtime/service/workflow_tools.rs\",\"desktop/src-tauri/src/runtime/service/tests/validation_failure_policy.rs\",\"desktop/src-tauri/src/runtime/tool_loop/image_tools.rs\",\"desktop/src/workbench/configuration.ts\",\"desktop/src/workbench/configuration.test.ts\",\"desktop/src/workbench/settings-v2/ComfyUiSection.tsx\",\"desktop/src/workbench/toolRegistry.ts\",\"desktop/src/workbench/toolRegistry.test.tsx\"]",
+    "completed_at": "2026-12-15 20:09:33",
+    "completion_memo": "Implemented WP1 ComfyUI extensions: upload_image parameter kind with path/MIME/64MiB validation and streamed multipart POST /upload/image (type=input, overwrite=true, SHA-256 filename) injecting returned filename into the bound node input; unified output_media extraction across images/videos/gifs/audio with output-over-temp preference and dedupe, preserving existing image import/vision fields and streaming video/audio/GIF directly to media/comfyui/<subfolder>/<filename> under 512 MiB/300s bounds with media/source.media entries; per-workflow timeoutSeconds (default 600, 30..=3600) through Settings UI, validation, freeze and wait_for_history; ComfyUiClient::free_memory + approval-free helper comfyui.free_memory/comfyui_free_memory exposed in registry/freeze; comprehensive mock TcpListener tests including >32 MiB VHS_VideoCombine upload/video flow and backward compatibility. Verified independently: cargo test -p aworkit-capability-host comfyui exit 0; cargo test --manifest-path desktop/src-tauri/Cargo.toml --lib comfyui 52 passed/0 failed; desktop tsc --noEmit exit 0 and focused vitest 3 files/85 tests passed. Reviewed diffs for security, backward compatibility, helper trust paths and timeout wiring.",
+    "confirmation_commit_id": null,
+    "confirmed_at": "2026-12-15 20:09:41",
+    "created_at": "2026-12-15 19:47:19",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Implement Work Package 1 of /home/timofl/SparkShare/AWORKIT_ADASHI_HANDOFF.md in the ComfyUI native integration.\n",
+        "\n",
+        "Read design markdown `aworkit.capability_host.comfyui_media_extensions` fully before coding, plus existing `aworkit.capability_host.comfyui_integration` context as needed.\n",
+        "\n",
+        "Scope:\n",
+        "1. Upload parameter kind `upload_image`: add ComfyUiParameterKindV2::UploadImage (serde `upload_image`), schema/validation, Settings UI parameter-kind option, frozen config; at execution validate local path (regular file, <=64 MiB, allowed image MIME PNG/JPEG/WebP/GIF), multipart POST /upload/image (type=input, overwrite=true, collision-free content-hash filename preserving extension), inject returned `subfolder/name` or `name` into bound node input before /prompt. Only explicit bound upload_image parameters may upload; no unbound/ambient path injection.\n",
+        "2. Unified output_media extraction scanning images/videos/gifs/audio arrays; prefer type==\"output\" over \"temp\"; dedupe (subfolder,filename). Preserve image behavior byte-for-byte (import_bytes, vision attachments up to MAXIMUM_ATTACHED_IMAGES, image/images/source.outputPath/source.images etc). Stream video/audio/GIF GET /view directly to disk under published media dir comfyui/<subfolder>/<filename> with MAXIMUM_MEDIA_BYTES=512 MiB and 300s streaming timeout, no image import. Add result `media` array [{kind:\"video\"|\"audio\"|\"image\", filename, subfolder, mimeType, byteLength, outputPath}] plus source.media/mediaCount. .gif streamed as kind image MIME image/gif. Image-only results stay fully backward compatible; video/audio-only has image null/images [] and source.outputPath names first media output.\n",
+        "3. Per-workflow timeoutSeconds field on ComfyUiWorkflowToolV2 (default 600, validate 30..=3600), Settings UI field, frozen configuration + backward-compatible default for old bindings, runtime passes Duration to wait_for_history and reports actual timeout.\n",
+        "4. ComfyUiClient::free_memory(unload_models, free_memory) POST /free with named errors; expose native helper tool `comfyui.free_memory` / provider name `comfyui_free_memory`/ reserved tool id free_memory with closed schema (optional boolean unload_models=false? use design default true; optional free_memory default true) following existing read-only authoring helper trust/freeze/registration/model-facing description paths, and include in tool registry/settings helper exposure where applicable.\n",
+        "5. Mock TcpListener unit tests for output_media across images/videos/gifs/audio, multipart /upload/image, /free, streaming byte bounds, >32 MiB video end-to-end with LoadImage upload, timeout config, upload parameter validation, backward compatibility.\n",
+        "\n",
+        "Verification required before finishing:\n",
+        "- Focused Rust tests for aworkit-capability-host comfyui and desktop runtime comfyui/tool_loop tests (cargo test -p aworkit-capability-host comfyui; cargo test --manifest-path desktop/src-tauri/Cargo.toml comfyui) — exact package/test filters as appropriate.\n",
+        "- Desktop TypeScript: cd desktop && pnpm check && pnpm test (or report if pnpm unavailable, use available runner without changing lockfile).\n",
+        "- Report exact commands and results in completion memo.\n",
+        "\n",
+        "Do not build release installers. Do not touch WP2/WP3 files."
+      ]
+    },
+    "id": 186919551171,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "closed",
+    "title": "WP1 — ComfyUI media upload, video/audio outputs, per-workflow timeout and free-memory helper",
+    "updated_at": "2026-12-15 20:09:41"
+  },
+  "deleted": false,
+  "identity": "9ee55de5-c6c5-4a2c-9bc6-889bc510621c",
+  "schemaVersion": 1
+}

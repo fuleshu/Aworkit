@@ -5200,6 +5200,7 @@ mod tests {
                         input_name: "value".into(),
                         choices: Vec::new(),
                     }],
+                    timeout_seconds: None,
                 }],
                 ..ComfyUiConfigurationV2::default()
             },
@@ -5215,7 +5216,8 @@ mod tests {
                     "toolIds": [
                         "comfyui.krea",
                         "comfyui.get_workflow",
-                        "comfyui.list_node_types"
+                        "comfyui.list_node_types",
+                        "comfyui.free_memory"
                     ]
                 }
             }],
@@ -5233,9 +5235,10 @@ mod tests {
             [
                 "comfyui.krea",
                 "comfyui.get_workflow",
-                "comfyui.list_node_types"
+                "comfyui.list_node_types",
+                "comfyui.free_memory"
             ],
-            "every enabled Settings tool and both helpers freeze: {:?}",
+            "every enabled Settings tool and all helpers freeze: {:?}",
             frozen.warnings
         );
         crate::runtime::history::validate_frozen_tool_bindings(&frozen.tools, None)

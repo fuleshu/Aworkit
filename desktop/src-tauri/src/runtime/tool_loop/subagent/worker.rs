@@ -106,6 +106,7 @@ pub(super) fn execute_child_turns(
             maximum_output_bytes: SUBAGENT_MAXIMUM_OUTPUT_BYTES,
             maximum_tool_output_bytes: request.maximum_tool_output_bytes,
             maximum_timeout_recoveries: PROVIDER_TIMEOUT_RECOVERIES_V1,
+            output_contract: None,
         },
         &child_authority,
         cancellation,

@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.capability_host.comfyui_bridge",
+    "document_id": {
+      "ref": "1a3169aa-8908-4c06-a4c0-cff0ca13a9c5"
+    },
+    "id": 59511898042,
+    "sort_order": 0,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "de733fa5-1102-4998-8e57-0e03b80e5207",
+  "schemaVersion": 1
+}

@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=5484513121576867 -->
+<!-- adashi:generated revision=1964628122230352 -->
 # Architecture — `desktop/scripts` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -16,5 +16,5 @@ Markdown design specifications:
 
 
 - [Residents: resident Runs with instance trigger sources](../../docs/adashi/design-7b21aaccb757c8ac1447105d5e895870e617863114adb67d2eab3192e6fcd7d0.md)
-1 more Markdown design(s); see the root index.
+2 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

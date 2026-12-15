@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.workflow_worker.model_agent",
+    "document_id": {
+      "ref": "e6ca8cd8-4459-4423-8298-7a7c0370a331"
+    },
+    "id": 59797219095,
+    "sort_order": 0,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "c79693d3-80c8-4e04-9228-385df28e0153",
+  "schemaVersion": 1
+}

@@ -7,6 +7,7 @@
 use super::*;
 use aworkit_capability_host::AdapterRegistry;
 use aworkit_protocol::{AttestedExtensionSetV1, attested_extension_set_hash_v1};
+use sha2::Digest as _;
 
 const COMFYUI_TOOL: &str = "comfyui.krea";
 
@@ -166,6 +167,7 @@ fn a_frozen_comfyui_workflow_tool_is_admitted_and_records_its_image() {
             endpoint,
             workflow_path,
             parameters,
+            ..
         } => (endpoint.clone(), workflow_path.clone(), parameters.len()),
         other => panic!("expected a frozen ComfyUI limit, got {other:?}"),
     };
@@ -374,4 +376,398 @@ fn the_workflow_reader_freezes_the_tool_catalogue_for_the_chat() {
     let mut unknown = configuration;
     unknown["extra"] = json!(true);
     assert!(freeze_file_tool_bindings(&[binding(unknown)]).is_err());
+}
+
+/// Reads one complete HTTP request (headers plus Content-Length body).
+fn read_comfyui_request(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+    let mut raw = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    let header_end = loop {
+        let read = std::io::Read::read(stream, &mut buffer).unwrap_or(0);
+        if read == 0 {
+            break raw.len();
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < header_end + content_length {
+        let read = std::io::Read::read(stream, &mut buffer).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+    }
+    let body_end = (header_end + content_length).min(raw.len());
+    (head, raw[header_end..body_end].to_vec())
+}
+
+fn send_comfyui_response(stream: &mut std::net::TcpStream, content_type: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = std::io::Write::write_all(stream, head.as_bytes());
+    let _ = std::io::Write::write_all(stream, body);
+}
+
+struct UploadVideoCapture {
+    upload_request: String,
+    prompt: Value,
+}
+
+/// Serves upload, prompt, history and view for one LoadImage + SaveVideo run.
+fn spawn_upload_video_stub(mp4: Vec<u8>) -> (String, std::thread::JoinHandle<UploadVideoCapture>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut upload_request = String::new();
+        let mut prompt = Value::Null;
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (head, body) = read_comfyui_request(&mut stream);
+            if head.starts_with("POST /upload/image") {
+                upload_request = format!("{head}\n{}", String::from_utf8_lossy(&body));
+                send_comfyui_response(
+                    &mut stream,
+                    "application/json",
+                    br#"{"name":"aworkit-uploaded.png","subfolder":"","type":"input"}"#,
+                );
+            } else if head.starts_with("POST /prompt") {
+                prompt = serde_json::from_slice(&body).unwrap();
+                send_comfyui_response(
+                    &mut stream,
+                    "application/json",
+                    br#"{"prompt_id":"fixture-video"}"#,
+                );
+            } else if head.starts_with("GET /history/") {
+                send_comfyui_response(
+                    &mut stream,
+                    "application/json",
+                    br#"{"fixture-video":{"outputs":{"20":{"gifs":[{"filename":"clip_00001_.mp4","subfolder":"video","type":"output"}]}}}}"#,
+                );
+            } else {
+                send_comfyui_response(&mut stream, "video/mp4", &mp4);
+            }
+        }
+        UploadVideoCapture {
+            upload_request,
+            prompt,
+        }
+    });
+    (format!("http://{address}"), handle)
+}
+
+fn upload_video_tool(
+    endpoint: &str,
+    workflow_path: &str,
+    timeout_seconds: Option<u32>,
+) -> StoredFileToolBindingV1 {
+    let mut configuration = json!({
+        "endpoint": endpoint,
+        "workflowPath": workflow_path,
+        "parameters": [
+            {"name":"image","nodeId":"10","inputName":"image","valueKind":"upload_image","required":true,"choices":[]},
+            {"name":"prefix","nodeId":"20","inputName":"filename_prefix","valueKind":"string","required":false,"choices":[]}
+        ],
+    });
+    if let Some(timeout) = timeout_seconds {
+        configuration["timeoutSeconds"] = json!(timeout);
+    }
+    let mut tool = freeze_file_tool_bindings(&[WorkflowToolBindingV1 {
+        options: Default::default(),
+        capability_id: "comfyui.video".into(),
+        configuration,
+        credential_bindings: Vec::new(),
+        definition: Some(ModelToolDefinitionV1 {
+            capability_id: "comfyui.video".into(),
+            name: "video_tool".into(),
+            description: "Create a video from an image".into(),
+            input_schema: json!({
+                "type":"object",
+                "properties":{
+                    "image":{"type":"string"},
+                    "prefix":{"type":"string"}
+                },
+                "required":["image"],
+                "additionalProperties":false
+            }),
+        }),
+    }])
+    .unwrap()
+    .remove(0);
+    tool.requires_approval = false;
+    tool
+}
+
+#[test]
+fn a_load_image_upload_and_save_video_workflow_streams_a_large_mp4_without_image_import() {
+    // Larger than the 32 MiB image bound: the video must bypass image import.
+    let mp4_length = 32 * 1024 * 1024 + 1_024;
+    let mut mp4 = vec![0x5A_u8; mp4_length];
+    mp4[..12].copy_from_slice(b"\x00\x00\x00\x18ftypmp42");
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let workflow_path = root.path().join("video.json");
+    std::fs::write(
+        &workflow_path,
+        br#"{"10":{"class_type":"LoadImage","inputs":{"image":"placeholder.png"}},"20":{"class_type":"VHS_VideoCombine","inputs":{"filename_prefix":"clip"}}}"#,
+    )
+    .unwrap();
+    let source_image = root.path().join("input.png");
+    let png = tiny_png();
+    std::fs::write(&source_image, &png).unwrap();
+    let expected_digest = format!("{:x}", sha2::Sha256::digest(&png));
+
+    let (endpoint, server) = spawn_upload_video_stub(mp4);
+
+    let projects = ProjectCoordinator::open(root.path().join("projects")).unwrap();
+    let descriptors = file_tool_descriptors().unwrap();
+    let mut registry = AdapterRegistry::default();
+    for descriptor in descriptors.values() {
+        registry.register_capability(descriptor.clone()).unwrap();
+    }
+    let generation = ProcessGeneration(42);
+    let mut attested = AttestedExtensionSetV1 {
+        host_id: stable("host.comfyui-video-test").unwrap(),
+        host_generation: generation,
+        host_protocol: 1,
+        extensions: Vec::new(),
+        set_hash: String::new(),
+    };
+    attested.set_hash = attested_extension_set_hash_v1(&attested).unwrap();
+    let key = Arc::new(CoreAuthenticationKey::random().unwrap());
+    let host = Arc::new(
+        CapabilityHost::from_attested_registry(
+            registry.materialize_attested_set(&attested).unwrap(),
+            key.copy(),
+            2,
+        )
+        .unwrap(),
+    );
+    let database = root.path().join("invocations.sqlite3");
+    let runtime = FileToolAuthorityRuntimeV1::open(
+        &database,
+        crate::runtime::images::ChatImageStore::new(root.path()),
+        projects.clone(),
+        host,
+        descriptors.clone(),
+        generation,
+        key,
+        Arc::new(aworkit_trusted_core::NativeCredentialStore::new()),
+    )
+    .unwrap();
+
+    let tool = upload_video_tool(&endpoint, &workflow_path.to_string_lossy(), Some(120));
+    match &tool.limit {
+        StoredFileToolLimitV1::ComfyUi {
+            timeout_seconds, ..
+        } => assert_eq!(*timeout_seconds, 120),
+        other => panic!("expected a frozen ComfyUI limit, got {other:?}"),
+    }
+    let descriptor = comfyui_tool_descriptor("comfyui.video").unwrap();
+    let binding =
+        file_tool_capability_binding_with_nodes(&tool, &descriptor, vec!["agent".to_owned()])
+            .unwrap();
+    let definitions = vec![ModelToolDefinitionV1 {
+        capability_id: tool.capability_id.clone(),
+        name: tool.provider_name.clone(),
+        description: tool.description.clone(),
+        input_schema: tool.input_schema.clone(),
+    }];
+    let authority = runtime.bind(FrozenFileToolAuthorityContextV1 {
+        delegation: None,
+        chat_id: "chat.comfyui-video".into(),
+        approvals: Default::default(),
+        review_messages: vec![super::super::pipeline::WorkflowMessageV1 {
+            role: "user".into(),
+            content: "Render a video from this image".into(),
+            images: Vec::new(),
+        }],
+        manifest: AuthorityManifestV1 {
+            manifest_id: stable("manifest.comfyui-video").unwrap(),
+            manifest_hash: format!("sha256:{}", "2".repeat(64)),
+            capability_bindings: vec![binding],
+            summary: "comfyui video test".into(),
+        },
+        run_id: stable("run.comfyui-video").unwrap(),
+        request_id: stable("command.comfyui-video").unwrap(),
+        node_id: stable("agent.1").unwrap(),
+        workspace: projects.resolve_workspace_v1(&workspace).unwrap(),
+        project_branch: None,
+        bindings: vec![tool],
+        deadline_epoch_millis: u64::MAX,
+        model_gateway: None,
+        model_binding_id: None,
+        model_version_hash: None,
+        model_context: serde_json::json!({}),
+        maximum_tool_output_bytes: MAXIMUM_TOOL_RESULT_BYTES,
+        mcp_manifests: BTreeMap::new(),
+        cancellation: CancellationToken::default(),
+    });
+    let outer = stable("invocation.comfyui-video").unwrap();
+    let cancel = CancellationToken::default();
+    assert_eq!(
+        authority
+            .prepare_context(&outer, 0, &definitions, &cancel)
+            .unwrap()
+            .len(),
+        0
+    );
+    let call = ModelToolCallV1 {
+        call_id: "comfyui.video.1".into(),
+        provider_call_id: Some("comfyui.video.1".into()),
+        capability_id: "comfyui.video".into(),
+        name: "video_tool".into(),
+        arguments: json!({"image": source_image.to_string_lossy(), "prefix": "clip"}),
+        provider_context: None,
+    };
+    let settled = authority.invoke(&outer, 0, &call, &cancel).unwrap();
+    assert!(!settled.result.is_error, "{:?}", settled.result.content);
+
+    // Video-only results keep the legacy image shape empty and name the first
+    // media output in source.outputPath.
+    assert_eq!(settled.result.content["image"], Value::Null);
+    assert_eq!(settled.result.content["images"], json!([]));
+    assert!(settled.result.images.is_empty());
+    let media = settled.result.content["media"].as_array().unwrap();
+    assert_eq!(media.len(), 1);
+    let entry = &media[0];
+    assert_eq!(entry["kind"], json!("video"));
+    assert_eq!(entry["filename"], json!("clip_00001_.mp4"));
+    assert_eq!(entry["subfolder"], json!("video"));
+    assert_eq!(entry["mimeType"], json!("video/mp4"));
+    assert_eq!(entry["byteLength"], json!(mp4_length));
+    let output_path = std::path::Path::new(entry["outputPath"].as_str().unwrap());
+    assert_eq!(
+        output_path,
+        root.path()
+            .join("media")
+            .join("comfyui")
+            .join("video")
+            .join("clip_00001_.mp4")
+    );
+    assert_eq!(
+        std::fs::metadata(output_path).unwrap().len(),
+        mp4_length as u64
+    );
+    assert_eq!(
+        settled.result.content["source"]["outputPath"],
+        entry["outputPath"]
+    );
+    assert_eq!(settled.result.content["source"]["mediaCount"], json!(1));
+    assert_eq!(settled.result.content["source"]["imageCount"], json!(0));
+    assert_eq!(settled.result.content["source"]["attachedCount"], json!(0));
+    assert_eq!(settled.result.content["source"]["media"][0], *entry);
+
+    // Undeclared and wrongly typed arguments are refused before any server
+    // contact; the upload can only come from the bound upload_image parameter.
+    let bad_unknown = ModelToolCallV1 {
+        call_id: "comfyui.video.2".into(),
+        provider_call_id: Some("comfyui.video.2".into()),
+        arguments: json!({"image": source_image.to_string_lossy(), "bogus": "/etc/passwd"}),
+        ..call.clone()
+    };
+    let refused = authority.invoke(&outer, 1, &bad_unknown, &cancel).unwrap();
+    assert!(refused.result.is_error);
+    let bad_type = ModelToolCallV1 {
+        call_id: "comfyui.video.3".into(),
+        provider_call_id: Some("comfyui.video.3".into()),
+        arguments: json!({"image": 7}),
+        ..call
+    };
+    let refused = authority.invoke(&outer, 2, &bad_type, &cancel).unwrap();
+    assert!(refused.result.is_error);
+
+    let capture = server.join().unwrap();
+    // The prompt carried the server-returned uploaded filename, not the path.
+    assert_eq!(
+        capture.prompt["prompt"]["10"]["inputs"]["image"],
+        json!("aworkit-uploaded.png")
+    );
+    assert_eq!(
+        capture.prompt["prompt"]["20"]["inputs"]["filename_prefix"],
+        json!("clip")
+    );
+    // The upload was multipart with type=input, overwrite=true and a content
+    // hash filename preserving the original extension.
+    assert!(
+        capture
+            .upload_request
+            .contains("multipart/form-data; boundary=")
+    );
+    assert!(capture.upload_request.contains(&format!(
+        "name=\"image\"; filename=\"aworkit-{expected_digest}.png\""
+    )));
+    assert!(
+        capture
+            .upload_request
+            .contains("name=\"type\"\r\n\r\ninput")
+    );
+    assert!(
+        capture
+            .upload_request
+            .contains("name=\"overwrite\"\r\n\r\ntrue")
+    );
+}
+
+#[test]
+fn the_comfyui_freeze_applies_and_bounds_the_timeout() {
+    let root = tempfile::tempdir().unwrap();
+    let workflow = root.path().join("video.json");
+    std::fs::write(&workflow, b"{}").unwrap();
+    let path = workflow.to_string_lossy().into_owned();
+    // An older binding without timeoutSeconds freezes at 600 seconds.
+    let legacy = upload_video_tool("http://127.0.0.1:8188", &path, None);
+    match &legacy.limit {
+        StoredFileToolLimitV1::ComfyUi {
+            timeout_seconds, ..
+        } => assert_eq!(*timeout_seconds, 600),
+        other => panic!("expected a ComfyUI limit, got {other:?}"),
+    }
+    // Explicit bounds inside 30..=3600 are accepted...
+    let bounded = upload_video_tool("http://127.0.0.1:8188", &path, Some(3_600));
+    match &bounded.limit {
+        StoredFileToolLimitV1::ComfyUi {
+            timeout_seconds, ..
+        } => assert_eq!(*timeout_seconds, 3_600),
+        other => panic!("expected a ComfyUI limit, got {other:?}"),
+    }
+    // ...and out-of-range values are refused at freeze.
+    for invalid in [0, 29, 3_601] {
+        let mut tool = json!({
+            "endpoint": "http://127.0.0.1:8188/",
+            "workflowPath": path,
+            "parameters": [],
+            "timeoutSeconds": invalid,
+        });
+        let binding = WorkflowToolBindingV1 {
+            options: Default::default(),
+            capability_id: "comfyui.video".into(),
+            configuration: tool.take(),
+            credential_bindings: Vec::new(),
+            definition: Some(ModelToolDefinitionV1 {
+                capability_id: "comfyui.video".into(),
+                name: "video_tool".into(),
+                description: "Create a video".into(),
+                input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
+            }),
+        };
+        assert!(
+            freeze_file_tool_bindings(&[binding]).is_err(),
+            "timeout {invalid} must be refused"
+        );
+    }
 }

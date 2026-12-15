@@ -1,0 +1,15 @@
+{
+  "collection": "markdown_design_links",
+  "data": {
+    "design_external_id": "aworkit.workflow_worker.routing",
+    "document_id": {
+      "ref": "e6ca8cd8-4459-4423-8298-7a7c0370a331"
+    },
+    "id": 59797219096,
+    "sort_order": 1,
+    "target_type": "element"
+  },
+  "deleted": false,
+  "identity": "0be9a082-e4cc-4efb-9a29-6f14b324e8be",
+  "schemaVersion": 1
+}

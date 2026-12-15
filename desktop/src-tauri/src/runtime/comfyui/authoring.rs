@@ -117,7 +117,7 @@ Answer with one JSON object and nothing else:
     {{
       "name": "snake_or_camel_name",
       "description": "What this changes",
-      "valueType": "string | integer | number | boolean",
+      "valueType": "string | integer | number | boolean | upload_image",
       "required": true,
       "default": null,
       "nodeId": "exact node id",
@@ -129,8 +129,10 @@ Answer with one JSON object and nothing else:
 
 Use at most {MAXIMUM_AUTHORING_PARAMETERS} parameters. Prefer `required` for the
 prompt and other values the caller must decide, and leave a sensible `default`
-for the rest. Do not include secrets, file contents or commentary outside the
-JSON object.
+for the rest. Use `upload_image` only for an existing local image path input
+(such as LoadImage.image): the host uploads that local image to ComfyUI before
+running the workflow. Do not include secrets, file contents or commentary outside
+the JSON object.
 
 Workflow file:
 {workflow_path}
@@ -231,6 +233,12 @@ pub fn accept_authoring_output(
         } else {
             Vec::new()
         };
+        if kind == ComfyUiParameterKindV2::UploadImage && proposed.default.is_some() {
+            return Err(format!(
+                "the upload_image parameter '{}' cannot have a default value",
+                proposed.name
+            ));
+        }
         if let Some(default) = &proposed.default {
             if !super::settings::value_matches_kind(default, kind) {
                 return Err(format!(
@@ -267,6 +275,7 @@ pub fn accept_authoring_output(
         workflow_path: workflow_path.to_owned(),
         enabled: true,
         parameters,
+        timeout_seconds: None,
     };
     Ok(AcceptedComfyUiAuthoring {
         tool,
@@ -279,6 +288,7 @@ fn parse_value_kind(value: &str) -> ComfyUiParameterKindV2 {
         "integer" | "int" => ComfyUiParameterKindV2::Integer,
         "number" | "float" | "decimal" => ComfyUiParameterKindV2::Number,
         "boolean" | "bool" | "switch" => ComfyUiParameterKindV2::Boolean,
+        "upload_image" | "upload-image" | "image_upload" => ComfyUiParameterKindV2::UploadImage,
         _ => ComfyUiParameterKindV2::String,
     }
 }
@@ -290,6 +300,9 @@ fn reconcile_kind(
     declared: ComfyUiParameterKindV2,
 ) -> ComfyUiParameterKindV2 {
     match observed {
+        ComfyUiValueKindV1::String if declared == ComfyUiParameterKindV2::UploadImage => {
+            ComfyUiParameterKindV2::UploadImage
+        }
         ComfyUiValueKindV1::String | ComfyUiValueKindV1::Array => ComfyUiParameterKindV2::String,
         ComfyUiValueKindV1::Boolean => ComfyUiParameterKindV2::Boolean,
         ComfyUiValueKindV1::Integer if declared == ComfyUiParameterKindV2::Number => {

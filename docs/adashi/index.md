@@ -5,6 +5,8 @@ Agents retrieve canonical documents and readTokens through Adashi MCP before edi
 
 - [Menu bar cleanup and About dialog](design-7bc099543cfac12ded4d0e3352b0bb3e81707edf59571f86c74abe20b2e3ed8a.md) — `about-dialog-and-menu-cleanup`
 - [ComfyUI integration: native workflow tools, parameter authoring and server lifec…](design-23c78ba712e23bfd596fa0b2992926df093e7a3c41195bcc7d4edc874d030929.md) — `aworkit.capability_host.comfyui_integration`
+- [ComfyUI media upload, video/audio outputs, timeout and memory release](design-d265b1be2594d1766d876b27b2471c4ea19b7b3e5663af2312d9173fb485d54f.md) — `aworkit.capability_host.comfyui_media_extensions`
+- [FFmpeg plugin QC and frame-sampling extensions](design-9799d9af0977e9d24f9dab3d5ea020a9d008da9af698b021214b717a1aab00d7.md) — `aworkit.capability_host.ffmpeg_qc_extensions`
 - [MCP session recovery: reconnect instead of requiring an application restart](design-42db389a49359edcd960831556a927367d75f04df00e4586d24baa9f92481a2f.md) — `aworkit.capability_host.mcp_session_recovery`
 - [Plugin authoring skill: how to build an Aworkit tool plugin](design-80a003ff3252da5ac66379dd8367383a1360773db0ae26e1802978247c50af89.md) — `aworkit.capability_host.tool_plugin_authoring_skill`
 - [Tool plugins: folder-sourced MCP packages, lifecycle, transport and trust](design-977d60d60ede535901d8b2425830b636ccc52392ce568bb1f127791fd31b8fc7.md) — `aworkit.capability_host.tool_plugins`
@@ -30,4 +32,5 @@ Agents retrieve canonical documents and readTokens through Adashi MCP before edi
 - [Validate/freeze hardening: implementation record (task 184)](design-2720c07918e84fe427ea159f4a78fe3bd24a30766fa1419b2a308fad0970c06c.md) — `aworkit.validate_freeze_hardening.implementation_record`
 - [Compaction budget model: every budget is a share of the window](design-314864b721718fd83b8db8de7a418d90dcd0bd3b99c1ec7d087e1af9aed16b2b.md) — `aworkit.workflow_worker.context_compaction_budget`
 - [Failure policy: no limit ends a run; every condition is reported](design-54d8a038f1a1117e53ced2794b7bf5c67047ec98c211e858467ca04653770b70.md) — `aworkit.workflow_worker.failure_policy`
+- [Quality-gate workflow primitives: isolated judge context, JSON Schema contracts…](design-f0997a5f1089fe372b72ce572f7d1467b2a6d01ab05aaa411ea9decea0ad0e7b.md) — `aworkit.workflow_worker.quality_gate_primitives`
 - [System One decision models: backlog design for a decision node, tool ranking and…](design-64fc5fb1786d384cbc7c50322f772af57aa659fca85631356c4305589350ca4e.md) — `aworkit.workflow_worker.system_one_decisions`

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "plugin.ffmpeg",
   "name": "FFmpeg media tools",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "execution": {
     "transport": "stdio",
     "command": "python",
@@ -39,6 +39,51 @@
       "enabled": true,
       "annotations": { "readOnlyHint": true, "destructiveHint": false },
       "options": { "instructions": "Always probe a file before transforming it. Use the real duration, resolution and codecs you received instead of assuming them." }
+    },
+    {
+      "name": "ffmpeg_sample_frames",
+      "description": "Extract evenly spaced frames (merged with optional requested timestamps) from a video and optionally render a labeled contact-sheet grid with per-tile timestamp burn-in and semi-transparent 9:16 safe-zone overlays. Creates images; never modifies or overwrites the input video.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "input_path": { "type": "string", "description": "Video file to sample. Never modified or overwritten." },
+          "output_dir": { "type": "string", "description": "Destination folder for the extracted frames and contact sheet. Created if missing." },
+          "count": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Number of evenly spaced frames to sample (default 8, maximum 16)." },
+          "timestamps": { "type": "array", "items": { "type": "number" }, "maxItems": 64, "description": "Additional timestamps in seconds, merged, deduplicated and sorted with the evenly spaced frames and clamped inside the video duration." },
+          "contact_sheet": { "type": "boolean", "description": "Render a labeled contact-sheet grid with timestamp burn-in on each tile. Default true." },
+          "safe_zone_overlay": { "type": "string", "enum": ["none", "tiktok_9x16", "reels_9x16"], "description": "Semi-transparent danger-zone margins for 9:16 video drawn onto the contact sheet only (never onto individual frames or the source video). Default none." },
+          "max_width": { "type": "integer", "minimum": 16, "maximum": 7680, "description": "Width in pixels of each extracted frame, preserving aspect ratio (default 720)." }
+        },
+        "required": ["input_path", "output_dir"]
+      },
+      "enabled": true,
+      "annotations": { "readOnlyHint": false, "destructiveHint": false },
+      "options": { "instructions": "Use after ffmpeg_qc_probe has passed, before a visual critique. Sample 8-16 frames, add exact timestamps where you need a closer look, and pick the tiktok_9x16 or reels_9x16 safe_zone_overlay when judging vertical short-form video so UI and caption collisions are visible on the contact sheet." }
+    },
+    {
+      "name": "ffmpeg_qc_probe",
+      "description": "Run deterministic technical quality control on a video: exact stream specs and tags from ffprobe, plus a single-pass FFmpeg filter graph (ebur128 peak=true, blackdetect, freezedetect) for integrated LUFS, true peak, black intervals and freeze intervals. Checks optional thresholds and metadata-leak patterns across container and all stream tags. Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "input_path": { "type": "string", "description": "Video file to inspect. Read-only; never modified." },
+          "expected_width": { "type": "integer", "minimum": 1, "maximum": 7680, "description": "Fail when the video width differs from this value." },
+          "expected_height": { "type": "integer", "minimum": 1, "maximum": 7680, "description": "Fail when the video height differs from this value." },
+          "expected_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 240, "description": "Fail when the frame rate differs from this value by more than 0.05 fps." },
+          "target_lufs": { "type": "number", "description": "Target EBU R128 integrated loudness in LUFS." },
+          "lufs_tolerance": { "type": "number", "exclusiveMinimum": 0, "description": "Allowed deviation from target_lufs in LU. Default 1.0 when target_lufs is set." },
+          "max_true_peak_dbtp": { "type": "number", "description": "Fail when true peak (dBTP) exceeds this value." },
+          "black_min_duration": { "type": "number", "exclusiveMinimum": 0, "description": "Fail when any detected black interval lasts at least this many seconds." },
+          "freeze_min_duration": { "type": "number", "exclusiveMinimum": 0, "description": "Fail when any detected frozen interval lasts at least this many seconds." },
+          "forbid_metadata_patterns": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 }, "maxItems": 64, "description": "Tag names or patterns to reject in container and stream metadata. Patterns with * or ? use case-insensitive glob matching; otherwise a case-insensitive substring match against the tag key or value." }
+        },
+        "required": ["input_path"]
+      },
+      "enabled": true,
+      "annotations": { "readOnlyHint": true, "destructiveHint": false },
+      "options": { "instructions": "Call first as the objective technical gate before any visual review. Pass the deliverable's expected dimensions, fps, loudness, true-peak, black/freeze limits and forbidden metadata patterns; if passed is false, fix the failures before judging frames." }
     },
     {
       "name": "ffmpeg_convert",

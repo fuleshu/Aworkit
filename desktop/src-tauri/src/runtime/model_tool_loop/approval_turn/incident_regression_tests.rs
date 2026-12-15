@@ -42,6 +42,7 @@ fn child_request(id: &StableId) -> ModelToolLoopRequestV1<'_> {
         maximum_output_bytes: 1_000_000,
         maximum_tool_output_bytes: 64 * 1024,
         maximum_timeout_recoveries: 0,
+        output_contract: None,
     }
 }
 

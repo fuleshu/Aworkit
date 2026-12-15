@@ -33,6 +33,7 @@ const PARAMETER_KINDS: readonly ComfyUiParameterKind[] = [
   "integer",
   "number",
   "boolean",
+  "upload_image",
 ];
 
 /** Controlled editor for the persisted ComfyUI section and its native diagnostics. */
@@ -375,6 +376,16 @@ export function ComfyUiSection({
                   }}
                 />
               </label>
+              <label className="settings-field" htmlFor={`comfyui-tool-${toolIndex}-timeout`}>
+                Timeout (seconds)
+                <TimeoutSecondsField
+                  id={`comfyui-tool-${toolIndex}-timeout`}
+                  value={tool.timeoutSeconds}
+                  onChange={(timeoutSeconds) =>
+                    replaceTool(toolIndex, { ...tool, timeoutSeconds })
+                  }
+                />
+              </label>
               <label className="settings-field" htmlFor={`comfyui-tool-${toolIndex}-description`}>
                 Description
                 <textarea
@@ -672,6 +683,49 @@ function splitArguments(value: string): string[] {
 
 function replaceAt<T>(items: readonly T[], index: number, value: T): T[] {
   return [...items.slice(0, index), value, ...items.slice(index + 1)];
+}
+
+function TimeoutSecondsField({
+  id,
+  value,
+  onChange,
+}: {
+  readonly id: string;
+  readonly value: number | undefined;
+  readonly onChange: (value: number | undefined) => void;
+}): React.JSX.Element {
+  const canonical = value === undefined ? "600" : String(value);
+  const [source, setSource] = useState(canonical);
+  useEffect(() => {
+    setSource(canonical);
+  }, [canonical]);
+  return (
+    <input
+      id={id}
+      title="Maximum seconds to wait for this workflow to finish at runtime (30–3600; default 600)"
+      type="number"
+      min={30}
+      max={3600}
+      step={1}
+      value={source}
+      onBlur={() => {
+        if (source.trim() === "" || !Number.isFinite(Number(source))) {
+          setSource("600");
+          onChange(undefined);
+        }
+      }}
+      onChange={(event) => {
+        const next = event.target.value;
+        setSource(next);
+        if (next.trim() === "") {
+          onChange(undefined);
+          return;
+        }
+        const parsed = Number(next);
+        if (Number.isFinite(parsed)) onChange(parsed);
+      }}
+    />
+  );
 }
 
 function JsonValueField({

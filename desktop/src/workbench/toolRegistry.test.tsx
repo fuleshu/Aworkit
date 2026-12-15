@@ -96,7 +96,12 @@ it("merges discovered MCP tools without overwriting overrides or another edited 
         ],
       },
     }).map(entry => entry.value),
-  ).toEqual(["comfyui.list_node_types", "comfyui.get_workflow", "comfyui.krea"]);
+  ).toEqual([
+    "comfyui.list_node_types",
+    "comfyui.get_workflow",
+    "comfyui.free_memory",
+    "comfyui.krea",
+  ]);
 });
 
 it("the shared registry supplies every native tool and keeps MCP identifiers in the same selection list", () => {

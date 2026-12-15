@@ -24,6 +24,13 @@ const MAXIMUM_LAUNCH_ARGUMENTS: usize = 32;
 const MAXIMUM_LAUNCH_ARGUMENT_BYTES: usize = 1_024;
 const MAXIMUM_CHOICES: usize = 512;
 
+/// Default per-workflow wait for one queued ComfyUI prompt.
+pub const DEFAULT_COMFYUI_TIMEOUT_SECONDS: u32 = 600;
+/// Shortest allowed per-workflow wait.
+pub const MINIMUM_COMFYUI_TIMEOUT_SECONDS: u32 = 30;
+/// Longest allowed per-workflow wait.
+pub const MAXIMUM_COMFYUI_TIMEOUT_SECONDS: u32 = 3_600;
+
 /// ComfyUI settings section.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,6 +156,9 @@ pub struct ComfyUiWorkflowToolV2 {
     /// Ordered parameters the model may set.
     #[serde(default)]
     pub parameters: Vec<ComfyUiToolParameterV2>,
+    /// Optional wait bound for one queued workflow, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u32>,
 }
 
 impl ComfyUiWorkflowToolV2 {
@@ -192,6 +202,16 @@ impl ComfyUiWorkflowToolV2 {
                 self.id
             ));
         }
+        if let Some(timeout) = self.timeout_seconds {
+            if !(MINIMUM_COMFYUI_TIMEOUT_SECONDS..=MAXIMUM_COMFYUI_TIMEOUT_SECONDS)
+                .contains(&timeout)
+            {
+                return Err(format!(
+                    "ComfyUI workflow tool '{}' timeoutSeconds must be between {MINIMUM_COMFYUI_TIMEOUT_SECONDS} and {MAXIMUM_COMFYUI_TIMEOUT_SECONDS}",
+                    self.id
+                ));
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for parameter in &mut self.parameters {
             parameter.validate(&self.id)?;
@@ -218,6 +238,8 @@ pub enum ComfyUiParameterKindV2 {
     Number,
     /// Boolean switch.
     Boolean,
+    /// Local image file path uploaded to ComfyUI before execution.
+    UploadImage,
 }
 
 impl ComfyUiParameterKindV2 {
@@ -225,7 +247,7 @@ impl ComfyUiParameterKindV2 {
     #[must_use]
     pub fn json_schema_type(self) -> &'static str {
         match self {
-            Self::String => "string",
+            Self::String | Self::UploadImage => "string",
             Self::Integer => "integer",
             Self::Number => "number",
             Self::Boolean => "boolean",
@@ -294,6 +316,20 @@ impl ComfyUiToolParameterV2 {
                 self.name
             ));
         }
+        if self.value_kind == ComfyUiParameterKindV2::UploadImage {
+            if self.default_value.is_some() {
+                return Err(format!(
+                    "ComfyUI upload_image parameter '{}' of '{tool_id}' cannot have a default",
+                    self.name
+                ));
+            }
+            if !self.choices.is_empty() {
+                return Err(format!(
+                    "ComfyUI upload_image parameter '{}' of '{tool_id}' cannot restrict allowed values",
+                    self.name
+                ));
+            }
+        }
         if let Some(default) = &self.default_value {
             if !value_matches_kind(default, self.value_kind) {
                 return Err(format!(
@@ -310,7 +346,7 @@ impl ComfyUiToolParameterV2 {
 #[must_use]
 pub fn value_matches_kind(value: &Value, kind: ComfyUiParameterKindV2) -> bool {
     match kind {
-        ComfyUiParameterKindV2::String => value.is_string(),
+        ComfyUiParameterKindV2::String | ComfyUiParameterKindV2::UploadImage => value.is_string(),
         ComfyUiParameterKindV2::Integer => value.as_i64().is_some() || value.as_u64().is_some(),
         ComfyUiParameterKindV2::Number => value.is_number(),
         ComfyUiParameterKindV2::Boolean => value.is_boolean(),
@@ -383,6 +419,7 @@ mod tests {
             workflow_path: "D:\\workflows\\image.json".into(),
             enabled: true,
             parameters: vec![parameter("prompt")],
+            timeout_seconds: None,
         }
     }
 
@@ -482,5 +519,60 @@ mod tests {
             &json!(3.5),
             ComfyUiParameterKindV2::Number
         ));
+    }
+
+    #[test]
+    fn upload_image_is_a_string_parameter_without_default_or_choices() {
+        assert_eq!(
+            serde_json::to_value(ComfyUiParameterKindV2::UploadImage).unwrap(),
+            json!("upload_image")
+        );
+        assert_eq!(
+            ComfyUiParameterKindV2::UploadImage.json_schema_type(),
+            "string"
+        );
+        assert!(value_matches_kind(
+            &json!("/tmp/input.png"),
+            ComfyUiParameterKindV2::UploadImage
+        ));
+        let mut parameter = parameter("image");
+        parameter.value_kind = ComfyUiParameterKindV2::UploadImage;
+        parameter.default_value = Some(json!("/tmp/default.png"));
+        assert!(
+            parameter
+                .validate("krea")
+                .unwrap_err()
+                .contains("cannot have a default")
+        );
+        parameter.default_value = None;
+        parameter.choices = vec![json!("/tmp/input.png")];
+        assert!(
+            parameter
+                .validate("krea")
+                .unwrap_err()
+                .contains("cannot restrict allowed values")
+        );
+        parameter.choices.clear();
+        parameter.validate("krea").unwrap();
+    }
+
+    #[test]
+    fn timeout_seconds_defaults_to_six_hundred_and_is_bounded() {
+        let mut workflow = tool("image");
+        assert_eq!(workflow.timeout_seconds, None);
+        workflow.validate().unwrap();
+        for valid in [30, 600, 3_600] {
+            workflow.timeout_seconds = Some(valid);
+            workflow.validate().unwrap();
+        }
+        for invalid in [29, 3_601] {
+            workflow.timeout_seconds = Some(invalid);
+            assert!(
+                workflow
+                    .validate()
+                    .unwrap_err()
+                    .contains("timeoutSeconds must be between 30 and 3600")
+            );
+        }
     }
 }

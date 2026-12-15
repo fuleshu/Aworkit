@@ -80,9 +80,10 @@ pub use codex_app_server::{
     CodexAppServerProbeResultV1, probe_codex_app_server_v1,
 };
 pub use comfyui::{
-    ComfyUiClient, ComfyUiError, ComfyUiImageRefV1, ComfyUiRunResultV1, ComfyUiValueKindV1,
-    ComfyUiWorkflowInputV1, ComfyUiWorkflowInspectionV1, DEFAULT_COMFYUI_ENDPOINT,
-    MAXIMUM_IMAGE_BYTES, inspect_api_workflow, inspect_api_workflow_with_object_info,
+    ComfyUiClient, ComfyUiError, ComfyUiImageRefV1, ComfyUiRunResultV1, ComfyUiStreamedFileV1,
+    ComfyUiValueKindV1, ComfyUiWorkflowInputV1, ComfyUiWorkflowInspectionV1,
+    DEFAULT_COMFYUI_ENDPOINT, MAXIMUM_IMAGE_BYTES, MAXIMUM_MEDIA_BYTES, MAXIMUM_UPLOAD_IMAGE_BYTES,
+    MEDIA_REQUEST_TIMEOUT, inspect_api_workflow, inspect_api_workflow_with_object_info,
     is_link_value, validate_comfyui_endpoint,
 };
 pub use external_agent::*;

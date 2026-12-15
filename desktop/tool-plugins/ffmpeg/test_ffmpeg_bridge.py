@@ -11,6 +11,7 @@ and degraded paths. Skips cleanly when FFmpeg is not installed.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -111,6 +112,55 @@ def generate_sample(path: Path) -> None:
     subprocess.run(command, check=True, capture_output=True, text=True)
 
 
+def generate_qc_sample(path: Path) -> None:
+    """testsrc2 + sine with a black interval (2-3s) and a container metadata tag."""
+    command = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10:duration=6",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+        "-vf", "drawbox=enable='between(t,2,3)':color=black:t=fill",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        "-metadata", "leak_tag=SECRET_LEAK_VALUE",
+        "-movflags", "+use_metadata_tags",
+        "-shortest", str(path),
+    ]
+    subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def generate_silent_sample(path: Path) -> None:
+    """Small video-only clip used to check the no-audio QC path."""
+    command = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10:duration=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+    ]
+    subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def assert_jpeg(path: Path) -> None:
+    data = path.read_bytes()
+    assert data[:3] == b"\xff\xd8\xff", (str(path), data[:8])
+    assert len(data) > 100, (str(path), len(data))
+
+
+def probe_size(path: Path) -> tuple[int, int]:
+    output = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    width, height = output.split(",")
+    return int(width), int(height)
+
+
 def load_bridge_module():
     spec = importlib.util.spec_from_file_location("ffmpeg_bridge", BRIDGE)
     module = importlib.util.module_from_spec(spec)
@@ -172,8 +222,32 @@ def check_resolution_and_paths() -> None:
     print("ffmpeg-bridge: resolution checks passed")
 
 
+def check_plugin_catalog() -> None:
+    """tool-plugin.json must parse and agree with the MCP server's tool list."""
+    module = load_bridge_module()
+    definitions = module.tool_definitions()
+    manifest = json.loads((HERE / "tool-plugin.json").read_text(encoding="utf-8"))
+    assert manifest["schemaVersion"] == 1, manifest
+    server = {tool["name"]: tool for tool in definitions}
+    seed = {tool["name"]: tool for tool in manifest["tools"]}
+    assert list(seed) == list(server), (list(seed), list(server))
+    for name, definition in server.items():
+        entry = seed[name]
+        assert entry["enabled"] is True, name
+        assert entry["inputSchema"]["type"] == "object", name
+        assert entry["inputSchema"].get("additionalProperties") is False, name
+        assert set(entry["inputSchema"]["properties"]) == set(definition["inputSchema"]["properties"]), name
+        assert entry["inputSchema"].get("required", []) == definition["inputSchema"].get("required", []), name
+        assert entry["annotations"] == definition["annotations"], name
+    for name in ("ffmpeg_sample_frames", "ffmpeg_qc_probe"):
+        assert seed[name]["inputSchema"] == server[name]["inputSchema"], name
+        assert seed[name]["description"] == server[name]["description"], name
+    print("ffmpeg-bridge: plugin catalog checks passed")
+
+
 def main() -> int:
     check_resolution_and_paths()
+    check_plugin_catalog()
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         print("ffmpeg-bridge: skipped (ffmpeg/ffprobe not on PATH)")
         return 0
@@ -188,6 +262,10 @@ def main() -> int:
         workdir = Path(folder)
         sample = workdir / "sample.mp4"
         generate_sample(sample)
+        qc_sample = workdir / "qc_sample.mp4"
+        generate_qc_sample(qc_sample)
+        silent_sample = workdir / "silent.mp4"
+        generate_silent_sample(silent_sample)
 
         bridge = start_bridge(workdir)
         try:
@@ -201,6 +279,8 @@ def main() -> int:
             assert names == [
                 "ffmpeg_doctor",
                 "ffmpeg_probe",
+                "ffmpeg_sample_frames",
+                "ffmpeg_qc_probe",
                 "ffmpeg_convert",
                 "ffmpeg_trim",
                 "ffmpeg_extract_audio",
@@ -208,6 +288,13 @@ def main() -> int:
                 "ffmpeg_gif",
                 "ffmpeg_run",
             ], names
+            catalog_map = {tool["name"]: tool for tool in catalog}
+            assert catalog_map["ffmpeg_qc_probe"]["annotations"] == {
+                "readOnlyHint": True, "destructiveHint": False,
+            }, catalog_map["ffmpeg_qc_probe"]
+            assert catalog_map["ffmpeg_sample_frames"]["annotations"] == {
+                "readOnlyHint": False, "destructiveHint": False,
+            }, catalog_map["ffmpeg_sample_frames"]
 
             doctor = invoke(bridge, 3, "ffmpeg_doctor", {})
             assert doctor["isError"] is False, doctor
@@ -308,6 +395,243 @@ def main() -> int:
             assert ranged["isError"] is False, ranged
             ranged_duration = float(ranged["structuredContent"]["validation"]["duration"])
             assert 0.6 <= ranged_duration <= 1.4, ranged
+
+            # ---- ffmpeg_qc_probe and ffmpeg_sample_frames ---------------
+            qc_digest_before = file_digest(qc_sample)
+
+            qc = invoke(bridge, 16, "ffmpeg_qc_probe", {"input_path": "qc_sample.mp4"})
+            assert qc["isError"] is False, qc
+            qc_data = qc["structuredContent"]
+            assert set(qc_data) == {"passed", "video", "audio", "anomalies", "failures"}, qc_data
+            assert qc_data["passed"] is True, qc_data
+            assert qc_data["failures"] == [], qc_data
+            assert qc_data["video"]["width"] == 320, qc_data
+            assert qc_data["video"]["height"] == 240, qc_data
+            assert qc_data["video"]["codec"] == "h264", qc_data
+            assert qc_data["video"]["pixFmt"] == "yuv420p", qc_data
+            assert abs(qc_data["video"]["fps"] - 10.0) < 0.01, qc_data
+            assert 5.0 <= qc_data["video"]["durationSec"] <= 7.0, qc_data
+            assert qc_data["audio"]["codec"] == "aac", qc_data
+            assert qc_data["audio"]["sampleRate"] == 48000, qc_data
+            assert qc_data["audio"]["channels"] >= 1, qc_data
+            assert qc_data["audio"]["integratedLufs"] is not None, qc_data
+            assert qc_data["audio"]["truePeakDbtp"] is not None, qc_data
+            assert qc_data["anomalies"]["blackIntervals"], qc_data
+            first_black = qc_data["anomalies"]["blackIntervals"][0]
+            assert set(first_black) == {"startSec", "endSec", "durationSec"}, first_black
+            assert 1.5 <= first_black["startSec"] <= 2.5, first_black
+            assert 2.5 <= first_black["endSec"] <= 3.5, first_black
+            assert qc_data["anomalies"]["metadataLeaks"] == [], qc_data
+            assert isinstance(qc_data["anomalies"]["freezeIntervals"], list), qc_data
+
+            failing_args = {
+                "input_path": "qc_sample.mp4",
+                "expected_width": 1920,
+                "expected_height": 1080,
+                "expected_fps": 30,
+                "target_lufs": -14.0,
+                "lufs_tolerance": 1.0,
+                "max_true_peak_dbtp": -100.0,
+                "black_min_duration": 0.5,
+                "freeze_min_duration": 0.5,
+                "forbid_metadata_patterns": ["SECRET_LEAK", "handler_name"],
+            }
+            failed_qc = invoke(bridge, 17, "ffmpeg_qc_probe", failing_args)
+            assert failed_qc["isError"] is False, failed_qc
+            failed = failed_qc["structuredContent"]
+            assert failed["passed"] is False, failed
+            failures_text = "\n".join(failed["failures"]).lower()
+            for needle in (
+                "width", "height", "fps", "integrated loudness",
+                "true peak", "black interval", "freeze interval", "metadata leak",
+            ):
+                assert needle in failures_text, failed["failures"]
+            leaks = failed["anomalies"]["metadataLeaks"]
+            assert any(
+                leak["source"] == "container"
+                and leak["key"].lower() == "leak_tag"
+                and leak["value"] == "SECRET_LEAK_VALUE"
+                and leak["pattern"] == "SECRET_LEAK"
+                for leak in leaks
+            ), leaks
+            assert any(
+                leak["source"].startswith("stream:")
+                and leak["key"] == "handler_name"
+                and leak["pattern"] == "handler_name"
+                for leak in leaks
+            ), leaks
+            # Deterministic output: the same call returns byte-identical JSON data.
+            repeat_qc = invoke(bridge, 18, "ffmpeg_qc_probe", failing_args)
+            assert repeat_qc["structuredContent"] == failed, (repeat_qc, failed)
+
+            passing_qc = invoke(
+                bridge, 19, "ffmpeg_qc_probe",
+                {
+                    "input_path": "qc_sample.mp4",
+                    "expected_width": 320,
+                    "expected_height": 240,
+                    "expected_fps": 10,
+                    "target_lufs": qc_data["audio"]["integratedLufs"] + 0.5,
+                    "lufs_tolerance": 1.0,
+                    "max_true_peak_dbtp": qc_data["audio"]["truePeakDbtp"] + 0.5,
+                },
+            )
+            assert passing_qc["isError"] is False, passing_qc
+            assert passing_qc["structuredContent"]["passed"] is True, passing_qc
+            assert passing_qc["structuredContent"]["failures"] == [], passing_qc
+
+            bad_fps = invoke(
+                bridge, 20, "ffmpeg_qc_probe",
+                {"input_path": "qc_sample.mp4", "expected_fps": 0},
+            )
+            assert bad_fps["isError"] is True, bad_fps
+            bad_patterns = invoke(
+                bridge, 21, "ffmpeg_qc_probe",
+                {"input_path": "qc_sample.mp4", "forbid_metadata_patterns": "SECRET"},
+            )
+            assert bad_patterns["isError"] is True, bad_patterns
+            missing_qc = invoke(bridge, 22, "ffmpeg_qc_probe", {"input_path": "missing.mp4"})
+            assert missing_qc["isError"] is True, missing_qc
+
+            # A video without audio reports null audio fields instead of failing.
+            silent_qc = invoke(bridge, 34, "ffmpeg_qc_probe", {"input_path": "silent.mp4"})
+            assert silent_qc["isError"] is False, silent_qc
+            silent_data = silent_qc["structuredContent"]
+            assert silent_data["passed"] is True, silent_data
+            assert silent_data["video"]["width"] == 160, silent_data
+            assert silent_data["video"]["height"] == 120, silent_data
+            assert silent_data["audio"] == {
+                "codec": None,
+                "sampleRate": None,
+                "channels": None,
+                "integratedLufs": None,
+                "truePeakDbtp": None,
+            }, silent_data
+
+            sampled = invoke(
+                bridge, 23, "ffmpeg_sample_frames",
+                {
+                    "input_path": "qc_sample.mp4",
+                    "output_dir": "frames_a",
+                    "count": 4,
+                    "timestamps": [0.5, 1.2, 0.5, 99],
+                    "max_width": 200,
+                    "safe_zone_overlay": "none",
+                },
+            )
+            assert sampled["isError"] is False, sampled
+            sampled_data = sampled["structuredContent"]
+            assert set(sampled_data) == {
+                "frames", "contactSheetPath", "width", "height", "durationSec",
+            }, sampled_data
+            assert sampled_data["width"] == 320, sampled_data
+            assert sampled_data["height"] == 240, sampled_data
+            duration_sec = sampled_data["durationSec"]
+            assert 5.0 <= duration_sec <= 7.0, sampled_data
+            frames = sampled_data["frames"]
+            timestamps = [frame["timestampSec"] for frame in frames]
+            assert timestamps == sorted(timestamps), timestamps
+            assert len(set(timestamps)) == len(timestamps), timestamps
+            assert len(timestamps) >= 6, timestamps  # 4 evenly spaced + 0.5 + 1.2 + clamped 99
+            for requested in (0.5, 1.2):
+                assert any(abs(value - requested) < 0.002 for value in timestamps), timestamps
+            for index in range(4):
+                expected = (index + 0.5) * duration_sec / 4
+                assert any(abs(value - expected) < 0.02 for value in timestamps), (expected, timestamps)
+            assert all(0.0 <= value < duration_sec for value in timestamps), timestamps
+            input_resolved = qc_sample.resolve()
+            for frame in frames:
+                frame_path = Path(frame["path"])
+                assert frame_path.is_file(), frame
+                assert frame_path.resolve() != input_resolved, frame
+                assert_jpeg(frame_path)
+                frame_width, frame_height = probe_size(frame_path)
+                assert frame_width == 200 and frame_height > 0 and frame_height % 2 == 0, (
+                    frame_width, frame_height,
+                )
+            contact_sheet = Path(sampled_data["contactSheetPath"])
+            assert contact_sheet.is_file() and contact_sheet.name == "contact_sheet.jpg", sampled_data
+            assert contact_sheet.resolve() != input_resolved, sampled_data
+            assert_jpeg(contact_sheet)
+            sheet_width, sheet_height = probe_size(contact_sheet)
+            assert sheet_width > 200 and sheet_height > 0, (sheet_width, sheet_height)
+
+            # Safe-zone overlay changes the contact sheet only, never individual frames.
+            overlaid = invoke(
+                bridge, 24, "ffmpeg_sample_frames",
+                {
+                    "input_path": "qc_sample.mp4",
+                    "output_dir": "frames_b",
+                    "count": 4,
+                    "timestamps": [0.5, 1.2, 0.5, 99],
+                    "max_width": 200,
+                    "safe_zone_overlay": "tiktok_9x16",
+                },
+            )
+            assert overlaid["isError"] is False, overlaid
+            overlaid_data = overlaid["structuredContent"]
+            overlaid_frames = overlaid_data["frames"]
+            assert [f["timestampSec"] for f in overlaid_frames] == timestamps, overlaid_frames
+            overlaid_sheet = Path(overlaid_data["contactSheetPath"])
+            assert overlaid_sheet.is_file(), overlaid_data
+            assert_jpeg(overlaid_sheet)
+            assert file_digest(overlaid_sheet) != file_digest(contact_sheet), "safe-zone overlay did not alter the sheet"
+            assert file_digest(Path(overlaid_frames[0]["path"])) == file_digest(Path(frames[0]["path"])), (
+                "safe-zone overlay must not change individual frames"
+            )
+
+            # contact_sheet false still extracts frames and omits the sheet.
+            no_sheet = invoke(
+                bridge, 25, "ffmpeg_sample_frames",
+                {
+                    "input_path": "qc_sample.mp4",
+                    "output_dir": "frames_c",
+                    "count": 5,
+                    "contact_sheet": False,
+                    "max_width": 160,
+                },
+            )
+            assert no_sheet["isError"] is False, no_sheet
+            no_sheet_data = no_sheet["structuredContent"]
+            assert no_sheet_data["contactSheetPath"] is None, no_sheet_data
+            assert len(no_sheet_data["frames"]) == 5, no_sheet_data
+            assert not (workdir / "frames_c" / "contact_sheet.jpg").exists(), no_sheet_data
+
+            # A grid that does not fill its last row still renders a valid contact sheet.
+            partial = invoke(
+                bridge, 26, "ffmpeg_sample_frames",
+                {
+                    "input_path": "qc_sample.mp4",
+                    "output_dir": "frames_d",
+                    "count": 5,
+                    "max_width": 160,
+                    "safe_zone_overlay": "reels_9x16",
+                },
+            )
+            assert partial["isError"] is False, partial
+            partial_sheet = Path(partial["structuredContent"]["contactSheetPath"])
+            assert partial_sheet.is_file(), partial
+            assert_jpeg(partial_sheet)
+            partial_width, partial_height = probe_size(partial_sheet)
+            assert partial_width > 160 and partial_height > 0, (partial_width, partial_height)
+
+            validation_cases = [
+                (27, {"input_path": "qc_sample.mp4", "output_dir": "bad_1", "count": 0}, "at least 1"),
+                (28, {"input_path": "qc_sample.mp4", "output_dir": "bad_2", "count": 17}, "at most 16"),
+                (29, {"input_path": "qc_sample.mp4", "output_dir": "bad_3", "safe_zone_overlay": "youtube"}, "unsupported"),
+                (30, {"input_path": "qc_sample.mp4", "output_dir": "bad_4", "timestamps": "nope"}, "list"),
+                (31, {"input_path": "qc_sample.mp4", "output_dir": "sample.mp4"}, "not a folder"),
+                (32, {"input_path": "missing.mp4", "output_dir": "bad_6"}, "not found"),
+                (33, {"input_path": "qc_sample.mp4", "output_dir": "bad_7", "max_width": 4}, "at least 16"),
+                (35, {"input_path": "qc_sample.mp4", "output_dir": "bad_8", "extra": True}, "unsupported argument"),
+            ]
+            for request_id, arguments, needle in validation_cases:
+                reply = invoke(bridge, request_id, "ffmpeg_sample_frames", arguments)
+                assert reply["isError"] is True, (arguments, reply)
+                assert needle in reply["content"][0]["text"].lower(), (arguments, reply)
+
+            # Neither new tool may modify or overwrite the input video.
+            assert file_digest(qc_sample) == qc_digest_before, "qc_sample.mp4 was modified"
         finally:
             stop(bridge)
 

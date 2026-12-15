@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=7250457621792541 -->
+<!-- adashi:generated revision=849187565812685 -->
 # Architecture — `desktop/src-tauri/src/runtime/graph_pass` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -8,10 +8,10 @@ These responsibilities are already owned here: extend them, do not duplicate.
 - **Input, Approval, Pause & Cancellation Suspension Controller** (Component) — Responsibilities: Preserves exact harness positions and context heads when a Wait for Inpu…
 
 Bound here:
-- file `desktop/src-tauri/src/runtime/graph_pass/context.rs`
 
 Markdown design specifications:
 
 
-- [System One decision models: backlog design for a decision node, tool ranking and…](../../../../../docs/adashi/design-64fc5fb1786d384cbc7c50322f772af57aa659fca85631356c4305589350ca4e.md)
+- [Quality-gate workflow primitives: isolated judge context, JSON Schema contracts…](../../../../../docs/adashi/design-f0997a5f1089fe372b72ce572f7d1467b2a6d01ab05aaa411ea9decea0ad0e7b.md)
+1 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=3724190570539634 -->
+<!-- adashi:generated revision=7951291018771540 -->
 # Architecture — `desktop/src-tauri/src/runtime/service` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -8,13 +8,10 @@ These responsibilities are already owned here: extend them, do not duplicate.
 - **Chat/Run Lifecycle Service** (Component) — Responsibilities: Owns command handling and legal transitions for the one-Chat/one-Run/ses…
 
 Also bound here:
-Recovery & Rehydration Coordinator, Resident Command Surface & Lifecycle Controller, …
-
-Bound here:
 
 Markdown design specifications:
 
 
-- [Resident Restart: fresh Run, old Run superseded](../../../../../docs/adashi/design-8c4e573dce332a08a90974c26b9283d44e8c867cd7b4433c8e4d46ffdc03deda.md)
-4 more Markdown design(s); see the root index.
+- [ComfyUI media upload, video/audio outputs, timeout and memory release](../../../../../docs/adashi/design-d265b1be2594d1766d876b27b2471c4ea19b7b3e5663af2312d9173fb485d54f.md)
+5 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

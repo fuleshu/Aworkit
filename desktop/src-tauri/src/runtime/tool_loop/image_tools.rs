@@ -54,7 +54,13 @@ pub(super) fn result_images(
     }
     let values: Vec<&Value> = match content.get("images").and_then(Value::as_array) {
         Some(images) if !images.is_empty() => images.iter().collect(),
-        _ => content.get("image").into_iter().collect(),
+        // A video/audio-only ComfyUI result reports `image: null` and an empty
+        // `images` array; it carries no image attachment to decode.
+        _ => content
+            .get("image")
+            .filter(|image| !image.is_null())
+            .into_iter()
+            .collect(),
     };
     let mut attachments = Vec::with_capacity(values.len());
     for value in values {

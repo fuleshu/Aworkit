@@ -2,39 +2,41 @@
 //!
 //! One frozen workflow tool runs entirely in this process: the API graph is read
 //! from the path frozen with the binding, the model's arguments are written into
-//! the exact `(node id, input name)` pairs the Settings tab validated, the prompt
-//! is queued on the configured ComfyUI server, and the produced image is stored
-//! as immutable image evidence. No script layer and no host interpreter are
-//! involved.
+//! the exact `(node id, input name)` pairs the Settings tab validated, declared
+//! `upload_image` paths are uploaded first, the prompt is queued on the
+//! configured ComfyUI server, and produced media is stored. Images keep the
+//! immutable image-evidence path; video, audio and GIF files are streamed
+//! directly to the published media directory. No script layer and no host
+//! interpreter are involved.
+use super::comfyui_media::{ComfyUiMediaKind, ComfyUiMediaRoute, output_media};
 use super::*;
 
-/// Longest single wait for one queued prompt. This bounds one poll, not a Run:
-/// on expiry the call is reported as failed and the model continues.
-const COMFYUI_WAIT: Duration = Duration::from_secs(600);
 /// Largest workflow JSON read for execution.
 const MAXIMUM_WORKFLOW_BYTES: u64 = 2 * 1024 * 1024;
-/// Most images one call stores from one prompt. A larger batch keeps the first
-/// images and reports how many were left out, so the omission is visible.
-const MAXIMUM_WORKFLOW_IMAGES: usize = 32;
+/// Most media outputs one call stores from one prompt. A larger batch keeps the
+/// first outputs and reports how many were left out, so the omission is visible.
+const MAXIMUM_WORKFLOW_MEDIA: usize = 32;
 /// Most images one result attaches for the model's own vision. The rest stay
-/// stored and published, and are named in `source.images`.
+/// stored and published, and are named in `source.images` and `media`.
 const MAXIMUM_ATTACHED_IMAGES: usize = 8;
 /// Stable client id, so a ComfyUI server can group Aworkit's queues.
 const COMFYUI_CLIENT_ID: &str = "aworkit";
 
 impl FileToolDispatcherV1 {
-    /// Runs one frozen ComfyUI workflow tool and stores its image output.
+    /// Runs one frozen ComfyUI workflow tool and stores its media output.
     ///
     /// # Errors
     ///
     /// Returns a human-readable reason when the workflow cannot be read, the
-    /// frozen graph does not carry a bound input, the server refuses the prompt,
-    /// the wait expires, or the produced file cannot be stored.
+    /// frozen graph does not carry a bound input, an explicit upload path is
+    /// rejected, the server refuses the prompt, the wait expires, or the
+    /// produced file cannot be stored.
     pub(super) fn run_comfyui_tool(
         &self,
         endpoint: &str,
         workflow_path: &str,
         parameters: &[Value],
+        timeout_seconds: u32,
         cancellation: &CancellationToken,
     ) -> Result<(Value, String), String> {
         validate_call_arguments(&self.record.binding, &self.record.call.arguments)
@@ -58,6 +60,7 @@ impl FileToolDispatcherV1 {
             .map_err(|error| format!("Could not read the ComfyUI workflow: {error}"))?;
         let mut graph: Value = serde_json::from_str(&text)
             .map_err(|error| format!("The ComfyUI workflow is not valid JSON: {error}"))?;
+        let mut uploads = Vec::new();
         for parameter in parameters {
             let name = parameter
                 .get("name")
@@ -84,6 +87,30 @@ impl FileToolDispatcherV1 {
                 .get_mut("inputs")
                 .and_then(Value::as_object_mut)
                 .ok_or_else(|| format!("Workflow node '{node_id}' has no inputs"))?;
+            let value_kind = parameter
+                .get("valueKind")
+                .and_then(Value::as_str)
+                .unwrap_or("string");
+            if value_kind == "upload_image" {
+                // Only a declared upload_image parameter bound to an exact
+                // existing node input may upload a local file. The path is not
+                // written to the graph until ComfyUI returns the stored name.
+                let path_text = value.as_str().ok_or_else(|| {
+                    format!("ComfyUI upload_image argument '{name}' must be a local file path")
+                })?;
+                if !inputs.contains_key(input_name) {
+                    return Err(format!(
+                        "The frozen workflow node '{node_id}' has no input '{input_name}' for upload parameter '{name}'"
+                    ));
+                }
+                uploads.push((
+                    name.to_owned(),
+                    node_id.to_owned(),
+                    input_name.to_owned(),
+                    path_text.to_owned(),
+                ));
+                continue;
+            }
             inputs.insert(input_name.to_owned(), value.clone());
         }
         if cancellation.is_cancelled() {
@@ -91,114 +118,234 @@ impl FileToolDispatcherV1 {
         }
         let client = aworkit_capability_host::ComfyUiClient::new(endpoint)
             .map_err(|error| format!("The ComfyUI endpoint is unusable: {error}"))?;
-        let prompt_id = client
-            .queue_prompt(&graph, COMFYUI_CLIENT_ID)
-            .map_err(|error| format!("ComfyUI refused the workflow: {error}"))?;
-        let entry = client
-            .wait_for_history(&prompt_id, COMFYUI_WAIT)
-            .map_err(|error| {
-                format!(
-                    "ComfyUI did not finish prompt {prompt_id} within {}s: {error}",
-                    COMFYUI_WAIT.as_secs()
-                )
-            })?;
-        let produced = output_images(&entry);
-        if produced.is_empty() {
-            return Err(format!(
-                "ComfyUI finished prompt {prompt_id} without an image output"
-            ));
-        }
-        let total = produced.len();
-        let mut images = Vec::new();
-        let mut sources = Vec::new();
-        for (filename, subfolder, kind) in produced.iter().take(MAXIMUM_WORKFLOW_IMAGES) {
+        for (name, node_id, input_name, path_text) in uploads {
             if cancellation.is_cancelled() {
                 return Err("ComfyUI workflow run cancelled".into());
             }
-            let bytes = client
-                .view(filename, subfolder, kind)
-                .map_err(|error| format!("Could not read the produced image: {error}"))?;
-            let image = self
-                .runtime
-                .images
-                .import_bytes(filename.clone(), &bytes)
-                .map_err(|error| format!("Could not store the produced image: {error}"))?;
-            // Two paths are reported per image: the named media file a person or
-            // a media tool can use directly, and the immutable evidence blob it
-            // links to.
-            let stored_path = self.runtime.images.blob_path(&image);
-            let (output_path, export_error) = match self
-                .runtime
-                .images
-                .publish_media("comfyui", subfolder, filename, &image)
-            {
-                Ok(path) => (path, None),
-                Err(error) => (stored_path.clone(), Some(error)),
-            };
-            let mut entry_source = json!({
-                "filename": filename,
-                "subfolder": subfolder,
-                "kind": kind,
-                "byteLength": image.byte_length,
-                "outputPath": output_path.to_string_lossy(),
-                "storedPath": stored_path.to_string_lossy(),
-            });
-            if let Some(error) = export_error {
-                // The blob already exists, so a failed named export is reported
-                // to the model instead of failing the call.
-                if let Some(object) = entry_source.as_object_mut() {
-                    object.insert("outputPathError".into(), Value::from(error));
+            let uploaded = client
+                .upload_image(Path::new(&path_text))
+                .map_err(|error| {
+                    format!("Could not upload the local image for parameter '{name}': {error}")
+                })?;
+            let node = graph
+                .get_mut(&node_id)
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| format!("The frozen workflow has no node '{node_id}'"))?;
+            let inputs = node
+                .get_mut("inputs")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| format!("Workflow node '{node_id}' has no inputs"))?;
+            inputs.insert(input_name, Value::String(uploaded));
+        }
+        let prompt_id = client
+            .queue_prompt(&graph, COMFYUI_CLIENT_ID)
+            .map_err(|error| format!("ComfyUI refused the workflow: {error}"))?;
+        let timeout = Duration::from_secs(u64::from(timeout_seconds));
+        let entry = wait_for_comfyui_history(&client, &prompt_id, timeout)?;
+        let produced = output_media(&entry);
+        if produced.is_empty() {
+            return Err(format!(
+                "ComfyUI finished prompt {prompt_id} without a media output"
+            ));
+        }
+        let total = produced.len();
+        let mut sources = Vec::new();
+        let mut images = Vec::new();
+        let mut media_entries = Vec::new();
+        for media in produced.iter().take(MAXIMUM_WORKFLOW_MEDIA) {
+            if cancellation.is_cancelled() {
+                return Err("ComfyUI workflow run cancelled".into());
+            }
+            match media.route {
+                ComfyUiMediaRoute::ImportImage => {
+                    let bytes = client
+                        .view(&media.filename, &media.subfolder, &media.source_kind)
+                        .map_err(|error| format!("Could not read the produced image: {error}"))?;
+                    let image = self
+                        .runtime
+                        .images
+                        .import_bytes(media.filename.clone(), &bytes)
+                        .map_err(|error| format!("Could not store the produced image: {error}"))?;
+                    // Two paths are reported per image: the named media file a
+                    // person or media tool can use directly, and the immutable
+                    // evidence blob it links to.
+                    let stored_path = self.runtime.images.blob_path(&image);
+                    let (output_path, export_error) = match self.runtime.images.publish_media(
+                        "comfyui",
+                        &media.subfolder,
+                        &media.filename,
+                        &image,
+                    ) {
+                        Ok(path) => (path, None),
+                        Err(error) => (stored_path.clone(), Some(error)),
+                    };
+                    let output_path_text = output_path.to_string_lossy().into_owned();
+                    let stored_path_text = stored_path.to_string_lossy().into_owned();
+                    let mut entry_source = json!({
+                        "filename": media.filename,
+                        "subfolder": media.subfolder,
+                        "kind": media.source_kind,
+                        "byteLength": image.byte_length,
+                        "outputPath": output_path_text,
+                        "storedPath": stored_path_text,
+                    });
+                    if let Some(error) = export_error {
+                        // The blob already exists, so a failed named export is
+                        // reported to the model instead of failing the call.
+                        if let Some(object) = entry_source.as_object_mut() {
+                            object.insert("outputPathError".into(), Value::from(error));
+                        }
+                    }
+                    media_entries.push(json!({
+                        "kind": ComfyUiMediaKind::Image.as_str(),
+                        "filename": media.filename,
+                        "subfolder": media.subfolder,
+                        "mimeType": image.mime_type,
+                        "byteLength": image.byte_length,
+                        "outputPath": output_path_text,
+                    }));
+                    sources.push(entry_source);
+                    images.push(json!(image));
+                }
+                ComfyUiMediaRoute::Stream => {
+                    let destination = self
+                        .runtime
+                        .images
+                        .media_output_path("comfyui", &media.subfolder, &media.filename)
+                        .map_err(|error| format!("Could not prepare the media output: {error}"))?;
+                    let cancelled = || cancellation.is_cancelled();
+                    let streamed = client
+                        .stream_view_to_file(
+                            &media.filename,
+                            &media.subfolder,
+                            &media.source_kind,
+                            &destination,
+                            aworkit_capability_host::MAXIMUM_MEDIA_BYTES,
+                            aworkit_capability_host::MEDIA_REQUEST_TIMEOUT,
+                            &cancelled,
+                        )
+                        .map_err(|error| match error {
+                            aworkit_capability_host::ComfyUiError::Cancelled { .. } => {
+                                "ComfyUI workflow run cancelled".to_owned()
+                            }
+                            other => format!("Could not read the produced media: {other}"),
+                        })?;
+                    let output_path_text = streamed.path.to_string_lossy().into_owned();
+                    media_entries.push(json!({
+                        "kind": media.kind.as_str(),
+                        "filename": media.filename,
+                        "subfolder": media.subfolder,
+                        "mimeType": media.mime_type,
+                        "byteLength": streamed.byte_length,
+                        "outputPath": output_path_text,
+                    }));
                 }
             }
-            sources.push(entry_source);
-            images.push(json!(image));
         }
-        let stored = sources.len();
+        let stored = media_entries.len();
         let omitted = total.saturating_sub(stored);
-        // The first entry is reported twice for compatibility, so it is cloned
-        // before the full list is moved into the result.
-        let first = sources[0].clone();
-        // `image` and `source.outputPath` keep naming the first image, so a
-        // caller written against the single-image shape keeps working; `images`
-        // carries the produced images for the model's own vision.
+        let stored_images = sources.len();
+        let image_only = stored > 0 && stored_images == stored;
         let attachments = images
             .iter()
             .take(MAXIMUM_ATTACHED_IMAGES)
             .cloned()
             .collect::<Vec<_>>();
-        let mut summary = format!(
-            "Ran ComfyUI workflow {prompt_id}; produced {stored} image(s) at {}",
-            first["outputPath"].as_str().unwrap_or_default()
-        );
-        if stored > 1 {
-            summary.push_str(&format!(
-                "; all {stored} are stored and published, and listed in source.images"
-            ));
+        let first_output_path = sources
+            .first()
+            .and_then(|entry| entry.get("outputPath"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                media_entries
+                    .first()
+                    .and_then(|entry| entry.get("outputPath"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or_default()
+            .to_owned();
+        // `image` and `source.outputPath` keep naming the first image when one
+        // exists; video/audio-only results name the first media output instead.
+        // `source.media` lists every stored output including images.
+        let (first_filename, first_subfolder, first_stored_path) =
+            if let Some(source) = sources.first() {
+                (
+                    source.get("filename").cloned().unwrap_or(Value::Null),
+                    source.get("subfolder").cloned().unwrap_or(Value::Null),
+                    source.get("storedPath").cloned().unwrap_or(Value::Null),
+                )
+            } else if let Some(media) = media_entries.first() {
+                (
+                    media.get("filename").cloned().unwrap_or(Value::Null),
+                    media.get("subfolder").cloned().unwrap_or(Value::Null),
+                    Value::Null,
+                )
+            } else {
+                (Value::Null, Value::Null, Value::Null)
+            };
+        let summary = if image_only {
+            let mut summary = format!(
+                "Ran ComfyUI workflow {prompt_id}; produced {stored} image(s) at {first_output_path}"
+            );
+            if stored > 1 {
+                summary.push_str(&format!(
+                    "; all {stored} are stored and published, and listed in source.images"
+                ));
+            } else {
+                summary.push('.');
+            }
+            if stored > attachments.len() {
+                summary.push_str(&format!(
+                    " The first {} are attached to this result; the rest are named in source.images.",
+                    attachments.len()
+                ));
+            }
+            if omitted > 0 {
+                summary.push_str(&format!(
+                    " {omitted} further image(s) were not stored because one call keeps at most {MAXIMUM_WORKFLOW_MEDIA}."
+                ));
+            }
+            summary
         } else {
-            summary.push('.');
-        }
-        if stored > attachments.len() {
-            summary.push_str(&format!(
-                " The first {} are attached to this result; the rest are named in source.images.",
-                attachments.len()
-            ));
-        }
-        if omitted > 0 {
-            summary.push_str(&format!(
-                " {omitted} further image(s) were not stored because one call keeps at most {MAXIMUM_WORKFLOW_IMAGES}."
-            ));
-        }
+            let image_count = media_entries
+                .iter()
+                .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("image"))
+                .count();
+            let video_count = media_entries
+                .iter()
+                .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("video"))
+                .count();
+            let audio_count = media_entries
+                .iter()
+                .filter(|entry| entry.get("kind").and_then(Value::as_str) == Some("audio"))
+                .count();
+            let mut summary = format!(
+                "Ran ComfyUI workflow {prompt_id}; produced {stored} media output(s) ({image_count} image(s), {video_count} video(s), {audio_count} audio(s)) at {first_output_path}"
+            );
+            if stored > 1 {
+                summary.push_str("; all are stored and published, and listed in source.media");
+            } else {
+                summary.push('.');
+            }
+            if omitted > 0 {
+                summary.push_str(&format!(
+                    " {omitted} further output(s) were not stored because one call keeps at most {MAXIMUM_WORKFLOW_MEDIA}."
+                ));
+            }
+            summary
+        };
         let mut source = json!({
             "endpoint": endpoint,
             "workflowPath": workflow_path,
             "promptId": prompt_id,
-            "imageCount": stored,
+            "imageCount": stored_images,
             "attachedCount": attachments.len(),
             "images": sources,
-            "filename": first["filename"].clone(),
-            "subfolder": first["subfolder"].clone(),
-            "outputPath": first["outputPath"].clone(),
-            "storedPath": first["storedPath"].clone(),
+            "media": media_entries,
+            "mediaCount": stored,
+            "filename": first_filename,
+            "subfolder": first_subfolder,
+            "outputPath": first_output_path,
+            "storedPath": first_stored_path,
         });
         if omitted > 0 {
             if let Some(object) = source.as_object_mut() {
@@ -207,18 +354,23 @@ impl FileToolDispatcherV1 {
         }
         let first_image = attachments.first().cloned().unwrap_or(Value::Null);
         Ok((
-            json!({ "image": first_image, "images": attachments, "source": source }),
+            json!({
+                "image": first_image,
+                "images": attachments,
+                "media": source["media"].clone(),
+                "source": source,
+            }),
             summary,
         ))
     }
 
-    /// Runs one read-only ComfyUI authoring helper.
+    /// Runs one read-only ComfyUI helper.
     ///
     /// # Errors
     ///
     /// Returns a human-readable reason when the endpoint is unusable, the
-    /// server refuses the catalog read, or the requested workflow id is not one
-    /// of the tools frozen with the Chat.
+    /// server refuses the catalog read or memory release, or the requested
+    /// workflow id is not one of the tools frozen with the Chat.
     pub(super) fn run_comfyui_authoring(
         &self,
         capability_id: &str,
@@ -263,6 +415,31 @@ impl FileToolDispatcherV1 {
                         "nodes": nodes,
                     }),
                     format!("Returned {matched} matching node type(s); at most {limit} shown."),
+                ))
+            }
+            crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID => {
+                let unload_models = arguments
+                    .get("unload_models")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let free_memory = arguments
+                    .get("free_memory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let client = aworkit_capability_host::ComfyUiClient::new(endpoint)
+                    .map_err(|error| format!("The ComfyUI endpoint is unusable: {error}"))?;
+                client
+                    .free_memory(unload_models, free_memory)
+                    .map_err(|error| format!("Could not free ComfyUI memory: {error}"))?;
+                Ok((
+                    json!({
+                        "endpoint": endpoint,
+                        "unloadModels": unload_models,
+                        "freeMemory": free_memory,
+                    }),
+                    format!(
+                        "Released ComfyUI memory (unload models: {unload_models}, free memory: {free_memory})."
+                    ),
                 ))
             }
             crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID => {
@@ -367,6 +544,21 @@ fn workflow_tool_catalogue(workflows: &BTreeMap<String, String>, tools: &[Value]
         .collect()
 }
 
+/// Waits for one prompt under the workflow's frozen timeout and reports that
+/// exact bound if the wait expires.
+fn wait_for_comfyui_history(
+    client: &aworkit_capability_host::ComfyUiClient,
+    prompt_id: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let seconds = timeout.as_secs();
+    client
+        .wait_for_history(prompt_id, timeout)
+        .map_err(|error| {
+            format!("ComfyUI did not finish prompt {prompt_id} within {seconds}s: {error}")
+        })
+}
+
 /// Reads one API workflow JSON under the same 2 MiB bound execution uses.
 fn read_bounded_workflow(path: &Path) -> Result<Value, String> {
     let metadata = std::fs::metadata(path)
@@ -380,101 +572,9 @@ fn read_bounded_workflow(path: &Path) -> Result<Value, String> {
         .map_err(|error| format!("The ComfyUI workflow is not valid JSON: {error}"))
 }
 
-/// Every image a ComfyUI history entry produced, in the order ComfyUI reports.
-///
-/// A saved `output` is preferred over a `temp` preview, because a preview is
-/// regenerated and may not exist once the prompt settles; when the entry
-/// carries only previews they are returned as the fallback. Node order is not
-/// meaningful to ComfyUI, so the output nodes' own order is preserved and a
-/// filename repeated across nodes is reported once. An entry without an image
-/// returns an empty list instead of inventing a filename.
-#[must_use]
-fn output_images(entry: &Value) -> Vec<(String, String, String)> {
-    let Some(outputs) = entry.get("outputs").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut saved = Vec::new();
-    let mut previews = Vec::new();
-    let mut seen = BTreeSet::new();
-    for output in outputs.values() {
-        let Some(images) = output.get("images").and_then(Value::as_array) else {
-            continue;
-        };
-        for image in images {
-            let Some(filename) = image.get("filename").and_then(Value::as_str) else {
-                continue;
-            };
-            let subfolder = image
-                .get("subfolder")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let kind = image
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("output")
-                .to_owned();
-            if !seen.insert((subfolder.clone(), filename.to_owned())) {
-                continue;
-            }
-            let candidate = (filename.to_owned(), subfolder, kind.clone());
-            if kind == "output" {
-                saved.push(candidate);
-            } else {
-                previews.push(candidate);
-            }
-        }
-    }
-    if saved.is_empty() { previews } else { saved }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_saved_image_is_reported_in_the_order_comfyui_lists_it() {
-        // A batch run saves two files from one node; both belong to the result.
-        let entry = json!({
-            "outputs": {
-                "9": {"images": [
-                    {"filename": "krea_00001_.png", "subfolder": "", "type": "output"},
-                    {"filename": "krea_00002_.png", "subfolder": "", "type": "output"}
-                ]},
-                "12": {"images": [{"filename": "other.png", "subfolder": "sub", "type": "temp"}]},
-            }
-        });
-        let images = output_images(&entry);
-        assert_eq!(
-            images,
-            vec![
-                ("krea_00001_.png".into(), String::new(), "output".into()),
-                ("krea_00002_.png".into(), String::new(), "output".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_preview_only_entry_falls_back_to_the_temp_image_and_repeats_are_collapsed() {
-        let entry = json!({
-            "outputs": {
-                "9": {"images": [{"filename": "preview.png", "subfolder": "", "type": "temp"}]},
-                "10": {"images": [{"filename": "preview.png", "subfolder": "", "type": "temp"}]},
-            }
-        });
-        assert_eq!(
-            output_images(&entry),
-            vec![("preview.png".into(), String::new(), "temp".into())]
-        );
-    }
-
-    #[test]
-    fn an_entry_without_images_or_a_filename_reports_nothing() {
-        assert!(output_images(&json!({"outputs": {}})).is_empty());
-        assert!(output_images(&json!({"outputs": {"9": {"text": []}}})).is_empty());
-        assert!(output_images(&json!({"outputs": {"9": {"images": [{}]}}})).is_empty());
-        assert!(output_images(&json!({})).is_empty());
-    }
 
     #[test]
     fn the_reader_lists_the_frozen_catalogue_and_falls_back_to_the_id_table() {
@@ -536,5 +636,31 @@ mod tests {
         .unwrap();
         let graph = read_bounded_workflow(&good).unwrap();
         assert_eq!(graph["6"]["class_type"], json!("CLIPTextEncode"));
+    }
+
+    #[test]
+    fn a_wait_failure_reports_the_configured_bound_rather_than_a_hardcoded_one() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0_u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut buffer);
+                let body = "{}";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+            }
+        });
+        let client =
+            aworkit_capability_host::ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        let error = wait_for_comfyui_history(&client, "pending", Duration::ZERO).unwrap_err();
+        assert!(
+            error.starts_with("ComfyUI did not finish prompt pending within 0s:"),
+            "{error}"
+        );
+        server.join().unwrap();
     }
 }

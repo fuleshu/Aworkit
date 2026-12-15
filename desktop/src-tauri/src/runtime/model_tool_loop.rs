@@ -22,6 +22,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::{
+    output_contract::{JsonSchemaContractV1, MAXIMUM_CONTRACT_REPAIR_ATTEMPTS},
     repeat_tool_reminder::RepeatToolReminderStateV1,
     tool_loop::{ToolApprovalChallengeV1, WorkflowToolActivityV1},
 };
@@ -300,6 +301,9 @@ pub(crate) trait ModelToolInvocationPortV1 {
         cancellation: &CancellationToken,
         _trigger: super::compaction::Trigger,
     ) -> Result<super::compaction::Preparation, String> {
+        if agent.is_some_and(|agent| agent.fresh_context) {
+            return Ok(super::compaction::Preparation::default());
+        }
         self.revise_model_context(request)?;
         if let Some(agent) = agent {
             self.prepare_automatic_context(outer, through, agent, request, cancellation)?;
@@ -454,6 +458,9 @@ pub(crate) struct ModelToolLoopPendingV1 {
     pub repeat_tool_reminder: RepeatToolReminderStateV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_runtime_notice: Option<String>,
+    /// Validation-repair attempts already spent on the declared output contract.
+    #[serde(default)]
+    pub contract_repairs: u32,
 }
 
 impl ModelToolLoopPendingV1 {
@@ -489,6 +496,9 @@ pub(crate) struct AgentContextV1 {
     /// The Agent node's compaction overlay. Absent on a Chat-level context and
     /// on delegated child scopes, which keep the frozen Chat policy.
     pub compaction: Option<crate::runtime::compaction::Overlay>,
+    /// When true the node runs with isolated context: no Chat transcript,
+    /// project context, steering, ambient images or automatic context plugins.
+    pub fresh_context: bool,
 }
 
 pub(crate) struct ModelToolLoopRequestV1<'a> {
@@ -512,6 +522,9 @@ pub(crate) struct ModelToolLoopRequestV1<'a> {
     pub maximum_output_bytes: usize,
     pub maximum_tool_output_bytes: usize,
     pub maximum_timeout_recoveries: u32,
+    /// Author-declared final-answer contract for an Agent node. `None` keeps the
+    /// ordinary plain-text final answer behavior unchanged.
+    pub output_contract: Option<JsonSchemaContractV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -549,6 +562,10 @@ pub(crate) enum ModelToolLoopErrorV1 {
     ToolAuthority(String),
     #[error("Agent model/tool budget is exhausted: {0}")]
     Budget(&'static str),
+    /// The workflow author's declared final-answer contract was not satisfied
+    /// after the bounded repair attempts.
+    #[error("{0}")]
+    OutputContract(String),
 }
 
 impl ModelToolLoopFailureV1 {
@@ -628,6 +645,11 @@ fn run_model_tool_loop_v1(
     let mut attempted_model_turns = 0_u32;
     let mut settled_tool_calls = 0_u32;
     let mut timeout_recoveries = 0_u32;
+    let mut contract_repairs = 0_u32;
+    let fresh = request
+        .agent_context
+        .as_ref()
+        .is_some_and(|agent| agent.fresh_context);
     let mut repeat_tool_reminder = RepeatToolReminderStateV1::default();
     let mut pending_runtime_notice = None;
     let mut job_completion = job_completion::CompletionGuard::default();
@@ -671,7 +693,7 @@ fn run_model_tool_loop_v1(
         cache.add(turn_output.cache);
 
         if turn_output.calls.is_empty() {
-            if job_completion.defer(
+            if !fresh && job_completion.defer(
                 authority,
                 request.outer_invocation_id,
                 turn,
@@ -701,18 +723,58 @@ fn run_model_tool_loop_v1(
                 turn = turn.saturating_add(1);
                 continue;
             }
-            return Ok(ModelToolLoopOutcomeV1 {
-                assistant_text,
-                input_tokens,
-                output_tokens,
-                cached_input_tokens: cache.cached_input_tokens,
-                cache_miss_input_tokens: cache.cache_miss_input_tokens,
-                attempted_model_turns,
-                settled_tool_calls,
-                timeout_recoveries,
-                exchanges,
-                activities,
-            });
+            match check_output_contract(&request, &assistant_text, &mut contract_repairs) {
+                OutputContractCheck::Valid => {
+                    return Ok(ModelToolLoopOutcomeV1 {
+                        assistant_text,
+                        input_tokens,
+                        output_tokens,
+                        cached_input_tokens: cache.cached_input_tokens,
+                        cache_miss_input_tokens: cache.cache_miss_input_tokens,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        timeout_recoveries,
+                        exchanges,
+                        activities,
+                    });
+                }
+                OutputContractCheck::Repair(notice) => {
+                    let exchange = ModelToolExchangeV1 {
+                        assistant_content: turn_output.assistant_content,
+                        results: Vec::new(),
+                    };
+                    authority
+                        .commit_exchange(request.outer_invocation_id, turn, &exchange)
+                        .map_err(|error| {
+                            failure(
+                                ModelToolLoopErrorV1::ToolAuthority(error),
+                                input_tokens,
+                                output_tokens,
+                                cache,
+                                attempted_model_turns,
+                                settled_tool_calls,
+                                &exchanges,
+                                &activities,
+                            )
+                        })?;
+                    exchanges.push(exchange);
+                    append_runtime_notices(&mut pending_runtime_notice, vec![notice]);
+                    turn = turn.saturating_add(1);
+                    continue;
+                }
+                OutputContractCheck::Exhausted(message) => {
+                    return Err(failure(
+                        ModelToolLoopErrorV1::OutputContract(message),
+                        input_tokens,
+                        output_tokens,
+                        cache,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        &exchanges,
+                        &activities,
+                    ));
+                }
+            }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
         job_completion.progressed();
@@ -821,6 +883,32 @@ fn failure(
     }
 }
 
+enum OutputContractCheck {
+    Valid,
+    Repair(String),
+    Exhausted(String),
+}
+
+/// Validate a declared Agent final answer. An invalid answer earns a bounded
+/// repair notice naming the contract and concrete validation errors.
+fn check_output_contract(
+    request: &ModelToolLoopRequestV1<'_>,
+    assistant_text: &str,
+    contract_repairs: &mut u32,
+) -> OutputContractCheck {
+    let Some(contract) = request.output_contract.as_ref() else {
+        return OutputContractCheck::Valid;
+    };
+    match contract.parse_output(assistant_text) {
+        Ok(_) => OutputContractCheck::Valid,
+        Err(error) if *contract_repairs < MAXIMUM_CONTRACT_REPAIR_ATTEMPTS => {
+            *contract_repairs = contract_repairs.saturating_add(1);
+            OutputContractCheck::Repair(contract.repair_notice(&error))
+        }
+        Err(error) => OutputContractCheck::Exhausted(contract.exhausted_message(&error)),
+    }
+}
+
 fn validate_limits(request: &ModelToolLoopRequestV1<'_>) -> Result<(), ModelToolLoopErrorV1> {
     let automatic_child = request.agent_context.as_ref().is_some_and(|agent| {
         agent.child.is_some()
@@ -856,61 +944,78 @@ fn execute_tool_turn_with_timeout_recovery(
     output_tokens: &mut u64,
 ) -> Result<ModelToolDispatchEvidenceV1, ModelToolLoopErrorV1> {
     let mut retry_notice = runtime_notice;
+    let fresh = request
+        .agent_context
+        .as_ref()
+        .is_some_and(|agent| agent.fresh_context);
     // Context assembly and the job inventory are reports, not gates: a failure
     // here becomes a model-visible notice and the frozen request still dispatches.
-    let context_messages = match authority.prepare_context(
-        request.outer_invocation_id,
-        through,
-        &request.definitions,
-        cancellation,
-    ) {
-        Ok(messages) => messages,
-        Err(error) => {
-            append_runtime_notices(
-                &mut retry_notice,
-                vec![format!(
-                    "Aworkit context notice: this turn's instruction context could not be prepared \
-                     ({error}). Continue with the context already in this conversation."
-                )],
-            );
-            Vec::new()
+    // A fresh-context node overrides this entirely: no skill catalog, goal or
+    // automatic context is injected into its isolated prompt.
+    let context_messages = if fresh {
+        Vec::new()
+    } else {
+        match authority.prepare_context(
+            request.outer_invocation_id,
+            through,
+            &request.definitions,
+            cancellation,
+        ) {
+            Ok(messages) => messages,
+            Err(error) => {
+                append_runtime_notices(
+                    &mut retry_notice,
+                    vec![format!(
+                        "Aworkit context notice: this turn's instruction context could not be prepared \
+                         ({error}). Continue with the context already in this conversation."
+                    )],
+                );
+                Vec::new()
+            }
         }
     };
-    match authority.outstanding_jobs() {
-        Ok(Some(jobs)) => append_runtime_notices(
-            &mut retry_notice,
-            vec![format!(
-                "Current shell jobs (other work may continue while they run): {jobs}"
-            )],
-        ),
-        Ok(None) => {}
-        Err(error) => append_runtime_notices(
-            &mut retry_notice,
-            vec![format!(
-                "Aworkit job notice: the background-job inventory could not be read ({error}). Do \
-                 not assume there is no background work; call job_list if it matters."
-            )],
-        ),
+    if !fresh {
+        match authority.outstanding_jobs() {
+            Ok(Some(jobs)) => append_runtime_notices(
+                &mut retry_notice,
+                vec![format!(
+                    "Current shell jobs (other work may continue while they run): {jobs}"
+                )],
+            ),
+            Ok(None) => {}
+            Err(error) => append_runtime_notices(
+                &mut retry_notice,
+                vec![format!(
+                    "Aworkit job notice: the background-job inventory could not be read ({error}). Do \
+                     not assume there is no background work; call job_list if it matters."
+                )],
+            ),
+        }
     }
     if let Some(reason) = recovery.tools_withheld_reason {
-        append_runtime_notices(&mut retry_notice, vec![malformed_call_final_notice(reason)]);
+        append_runtime_notices(
+            &mut retry_notice,
+            vec![malformed_call_final_notice(reason)],
+        );
     }
     // A delegated child's terminal status is a tool result the delegating model
     // has not seen yet. The report was committed as an event when it was
     // produced, so a restart re-delivers it instead of replaying the child.
-    match authority.pending_delegation_reports() {
-        Ok(Some(reports)) => append_runtime_notices(
-            &mut retry_notice,
-            vec![format!("Aworkit delegation notice: {reports}")],
-        ),
-        Ok(None) => {}
-        Err(error) => append_runtime_notices(
-            &mut retry_notice,
-            vec![format!(
-                "Aworkit delegation notice: the delegated-child report could not be read \
-                 ({error}). Call list_subagents if it matters."
-            )],
-        ),
+    if !fresh {
+        match authority.pending_delegation_reports() {
+            Ok(Some(reports)) => append_runtime_notices(
+                &mut retry_notice,
+                vec![format!("Aworkit delegation notice: {reports}")],
+            ),
+            Ok(None) => {}
+            Err(error) => append_runtime_notices(
+                &mut retry_notice,
+                vec![format!(
+                    "Aworkit delegation notice: the delegated-child report could not be read \
+                     ({error}). Call list_subagents if it matters."
+                )],
+            ),
+        }
     }
     // A spend or quota limit is a fact about the account. Once any pass or child
     // observed it, nothing in this Chat may dispatch into the same wall again.
@@ -922,12 +1027,18 @@ fn execute_tool_turn_with_timeout_recovery(
         .into());
     }
     let mut provider_request = ModelToolRequestV1 {
-        context_messages: request
-            .initial_context
-            .iter()
-            .cloned()
-            .chain(context_messages)
-            .collect(),
+        context_messages: if fresh {
+            // Fresh context ignores any pre-positioned context so a caller
+            // cannot leak Chat or project context into the isolated node.
+            Vec::new()
+        } else {
+            request
+                .initial_context
+                .iter()
+                .cloned()
+                .chain(context_messages)
+                .collect()
+        },
         input: request.input.clone(),
         parameters: request.parameters.clone(),
         tools: request.definitions.clone(),
@@ -960,11 +1071,16 @@ fn execute_tool_turn_with_timeout_recovery(
     if let Some(error) = &preparation.provider_error {
         report_provider_failure(recovery, error, &mut provider_request);
     }
-    if let Some(error) = preparation.error {
+    if !fresh && let Some(error) = preparation.error {
         report_context_condition(&mut provider_request, &error);
     }
     bound_request_notices(&mut provider_request);
-    if preparation.durable {
+    if fresh {
+        // Fresh context keeps only the caller's isolated input and the node's
+        // own exchanges; no automatic context or restored history is admitted.
+        provider_request.context_messages.clear();
+        provider_request.exchanges = exchanges.clone();
+    } else if preparation.durable {
         *exchanges = provider_request.exchanges.clone();
     }
     // The delegating Agent publishes the exact prefix its tools can fork from.
@@ -1305,6 +1421,11 @@ fn run_model_tool_loop_approval_v1(
     let mut attempted_model_turns = 0_u32;
     let mut settled_tool_calls = 0_u32;
     let mut timeout_recoveries = 0_u32;
+    let mut contract_repairs = 0_u32;
+    let fresh = request
+        .agent_context
+        .as_ref()
+        .is_some_and(|agent| agent.fresh_context);
     let mut repeat_tool_reminder = RepeatToolReminderStateV1::default();
     let mut pending_runtime_notice = None;
     let mut job_completion = job_completion::CompletionGuard::default();
@@ -1347,7 +1468,7 @@ fn run_model_tool_loop_approval_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if job_completion.defer(
+            if !fresh && job_completion.defer(
                 authority,
                 request.outer_invocation_id,
                 turn,
@@ -1377,18 +1498,58 @@ fn run_model_tool_loop_approval_v1(
                 turn = turn.saturating_add(1);
                 continue;
             }
-            return Ok(ModelToolLoopRunV1::Completed(ModelToolLoopOutcomeV1 {
-                assistant_text,
-                input_tokens,
-                output_tokens,
-                cached_input_tokens: cache.cached_input_tokens,
-                cache_miss_input_tokens: cache.cache_miss_input_tokens,
-                attempted_model_turns,
-                settled_tool_calls,
-                timeout_recoveries,
-                exchanges,
-                activities,
-            }));
+            match check_output_contract(&request, &assistant_text, &mut contract_repairs) {
+                OutputContractCheck::Valid => {
+                    return Ok(ModelToolLoopRunV1::Completed(ModelToolLoopOutcomeV1 {
+                        assistant_text,
+                        input_tokens,
+                        output_tokens,
+                        cached_input_tokens: cache.cached_input_tokens,
+                        cache_miss_input_tokens: cache.cache_miss_input_tokens,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        timeout_recoveries,
+                        exchanges,
+                        activities,
+                    }));
+                }
+                OutputContractCheck::Repair(notice) => {
+                    let exchange = ModelToolExchangeV1 {
+                        assistant_content: turn_output.assistant_content,
+                        results: Vec::new(),
+                    };
+                    authority
+                        .commit_exchange(request.outer_invocation_id, turn, &exchange)
+                        .map_err(|error| {
+                            failure(
+                                ModelToolLoopErrorV1::ToolAuthority(error),
+                                input_tokens,
+                                output_tokens,
+                                cache,
+                                attempted_model_turns,
+                                settled_tool_calls,
+                                &exchanges,
+                                &activities,
+                            )
+                        })?;
+                    exchanges.push(exchange);
+                    append_runtime_notices(&mut pending_runtime_notice, vec![notice]);
+                    turn = turn.saturating_add(1);
+                    continue;
+                }
+                OutputContractCheck::Exhausted(message) => {
+                    return Err(failure(
+                        ModelToolLoopErrorV1::OutputContract(message),
+                        input_tokens,
+                        output_tokens,
+                        cache,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        &exchanges,
+                        &activities,
+                    ));
+                }
+            }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
         job_completion.progressed();
@@ -1455,6 +1616,7 @@ fn run_model_tool_loop_approval_v1(
                         timeout_recoveries,
                         repeat_tool_reminder,
                         pending_runtime_notice,
+                        contract_repairs,
                     });
                 }
             }
@@ -1555,6 +1717,11 @@ fn run_model_tool_loop_resume_v1(
     let mut attempted_model_turns = pending.attempted_model_turns;
     let mut settled_tool_calls = pending.settled_tool_calls;
     let mut timeout_recoveries = pending.timeout_recoveries;
+    let mut contract_repairs = pending.contract_repairs;
+    let fresh = request
+        .agent_context
+        .as_ref()
+        .is_some_and(|agent| agent.fresh_context);
     let mut repeat_tool_reminder = pending.repeat_tool_reminder;
     let mut pending_runtime_notice = pending.pending_runtime_notice;
     let mut job_completion = job_completion::CompletionGuard::default();
@@ -1595,7 +1762,7 @@ fn run_model_tool_loop_resume_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if job_completion.defer(
+            if !fresh && job_completion.defer(
                 authority,
                 request.outer_invocation_id,
                 turn,
@@ -1625,18 +1792,58 @@ fn run_model_tool_loop_resume_v1(
                 turn = turn.saturating_add(1);
                 continue;
             }
-            return Ok(ModelToolLoopRunV1::Completed(ModelToolLoopOutcomeV1 {
-                assistant_text,
-                input_tokens,
-                output_tokens,
-                cached_input_tokens: cache.cached_input_tokens,
-                cache_miss_input_tokens: cache.cache_miss_input_tokens,
-                attempted_model_turns,
-                settled_tool_calls,
-                timeout_recoveries,
-                exchanges,
-                activities,
-            }));
+            match check_output_contract(&request, &assistant_text, &mut contract_repairs) {
+                OutputContractCheck::Valid => {
+                    return Ok(ModelToolLoopRunV1::Completed(ModelToolLoopOutcomeV1 {
+                        assistant_text,
+                        input_tokens,
+                        output_tokens,
+                        cached_input_tokens: cache.cached_input_tokens,
+                        cache_miss_input_tokens: cache.cache_miss_input_tokens,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        timeout_recoveries,
+                        exchanges,
+                        activities,
+                    }));
+                }
+                OutputContractCheck::Repair(notice) => {
+                    let exchange = ModelToolExchangeV1 {
+                        assistant_content: turn_output.assistant_content,
+                        results: Vec::new(),
+                    };
+                    authority
+                        .commit_exchange(request.outer_invocation_id, turn, &exchange)
+                        .map_err(|error| {
+                            failure(
+                                ModelToolLoopErrorV1::ToolAuthority(error),
+                                input_tokens,
+                                output_tokens,
+                                cache,
+                                attempted_model_turns,
+                                settled_tool_calls,
+                                &exchanges,
+                                &activities,
+                            )
+                        })?;
+                    exchanges.push(exchange);
+                    append_runtime_notices(&mut pending_runtime_notice, vec![notice]);
+                    turn = turn.saturating_add(1);
+                    continue;
+                }
+                OutputContractCheck::Exhausted(message) => {
+                    return Err(failure(
+                        ModelToolLoopErrorV1::OutputContract(message),
+                        input_tokens,
+                        output_tokens,
+                        cache,
+                        attempted_model_turns,
+                        settled_tool_calls,
+                        &exchanges,
+                        &activities,
+                    ));
+                }
+            }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
         job_completion.progressed();
@@ -1703,6 +1910,7 @@ fn run_model_tool_loop_resume_v1(
                         timeout_recoveries,
                         repeat_tool_reminder,
                         pending_runtime_notice,
+                        contract_repairs,
                     });
                 }
             }

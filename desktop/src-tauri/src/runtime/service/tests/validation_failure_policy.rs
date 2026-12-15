@@ -28,6 +28,7 @@ fn comfyui_workflow_binding(runtime: &mut DesktopRuntime) -> String {
         workflow_path: "D:/workflows/krea.json".into(),
         enabled: true,
         parameters: Vec::new(),
+        timeout_seconds: None,
     });
     runtime
         .settings_v2_commit(SettingsV2CommitInput {

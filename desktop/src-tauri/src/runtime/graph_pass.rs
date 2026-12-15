@@ -81,6 +81,7 @@ fn agent_context(node: &CompiledGraphNodeV1) -> AgentContextV1 {
             .collect(),
         child: None,
         compaction: super::compaction::Overlay::from_node_configuration(&node.configuration),
+        fresh_context: context::fresh_context(node),
     }
 }
 
@@ -1299,25 +1300,44 @@ impl<'a> PassMachine<'a> {
                     .any(|binding| binding.is_callable()),
             self.active_iteration(),
         );
-        let messages = context::agent_messages(
-            node,
-            &self.conversation,
-            self.tool_authority.project_context(),
-        );
-        let mut initial_context =
-            context::agent_turn_context(value_text(&self.incoming_agent_context(&node.id)));
-        if self.steered_node.as_deref() == Some(node.id.as_str())
-            && let Some(reason) = self.stopped_agent_malformed_call.take()
-        {
-            initial_context.push(aworkit_capability_host::ModelToolContextV1 {
-                role: Some("user".into()),
-                content: format!(
-                    "Aworkit record from the previous stopped response. The provider returned a \
-                     malformed tool call ({reason}). No tools from the rejected response ran."
-                ),
-                ..Default::default()
-            });
-        }
+        let contract =
+            crate::runtime::output_contract::agent_contract_from_configuration(
+                node.configuration.get("outputContract"),
+            )
+            .map_err(|error| {
+                format!(
+                    "agent node '{}' has an invalid outputContract: {error}",
+                    node.id
+                )
+            })?;
+        let fresh = context::fresh_context(node);
+        let (messages, initial_context) = if fresh {
+            (
+                context::fresh_agent_messages(node, &self.incoming_value(&node.id)),
+                Vec::new(),
+            )
+        } else {
+            let messages = context::agent_messages(
+                node,
+                &self.conversation,
+                self.tool_authority.project_context(),
+            );
+            let mut initial_context =
+                context::agent_turn_context(value_text(&self.incoming_agent_context(&node.id)));
+            if self.steered_node.as_deref() == Some(node.id.as_str())
+                && let Some(reason) = self.stopped_agent_malformed_call.take()
+            {
+                initial_context.push(aworkit_capability_host::ModelToolContextV1 {
+                    role: Some("user".into()),
+                    content: format!(
+                        "Aworkit record from the previous stopped response. The provider returned a \
+                         malformed tool call ({reason}). No tools from the rejected response ran."
+                    ),
+                    ..Default::default()
+                });
+            }
+            (messages, initial_context)
+        };
         let context = json!({"messages": messages});
         let definitions = node
             .tool_bindings
@@ -1341,6 +1361,7 @@ impl<'a> PassMachine<'a> {
             let agent = agent_context(node);
             let mut retry_notice: Option<String> = None;
             let mut empty_turns = 0_u32;
+            let mut repairs_used: u32 = 0;
             loop {
                 let turn = match self.execute_text_turn(
                     &outer,
@@ -1352,6 +1373,7 @@ impl<'a> PassMachine<'a> {
                     Some(&agent),
                     &initial_context,
                     retry_notice.as_deref(),
+                    fresh,
                     cancellation,
                 ) {
                     Ok(evidence) => project_model_events(&evidence.events),
@@ -1363,6 +1385,26 @@ impl<'a> PassMachine<'a> {
                 self.output_units = self.output_units.saturating_add(turn.output_tokens);
                 self.cache_units.add(turn.cache);
                 if !turn.assistant_text.trim().is_empty() {
+                    if let Some(contract) = &contract {
+                        match contract.parse_output(turn.assistant_text.trim()) {
+                            Ok(value) => return Ok(value),
+                            Err(error)
+                                if repairs_used
+                                    < crate::runtime::output_contract::MAXIMUM_CONTRACT_REPAIR_ATTEMPTS =>
+                            {
+                                repairs_used = repairs_used.saturating_add(1);
+                                retry_notice = Some(contract.repair_notice(&error));
+                                continue;
+                            }
+                            Err(error) => {
+                                return Err(format!(
+                                    "agent node '{}' {}",
+                                    node.id,
+                                    contract.exhausted_message(&error)
+                                ));
+                            }
+                        }
+                    }
                     return Ok(Value::String(turn.assistant_text));
                 }
                 empty_turns = empty_turns.saturating_add(1);
@@ -1394,6 +1436,7 @@ impl<'a> PassMachine<'a> {
                     .budget
                     .maximum_timeout_recoveries
                     .saturating_sub(self.timeout_recoveries),
+                output_contract: contract.clone(),
             },
             self.tool_authority,
             cancellation,
@@ -1413,7 +1456,18 @@ impl<'a> PassMachine<'a> {
                     .saturating_add(completed.timeout_recoveries);
                 self.exchanges.extend(completed.exchanges);
                 self.tool_activity.extend(completed.activities);
-                Ok(Value::String(completed.assistant_text))
+                match &contract {
+                    Some(contract) => contract
+                        .parse_output(&completed.assistant_text)
+                        .map_err(|error| {
+                            format!(
+                                "agent node '{}' {}",
+                                node.id,
+                                contract.violation_message(&error)
+                            )
+                        }),
+                    None => Ok(Value::String(completed.assistant_text)),
+                }
             }
             Ok(ModelToolLoopRunV1::Suspended { challenge, pending }) => {
                 self.timeout_recoveries = self
@@ -1461,6 +1515,7 @@ impl<'a> PassMachine<'a> {
         agent: Option<&AgentContextV1>,
         initial_context: &[aworkit_capability_host::ModelToolContextV1],
         retry_notice: Option<&str>,
+        fresh_context: bool,
         cancellation: &CancellationToken,
     ) -> Result<ModelDispatchEvidenceV1, ProviderError> {
         let mut context = super::context_inspection::ContextDocument::from_input(&request.input)
@@ -1469,22 +1524,28 @@ impl<'a> PassMachine<'a> {
         context.context_messages.extend_from_slice(initial_context);
         context.parameters = request.parameters.clone();
         context.retry_notice = retry_notice.map(str::to_owned);
-        let preparation = match self.tool_authority.manage_model_context(
-            self.gateway,
-            plan,
-            context_outer,
-            0,
-            agent,
-            &mut context,
-            cancellation,
-            super::compaction::Trigger::Pressure,
-        ) {
-            Ok(preparation) => preparation,
-            Err(error) => {
-                // Context preparation owns no termination: report it and send the
-                // frozen request as it stands.
-                append_context_condition(&mut context.retry_notice, &error);
-                super::compaction::Preparation::default()
+        let preparation = if fresh_context {
+            // A fresh-context node never restores Chat context, project context,
+            // saved edits or automatic instructions.
+            super::compaction::Preparation::default()
+        } else {
+            match self.tool_authority.manage_model_context(
+                self.gateway,
+                plan,
+                context_outer,
+                0,
+                agent,
+                &mut context,
+                cancellation,
+                super::compaction::Trigger::Pressure,
+            ) {
+                Ok(preparation) => preparation,
+                Err(error) => {
+                    // Context preparation owns no termination: report it and send the
+                    // frozen request as it stands.
+                    append_context_condition(&mut context.retry_notice, &error);
+                    super::compaction::Preparation::default()
+                }
             }
         };
         self.input_units = self.input_units.saturating_add(preparation.input_tokens);
@@ -1536,8 +1597,10 @@ impl<'a> PassMachine<'a> {
                     .push(json!({"role":"user","content":notice}));
             }
             request.input = context.input;
-            self.tool_authority
-                .record_text_context(&request.input, &recorded_context);
+            if !fresh_context {
+                self.tool_authority
+                    .record_text_context(&request.input, &recorded_context);
+            }
             self.attempted_model_turns = self.attempted_model_turns.saturating_add(1);
             match self
                 .gateway
@@ -1547,20 +1610,27 @@ impl<'a> PassMachine<'a> {
                     if is_context_overflow(&error)
                         && overflow_retries < preparation.max_overflow_retries =>
                 {
-                    let recovery = match self.tool_authority.manage_model_context(
-                        self.gateway,
-                        plan,
-                        context_outer,
-                        0,
-                        agent,
-                        &mut recorded_context,
-                        cancellation,
-                        super::compaction::Trigger::ContextOverflow,
-                    ) {
-                        Ok(recovery) => recovery,
-                        Err(error) => {
-                            append_context_condition(&mut recorded_context.retry_notice, &error);
-                            super::compaction::Preparation::default()
+                    let recovery = if fresh_context {
+                        super::compaction::Preparation::default()
+                    } else {
+                        match self.tool_authority.manage_model_context(
+                            self.gateway,
+                            plan,
+                            context_outer,
+                            0,
+                            agent,
+                            &mut recorded_context,
+                            cancellation,
+                            super::compaction::Trigger::ContextOverflow,
+                        ) {
+                            Ok(recovery) => recovery,
+                            Err(error) => {
+                                append_context_condition(
+                                    &mut recorded_context.retry_notice,
+                                    &error,
+                                );
+                                super::compaction::Preparation::default()
+                            }
                         }
                     };
                     self.input_units = self.input_units.saturating_add(recovery.input_tokens);
@@ -1643,11 +1713,36 @@ impl<'a> PassMachine<'a> {
             self.tool_authority.legacy_context_identity(),
             self.active_iteration(),
         );
-        let messages = context::agent_messages(
-            node,
-            &self.conversation,
-            self.tool_authority.project_context(),
-        );
+        let contract =
+            match crate::runtime::output_contract::agent_contract_from_configuration(
+                node.configuration.get("outputContract"),
+            ) {
+                Ok(contract) => contract,
+                Err(error) => {
+                    return AgentResumeOutcomeV1::Failed(format!(
+                        "agent node '{}' has an invalid outputContract: {error}",
+                        node.id
+                    ));
+                }
+            };
+        let fresh = context::fresh_context(node);
+        let (messages, initial_context) = if fresh {
+            (
+                context::fresh_agent_messages(node, &self.incoming_value(&node.id)),
+                Vec::new(),
+            )
+        } else {
+            (
+                context::agent_messages(
+                    node,
+                    &self.conversation,
+                    self.tool_authority.project_context(),
+                ),
+                context::agent_turn_context(value_text(
+                    &self.incoming_agent_context(&node.id),
+                )),
+            )
+        };
         let context = json!({"messages": messages});
         let definitions = node
             .tool_bindings
@@ -1659,9 +1754,7 @@ impl<'a> PassMachine<'a> {
             agent_context: Some(agent_context(node)),
             outer_invocation_id: &outer,
             input: context,
-            initial_context: context::agent_turn_context(value_text(
-                &self.incoming_agent_context(&node.id),
-            )),
+            initial_context,
             initial_exchanges: Vec::new(),
             parameters: node_model_parameters(&node.configuration),
             definitions,
@@ -1674,6 +1767,7 @@ impl<'a> PassMachine<'a> {
                 .budget
                 .maximum_timeout_recoveries
                 .saturating_sub(self.timeout_recoveries),
+            output_contract: contract.clone(),
         };
         match resume_model_tool_loop_v1(
             self.gateway,
@@ -1699,7 +1793,17 @@ impl<'a> PassMachine<'a> {
                     .saturating_add(completed.timeout_recoveries);
                 self.exchanges.extend(completed.exchanges);
                 self.tool_activity.extend(completed.activities);
-                AgentResumeOutcomeV1::Value(Value::String(completed.assistant_text))
+                match &contract {
+                    Some(contract) => match contract.parse_output(&completed.assistant_text) {
+                        Ok(value) => AgentResumeOutcomeV1::Value(value),
+                        Err(error) => AgentResumeOutcomeV1::Failed(format!(
+                            "agent node '{}' {}",
+                            node.id,
+                            contract.violation_message(&error)
+                        )),
+                    },
+                    None => AgentResumeOutcomeV1::Value(Value::String(completed.assistant_text)),
+                }
             }
             Ok(ModelToolLoopRunV1::Suspended { challenge, pending }) => {
                 self.timeout_recoveries = self
@@ -2253,6 +2357,13 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn evaluate_predicate(predicate: &Value, input: &Value) -> Result<bool, String> {
+    evaluate_predicate_at(predicate, input, 0)
+}
+
+fn evaluate_predicate_at(predicate: &Value, input: &Value, depth: u32) -> Result<bool, String> {
+    if depth > 4 {
+        return Err("predicate nesting exceeds 4 levels".to_owned());
+    }
     let object = predicate
         .as_object()
         .ok_or_else(|| "predicate must be an object".to_owned())?;
@@ -2269,7 +2380,7 @@ pub(crate) fn evaluate_predicate(predicate: &Value, input: &Value) -> Result<boo
                 .ok_or_else(|| "exists predicate requires a path".to_owned())?;
             Ok(!lookup_path(input, path).is_null())
         }
-        "eq" | "neq" => {
+        "eq" | "neq" | "ne" => {
             let expected = object
                 .get("value")
                 .ok_or_else(|| format!("{kind} predicate requires a value"))?;
@@ -2281,30 +2392,118 @@ pub(crate) fn evaluate_predicate(predicate: &Value, input: &Value) -> Result<boo
             let equal = predicate_values_equal(&actual, expected);
             Ok(if kind == "eq" { equal } else { !equal })
         }
-        "and" | "or" => {
+        "gt" | "gte" | "lt" | "lte" => {
+            let path = required_predicate_path(kind, object)?;
+            let expected = object
+                .get("value")
+                .filter(|value| value.is_number())
+                .ok_or_else(|| format!("{kind} predicate value must be a number"))?;
+            let actual = lookup_path(input, path);
+            let actual = actual.as_number().ok_or_else(|| {
+                format!(
+                    "{kind} predicate requires a numeric value at path '{path}', found {}",
+                    predicate_value_kind(&actual)
+                )
+            })?;
+            let expected = expected.as_number().expect("checked numeric value");
+            let ordering = compare_predicate_numbers(actual, expected).ok_or_else(|| {
+                format!("{kind} predicate could not compare numeric values at path '{path}'")
+            })?;
+            Ok(match kind {
+                "gt" => ordering.is_gt(),
+                "gte" => ordering.is_ge(),
+                "lt" => ordering.is_lt(),
+                "lte" => ordering.is_le(),
+                _ => unreachable!("numeric predicate kind"),
+            })
+        }
+        "length_eq" | "length_gte" | "length_lte" => {
+            let path = required_predicate_path(kind, object)?;
+            let expected = object
+                .get("value")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    format!("{kind} predicate value must be a non-negative integer")
+                })?;
+            let actual = lookup_path(input, path);
+            let actual = actual.as_array().ok_or_else(|| {
+                format!(
+                    "{kind} predicate requires an array at path '{path}', found {}",
+                    predicate_value_kind(&actual)
+                )
+            })?;
+            let length = actual.len() as u64;
+            Ok(match kind {
+                "length_eq" => length == expected,
+                "length_gte" => length >= expected,
+                "length_lte" => length <= expected,
+                _ => unreachable!("length predicate kind"),
+            })
+        }
+        "and" | "all" | "or" | "any" => {
             let operands = object
                 .get("operands")
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("{kind} predicate requires operands"))?;
+            if operands.is_empty() || operands.len() > 8 {
+                return Err(format!(
+                    "{kind} predicate operands must contain 1..=8 items"
+                ));
+            }
+            let conjunction = matches!(kind, "and" | "all");
             for operand in operands {
-                let result = evaluate_predicate(operand, input)?;
-                if kind == "and" && !result {
+                let result = evaluate_predicate_at(operand, input, depth + 1)?;
+                if conjunction && !result {
                     return Ok(false);
                 }
-                if kind == "or" && result {
+                if !conjunction && result {
                     return Ok(true);
                 }
             }
-            Ok(kind == "and")
+            Ok(conjunction)
         }
         "not" => {
             let operand = object
                 .get("operand")
                 .ok_or_else(|| "not predicate requires an operand".to_owned())?;
-            evaluate_predicate(operand, input).map(|result| !result)
+            evaluate_predicate_at(operand, input, depth + 1).map(|result| !result)
         }
         other => Err(format!("unsupported predicate kind '{other}'")),
     }
+}
+
+fn required_predicate_path<'a>(
+    kind: &str,
+    object: &'a serde_json::Map<String, Value>,
+) -> Result<&'a str, String> {
+    object
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{kind} predicate requires a path"))
+}
+
+fn predicate_value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn compare_predicate_numbers(
+    left: &serde_json::Number,
+    right: &serde_json::Number,
+) -> Option<std::cmp::Ordering> {
+    if let (Some(left), Some(right)) = (left.as_i64(), right.as_i64()) {
+        return Some(left.cmp(&right));
+    }
+    if let (Some(left), Some(right)) = (left.as_u64(), right.as_u64()) {
+        return Some(left.cmp(&right));
+    }
+    left.as_f64()?.partial_cmp(&right.as_f64()?)
 }
 
 /// Whether the value a predicate read equals the value it expects.
@@ -2374,7 +2573,9 @@ mod tests {
         CancellationToken, FrozenModelGateway, ModelEventV1, ModelRequestV1, ProviderAcceptanceV1,
         ProviderEnginePortV1, ProviderError,
     };
-    use aworkit_capability_host::{ModelToolExchangeV1, ModelToolRequestV1};
+    use aworkit_capability_host::{
+        ModelToolEventV1, ModelToolExchangeV1, ModelToolRequestV1, ModelToolResultV1,
+    };
     use aworkit_protocol::StableId;
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
@@ -3142,4 +3343,971 @@ mod tests {
             .is_empty()
         );
     }
+    // ---- Fresh context, output contracts and quality-gate workflow tests ----
+
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use aworkit_capability_host::model_images::{ImageAttachmentV1, ModelImageResolver};
+    use sha2::{Digest, Sha256};
+
+    fn image_bytes(tag: char) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bytes.extend_from_slice(format!("test-image-{tag}").as_bytes());
+        bytes
+    }
+
+    fn attachment(tag: char, name: &str) -> Value {
+        let bytes = image_bytes(tag);
+        json!({
+            "id": format!("{:x}", Sha256::digest(&bytes)),
+            "name": name,
+            "mimeType": "image/png",
+            "byteLength": bytes.len()
+        })
+    }
+
+    struct FixedImageResolver;
+
+    impl ModelImageResolver for FixedImageResolver {
+        fn read(&self, image: &ImageAttachmentV1) -> Result<Vec<u8>, ProviderError> {
+            for tag in ['a', 'b', 'c', 'd'] {
+                let bytes = image_bytes(tag);
+                if format!("{:x}", Sha256::digest(&bytes)) == image.id {
+                    return Ok(bytes);
+                }
+            }
+            Err(ProviderError::Failed("missing test image".into()))
+        }
+    }
+
+    fn producer_output() -> String {
+        json!({
+            "artifact": "producer-artifact-42",
+            "overallScore": 0,
+            "hardVetoes": [],
+            "images": [attachment('a', "frame.png")]
+        })
+        .to_string()
+    }
+
+    fn judge_schema_contract() -> Value {
+        json!({
+            "kind": "json_schema",
+            "name": "judge_verdict",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "overallScore": {"type": "number", "minimum": 0, "maximum": 100},
+                    "hardVetoes": {"type": "array", "items": {"type": "string"}},
+                    "summary": {"type": "string"}
+                },
+                "required": ["overallScore", "hardVetoes"],
+                "additionalProperties": false
+            }
+        })
+    }
+
+    fn producer_schema_contract() -> Value {
+        json!({
+            "kind": "json_schema",
+            "name": "producer_draft",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "artifact": {"type": "string"},
+                    "overallScore": {"type": "number"},
+                    "hardVetoes": {"type": "array", "items": {"type": "string"}},
+                    "images": {"type": "array", "items": {"type": "object"}}
+                },
+                "required": ["artifact", "overallScore", "hardVetoes"]
+            }
+        })
+    }
+
+    struct ScriptedProvider {
+        recorded: Arc<Mutex<Vec<Value>>>,
+        replies: Arc<Mutex<VecDeque<String>>>,
+    }
+
+    impl ScriptedProvider {
+        fn new(
+            recorded: Arc<Mutex<Vec<Value>>>,
+            replies: Vec<&str>,
+        ) -> Self {
+            Self {
+                recorded,
+                replies: Arc::new(Mutex::new(replies.into_iter().map(str::to_owned).collect())),
+            }
+        }
+    }
+
+    impl ProviderEnginePortV1 for ScriptedProvider {
+        fn binding_id(&self) -> &str {
+            "binding.loop"
+        }
+
+        fn version_hash(&self) -> &str {
+            "hash.loop"
+        }
+
+        fn execute(
+            &self,
+            request: &ModelRequestV1,
+            emit: &mut dyn FnMut(ModelEventV1) -> Result<(), ProviderError>,
+        ) -> Result<ProviderAcceptanceV1, ProviderError> {
+            let rendered = serde_json::to_string(&request.input).unwrap_or_default();
+            self.recorded.lock().expect("recorded").push(request.input.clone());
+            let reply = if rendered.contains("DIRECTOR_INSTRUCTIONS") {
+                "director-output-SECRET".to_owned()
+            } else if rendered.contains("PRODUCER_INSTRUCTIONS") {
+                producer_output()
+            } else {
+                self.replies
+                    .lock()
+                    .expect("replies")
+                    .pop_front()
+                    .unwrap_or_else(|| r#"{"overallScore":92,"hardVetoes":[],"summary":"ok"}"#.to_owned())
+            };
+            emit(ModelEventV1::AssistantOutput(reply))?;
+            emit(ModelEventV1::Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache: Default::default(),
+            })?;
+            Ok(ProviderAcceptanceV1::Accepted)
+        }
+    }
+
+    /// Authority exposing project context and rejecting unexpected automatic
+    /// context preparation for the fresh-context node under test.
+    struct GuardAuthority;
+
+    impl ModelToolInvocationPortV1 for GuardAuthority {
+        fn project_context(&self) -> Option<Value> {
+            Some(json!({"name": "project-secret", "directory": "/secret/project"}))
+        }
+        fn manage_model_context(
+            &self,
+            _: &FrozenModelGateway,
+            _: &ModelResolutionPlanV1,
+            _: &StableId,
+            _: usize,
+            agent: Option<&AgentContextV1>,
+            request: &mut ModelToolRequestV1,
+            _: &CancellationToken,
+            _: crate::runtime::compaction::Trigger,
+        ) -> Result<crate::runtime::compaction::Preparation, String> {
+            if agent.is_some_and(|agent| agent.fresh_context) {
+                return Ok(crate::runtime::compaction::Preparation::default());
+            }
+            let rendered = serde_json::to_string(&request.input).unwrap_or_default();
+            if rendered.contains("JUDGE_INSTRUCTIONS")
+                || rendered.contains("FRESH_MODEL_INSTRUCTIONS")
+            {
+                return Err("ambient context preparation must not run for fresh context".into());
+            }
+            Ok(crate::runtime::compaction::Preparation {
+                max_overflow_retries: 1,
+                ..Default::default()
+            })
+        }
+        fn invoke(
+            &self,
+            _: &StableId,
+            _: u32,
+            call: &ModelToolCallV1,
+            _: &CancellationToken,
+        ) -> Result<SettledModelToolCallV1, String> {
+            Ok(SettledModelToolCallV1 {
+                result: ModelToolResultV1 {
+                    call_id: call.call_id.clone(),
+                    images: Vec::new(),
+                    content: json!({"artifact": "TOOL-OBSERVED"}),
+                    is_error: false,
+                },
+                activity: crate::runtime::tool_loop::WorkflowToolActivityV1 {
+                    call_id: call.call_id.clone(),
+                    invocation_id: StableId::parse(format!("invoke.{}", call.call_id))
+                        .expect("activity invocation id"),
+                    capability_id: call.capability_id.clone(),
+                    path: String::new(),
+                    status: "completed".into(),
+                    summary: "tool settled".into(),
+                    outcome_hash: String::new(),
+                    replayed: false,
+                },
+            })
+        }
+        fn commit_exchange(
+            &self,
+            _: &StableId,
+            _: u32,
+            _: &ModelToolExchangeV1,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn quality_gate_document() -> Value {
+        json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"director.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"DIRECTOR_INSTRUCTIONS"
+                }},
+                {"id":"producer.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"PRODUCER_INSTRUCTIONS",
+                    "outputContract": producer_schema_contract()
+                }},
+                {"id":"loop.1","type":"loop","configuration":{
+                    "maximumIterations":3,
+                    "exitCondition":{"kind":"all","operands":[
+                        {"kind":"gte","path":"overallScore","value":88},
+                        {"kind":"length_eq","path":"hardVetoes","value":0}
+                    ]}
+                }},
+                {"id":"judge.1","type":"agent","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "toolIds":[],
+                    "freshContext":true,
+                    "instructions":"JUDGE_INSTRUCTIONS",
+                    "outputContract": judge_schema_contract()
+                }},
+                {"id":"out.1","type":"output","label":"Pass"},
+                {"id":"quarantine.1","type":"output","label":"Quarantine"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"director.1"},
+                {"id":"e2","source":"director.1","target":"producer.1"},
+                {"id":"e3","source":"producer.1","target":"loop.1"},
+                {"id":"e4","source":"loop.1","target":"judge.1","configuration":{"route":"body"}},
+                {"id":"e5","source":"judge.1","target":"loop.1","configuration":{"route":"feedback"}},
+                {"id":"e6","source":"loop.1","target":"out.1","configuration":{"route":"exit"}},
+                {"id":"e7","source":"loop.1","target":"quarantine.1","configuration":{"route":"fallback"}},
+                {"id":"e8","source":"out.1","target":"wait.1"},
+                {"id":"e9","source":"quarantine.1","target":"wait.1"}
+            ]
+        })
+    }
+
+    fn run_scripted_graph(
+        document: &Value,
+        conversation: &[WorkflowMessageV1],
+        replies: Vec<&str>,
+        recorded: Arc<Mutex<Vec<Value>>>,
+    ) -> GraphPassOutcomeV1 {
+        let compiled = compile_graph_pass(document, &[]).expect("compiled graph");
+        let gateway = FrozenModelGateway::new(vec![Box::new(ScriptedProvider::new(
+            recorded,
+            replies,
+        ))])
+        .with_image_resolver(Arc::new(FixedImageResolver));
+        let outcome = execute_graph_pass_observed(
+            &compiled,
+            conversation,
+            GraphPassBudgetV1 {
+                maximum_timeout_recoveries: 1,
+                maximum_tool_output_bytes: 65_536,
+            },
+            &gateway,
+            &GuardAuthority,
+            &StableId::parse("invocation.gate.test").expect("invocation id"),
+            "request.gate",
+            "chat.gate",
+            "run.gate",
+            "binding.loop",
+            "hash.loop",
+            1_788_854_400_000,
+            u64::MAX,
+            None,
+            None,
+            None,
+            &CancellationToken::default(),
+            None,
+        );
+        outcome
+    }
+
+    #[test]
+    fn fresh_judge_quality_gate_routes_pass_body_and_fallback_with_clean_context() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let conversation = vec![
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-HISTORY-PRIVATE".into(),
+                images: vec![
+                    serde_json::from_value(attachment('b', "ambient.png")).unwrap(),
+                ],
+            },
+            WorkflowMessageV1 {
+                role: "assistant".into(),
+                content: "CHAT-ASSISTANT-PRIVATE".into(),
+                images: Vec::new(),
+            },
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-LATEST-PRIVATE".into(),
+                images: Vec::new(),
+            },
+        ];
+        let outcome = run_scripted_graph(
+            &quality_gate_document(),
+            &conversation,
+            vec![
+                r#"```json
+{"overallScore": 92, "hardVetoes": [], "summary": "pass"}
+```"#,
+            ],
+            recorded.clone(),
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Succeeded, "{:?}", outcome.error);
+        assert_eq!(activity_count(&outcome, "judge.1", "completed"), 1);
+        assert_eq!(activity_count(&outcome, "out.1", "completed"), 1);
+        assert_eq!(activity_count(&outcome, "quarantine.1", "completed"), 0);
+        assert!(completed_nodes(&outcome).contains(&"wait.1".to_owned()));
+
+        let requests = recorded.lock().unwrap().clone();
+        let judge = requests
+            .iter()
+            .find(|input| {
+                serde_json::to_string(input)
+                    .unwrap_or_default()
+                    .contains("JUDGE_INSTRUCTIONS")
+            })
+            .expect("recorded judge request");
+        let rendered = serde_json::to_string(judge).unwrap_or_default();
+        let messages = judge["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "fresh judge has only its system and upstream payload");
+        assert_eq!(messages[0]["role"], "system");
+        let system = messages[0]["content"].as_str().unwrap_or_default();
+        assert!(system.contains("JUDGE_INSTRUCTIONS"));
+        assert!(system.contains("judge_verdict"));
+        assert!(system.contains("overallScore"));
+        assert_eq!(messages[1]["role"], "user");
+        let user = messages[1]["content"].as_str().unwrap_or_default();
+        assert!(user.contains("producer-artifact-42"));
+        assert!(user.contains("\"overallScore\":0"));
+        let images = messages[1]["images"].as_array().expect("explicit upstream images");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["name"], "frame.png");
+        for forbidden in [
+            "CHAT-HISTORY-PRIVATE",
+            "CHAT-ASSISTANT-PRIVATE",
+            "CHAT-LATEST-PRIVATE",
+            "director-output-SECRET",
+            "DIRECTOR_INSTRUCTIONS",
+            "PRODUCER_INSTRUCTIONS",
+            "project-secret",
+            "ambient.png",
+            "ambient context preparation",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "fresh judge prompt leaked '{forbidden}': {rendered}"
+            );
+        }
+
+        // Failing score below 88 sends the loop back to its body, and a later
+        // passing verdict exits.
+        let recorded_retry = Arc::new(Mutex::new(Vec::new()));
+        let retry_outcome = run_scripted_graph(
+            &quality_gate_document(),
+            &conversation,
+            vec![
+                r#"{"overallScore": 70, "hardVetoes": [], "summary": "revise"}"#,
+                r#"{"overallScore": 91, "hardVetoes": [], "summary": "pass"}"#,
+            ],
+            recorded_retry,
+        );
+        assert_eq!(retry_outcome.status, GraphPassStatusV1::Succeeded, "{:?}", retry_outcome.error);
+        assert_eq!(activity_count(&retry_outcome, "judge.1", "completed"), 2);
+        assert_eq!(activity_count(&retry_outcome, "out.1", "completed"), 1);
+        assert_eq!(activity_count(&retry_outcome, "quarantine.1", "completed"), 0);
+
+        // Exhausting maxIterations routes to the explicit fallback (Quarantine).
+        let recorded_exhausted = Arc::new(Mutex::new(Vec::new()));
+        let exhausted = run_scripted_graph(
+            &quality_gate_document(),
+            &conversation,
+            vec![
+                r#"{"overallScore": 60, "hardVetoes": []}"#,
+                r#"{"overallScore": 65, "hardVetoes": []}"#,
+                r#"{"overallScore": 70, "hardVetoes": []}"#,
+            ],
+            recorded_exhausted,
+        );
+        assert_eq!(exhausted.status, GraphPassStatusV1::Succeeded, "{:?}", exhausted.error);
+        assert_eq!(activity_count(&exhausted, "judge.1", "completed"), 3);
+        assert_eq!(activity_count(&exhausted, "out.1", "completed"), 0);
+        assert_eq!(activity_count(&exhausted, "quarantine.1", "completed"), 1);
+        assert_eq!(activity_count(&exhausted, "loop.1", "limit-exceeded"), 1);
+    }
+
+    #[test]
+    fn fresh_model_call_excludes_history_project_and_ambient_images_but_keeps_explicit_payload() {
+        let document = json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"producer.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"PRODUCER_INSTRUCTIONS",
+                    "outputContract": producer_schema_contract()
+                }},
+                {"id":"fresh.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"FRESH_MODEL_INSTRUCTIONS",
+                    "freshContext":true
+                }},
+                {"id":"out.1","type":"output"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"producer.1"},
+                {"id":"e2","source":"producer.1","target":"fresh.1"},
+                {"id":"e3","source":"fresh.1","target":"out.1"},
+                {"id":"e4","source":"out.1","target":"wait.1"}
+            ]
+        });
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let conversation = vec![
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-HISTORY-PRIVATE".into(),
+                images: vec![
+                    serde_json::from_value(attachment('b', "ambient-dev.png")).unwrap(),
+                ],
+            },
+            WorkflowMessageV1 {
+                role: "assistant".into(),
+                content: "CHAT-ASSISTANT-PRIVATE".into(),
+                images: Vec::new(),
+            },
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-LATEST-PRIVATE".into(),
+                images: vec![
+                    serde_json::from_value(attachment('c', "ambient-user.png")).unwrap(),
+                ],
+            },
+        ];
+        let outcome = run_scripted_graph(
+            &document,
+            &conversation,
+            vec!["fresh-model-answer"],
+            recorded.clone(),
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Succeeded, "{:?}", outcome.error);
+        let requests = recorded.lock().unwrap().clone();
+        let fresh = requests
+            .iter()
+            .find(|input| {
+                serde_json::to_string(input)
+                    .unwrap_or_default()
+                    .contains("FRESH_MODEL_INSTRUCTIONS")
+            })
+            .expect("fresh model request");
+        let rendered = serde_json::to_string(fresh).unwrap_or_default();
+        let messages = fresh["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert!(messages[0]["content"].as_str().unwrap_or_default().contains("FRESH_MODEL_INSTRUCTIONS"));
+        assert_eq!(messages[1]["role"], "user");
+        let upstream = messages[1]["content"].as_str().unwrap_or_default();
+        assert!(upstream.contains("producer-artifact-42"));
+        let images = messages[1]["images"].as_array().expect("explicit images");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["name"], "frame.png");
+        for forbidden in [
+            "CHAT-HISTORY-PRIVATE",
+            "CHAT-ASSISTANT-PRIVATE",
+            "CHAT-LATEST-PRIVATE",
+            "project-secret",
+            "ambient-dev.png",
+            "ambient-user.png",
+            "ambient context preparation",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "fresh model_call leaked '{forbidden}': {rendered}"
+            );
+        }
+    }
+
+    fn contract_document(contract: Value, predicate: Value) -> Value {
+        json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"contract.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"CONTRACT_INSTRUCTIONS",
+                    "outputContract": contract
+                }},
+                {"id":"route.1","type":"condition","configuration":{"predicate": predicate}},
+                {"id":"pass.1","type":"output"},
+                {"id":"fail.1","type":"output"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"contract.1"},
+                {"id":"e2","source":"contract.1","target":"route.1"},
+                {"id":"e3","source":"route.1","target":"pass.1","configuration":{"route":"true"}},
+                {"id":"e4","source":"route.1","target":"fail.1","configuration":{"route":"false"}},
+                {"id":"e5","source":"pass.1","target":"wait.1"},
+                {"id":"e6","source":"fail.1","target":"wait.1"}
+            ]
+        })
+    }
+
+    #[test]
+    fn model_call_json_schema_repairs_invalid_output_then_feeds_predicates() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let contract = json!({
+            "kind": "json_schema",
+            "name": "score_contract",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "overallScore": {"type": "number", "minimum": 0, "maximum": 100},
+                    "hardVetoes": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["overallScore", "hardVetoes"],
+                "additionalProperties": false
+            }
+        });
+        let outcome = run_scripted_graph(
+            &contract_document(
+                contract,
+                json!({"kind":"gte","path":"overallScore","value":88}),
+            ),
+            &[WorkflowMessageV1 {
+                role: "user".into(),
+                content: "judge this".into(),
+                images: Vec::new(),
+            }],
+            vec!["not json", r#"{"overallScore": 90, "hardVetoes": []}"#],
+            recorded.clone(),
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Succeeded, "{:?}", outcome.error);
+        assert_eq!(activity_count(&outcome, "pass.1", "completed"), 1);
+        assert_eq!(activity_count(&outcome, "fail.1", "completed"), 0);
+        let requests = recorded.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        let retry_rendered = serde_json::to_string(&requests[1]).unwrap_or_default();
+        assert!(retry_rendered.contains("score_contract"));
+        assert!(retry_rendered.contains("expected one JSON value"));
+    }
+
+    #[test]
+    fn model_call_json_schema_exhausted_repairs_fail_structurally() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let contract = json!({
+            "kind": "json_schema",
+            "name": "score_contract",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "overallScore": {"type": "number"},
+                    "hardVetoes": {"type": "array"}
+                },
+                "required": ["overallScore", "hardVetoes"]
+            }
+        });
+        let outcome = run_scripted_graph(
+            &contract_document(contract, json!({"kind":"always"})),
+            &[WorkflowMessageV1 {
+                role: "user".into(),
+                content: "judge this".into(),
+                images: Vec::new(),
+            }],
+            vec![
+                r#"{"overallScore": 10}"#,
+                r#"{"overallScore": 20}"#,
+                r#"{"overallScore": 30}"#,
+            ],
+            recorded.clone(),
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Failed);
+        let error = outcome.error.expect("structured failure");
+        assert!(error.contains("score_contract"), "{error}");
+        assert!(error.contains("hardVetoes"), "{error}");
+        assert!(error.contains("repair attempt"), "{error}");
+        assert_eq!(recorded.lock().unwrap().len(), 3);
+    }
+
+    fn agent_contract_document(contract: Value, fresh: bool) -> Value {
+        json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"judge.1","type":"agent","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "toolIds":[],
+                    "freshContext": fresh,
+                    "instructions":"JUDGE_INSTRUCTIONS",
+                    "outputContract": contract
+                }},
+                {"id":"route.1","type":"condition","configuration":{
+                    "predicate":{"kind":"all","operands":[
+                        {"kind":"gte","path":"overallScore","value":88},
+                        {"kind":"length_eq","path":"hardVetoes","value":0}
+                    ]}
+                }},
+                {"id":"pass.1","type":"output"},
+                {"id":"fail.1","type":"output"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"judge.1"},
+                {"id":"e2","source":"judge.1","target":"route.1"},
+                {"id":"e3","source":"route.1","target":"pass.1","configuration":{"route":"true"}},
+                {"id":"e4","source":"route.1","target":"fail.1","configuration":{"route":"false"}},
+                {"id":"e5","source":"pass.1","target":"wait.1"},
+                {"id":"e6","source":"fail.1","target":"wait.1"}
+            ]
+        })
+    }
+
+    #[test]
+    fn agent_output_contract_repairs_final_answer_and_returns_parsed_json() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let outcome = run_scripted_graph(
+            &agent_contract_document(judge_schema_contract(), true),
+            &[WorkflowMessageV1 {
+                role: "user".into(),
+                content: "judge this".into(),
+                images: Vec::new(),
+            }],
+            vec![
+                r#"{"overallScore": "high", "hardVetoes": []}"#,
+                r#"{"overallScore": 90, "hardVetoes": []}"#,
+            ],
+            recorded.clone(),
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Succeeded, "{:?}", outcome.error);
+        assert_eq!(activity_count(&outcome, "pass.1", "completed"), 1);
+        assert_eq!(activity_count(&outcome, "fail.1", "completed"), 0);
+        let requests = recorded.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        let retry = serde_json::to_string(&requests[1]).unwrap_or_default();
+        assert!(retry.contains("judge_verdict"));
+        assert!(retry.contains("$.overallScore"));
+
+        let exhausted_recorded = Arc::new(Mutex::new(Vec::new()));
+        let exhausted = run_scripted_graph(
+            &agent_contract_document(judge_schema_contract(), true),
+            &[WorkflowMessageV1 {
+                role: "user".into(),
+                content: "judge this".into(),
+                images: Vec::new(),
+            }],
+            vec![
+                r#"{"overallScore": 50, "hardVetoes": []}"#,
+                r#"{"overallScore": 50, "hardVetoes": []}"#,
+                r#"{"overallScore": 50, "hardVetoes": []}"#,
+            ],
+            exhausted_recorded.clone(),
+        );
+        // A valid schema answer is accepted even below the loop threshold; it
+        // simply routes false here. Verify a structurally invalid answer fails.
+        assert_eq!(exhausted.status, GraphPassStatusV1::Succeeded);
+        assert_eq!(activity_count(&exhausted, "fail.1", "completed"), 1);
+        let invalid_recorded = Arc::new(Mutex::new(Vec::new()));
+        let invalid = run_scripted_graph(
+            &agent_contract_document(judge_schema_contract(), true),
+            &[WorkflowMessageV1 {
+                role: "user".into(),
+                content: "judge this".into(),
+                images: Vec::new(),
+            }],
+            vec![
+                r#"{"overallScore": "bad", "hardVetoes": []}"#,
+                r#"{"overallScore": "bad", "hardVetoes": []}"#,
+                r#"{"overallScore": "bad", "hardVetoes": []}"#,
+            ],
+            invalid_recorded.clone(),
+        );
+        assert_eq!(invalid.status, GraphPassStatusV1::Failed);
+        let error = invalid.error.expect("agent contract failure");
+        assert!(error.contains("judge_verdict"), "{error}");
+        assert!(error.contains("$.overallScore"), "{error}");
+        assert_eq!(invalid_recorded.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn workflow_predicate_numeric_length_and_alias_operators_are_strict() {
+        let verdict = json!({"overallScore": 88, "hardVetoes": [], "label": "88"});
+        assert!(evaluate_predicate(&json!({"kind":"gte","path":"overallScore","value":88}), &verdict).unwrap());
+        assert!(!evaluate_predicate(&json!({"kind":"gt","path":"overallScore","value":88}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"lte","path":"overallScore","value":88}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"lt","path":"overallScore","value":100}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"length_eq","path":"hardVetoes","value":0}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"length_gte","path":"hardVetoes","value":0}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"length_lte","path":"hardVetoes","value":1}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"ne","path":"overallScore","value":89}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"all","operands":[
+            {"kind":"gte","path":"overallScore","value":88},
+            {"kind":"length_eq","path":"hardVetoes","value":0}
+        ]}), &verdict).unwrap());
+        assert!(evaluate_predicate(&json!({"kind":"any","operands":[
+            {"kind":"lt","path":"overallScore","value":10},
+            {"kind":"ne","path":"label","value":"87"}
+        ]}), &verdict).unwrap());
+        // Strict non-coercion and strict operand types fail deterministically.
+        let numeric_on_string = evaluate_predicate(
+            &json!({"kind":"gte","path":"label","value":88}),
+            &verdict,
+        ).unwrap_err();
+        assert!(numeric_on_string.contains("numeric value at path 'label'"), "{numeric_on_string}");
+        let string_comparator = evaluate_predicate(
+            &json!({"kind":"gte","path":"overallScore","value":"88"}),
+            &verdict,
+        ).unwrap_err();
+        assert!(string_comparator.contains("must be a number"), "{string_comparator}");
+        let length_on_number = evaluate_predicate(
+            &json!({"kind":"length_eq","path":"overallScore","value":0}),
+            &verdict,
+        ).unwrap_err();
+        assert!(length_on_number.contains("requires an array at path 'overallScore'"), "{length_on_number}");
+        let negative_length = evaluate_predicate(
+            &json!({"kind":"length_eq","path":"hardVetoes","value":-1}),
+            &verdict,
+        ).unwrap_err();
+        assert!(negative_length.contains("non-negative integer"), "{negative_length}");
+        // Operand bounds and nesting depth remain enforced at runtime.
+        assert!(
+            evaluate_predicate(&json!({"kind":"all","operands":[]}), &verdict)
+                .unwrap_err()
+                .contains("1..=8")
+        );
+        let mut nested = json!({"kind":"always"});
+        for _ in 0..5 {
+            nested = json!({"kind":"not","operand":nested});
+        }
+        assert!(
+            evaluate_predicate(&nested, &verdict)
+                .unwrap_err()
+                .contains("4 levels")
+        );
+    }
+
+    fn callable_artifact_binding() -> crate::runtime::tool_loop::StoredFileToolBindingV1 {
+        crate::runtime::tool_loop::StoredFileToolBindingV1 {
+            file_access_version: None,
+            options: Default::default(),
+            capability_id: "tool.artifact.read".into(),
+            provider_name: "artifact_read".into(),
+            description: "Read the produced artifact".into(),
+            input_schema: json!({"type":"object","properties":{}}),
+            configuration: json!({}),
+            configuration_hash: "hash.artifact.read".into(),
+            limit: crate::runtime::tool_loop::StoredFileToolLimitV1::Context {
+                maximum_bytes: 4096,
+            },
+            secret: None,
+            requires_approval: false,
+            internal_id: String::new(),
+        }
+    }
+
+    struct FreshToolProvider {
+        tool_requests: Arc<Mutex<Vec<ModelToolRequestV1>>>,
+        text_requests: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl ProviderEnginePortV1 for FreshToolProvider {
+        fn binding_id(&self) -> &str {
+            "binding.loop"
+        }
+        fn version_hash(&self) -> &str {
+            "hash.loop"
+        }
+        fn execute(
+            &self,
+            request: &ModelRequestV1,
+            emit: &mut dyn FnMut(ModelEventV1) -> Result<(), ProviderError>,
+        ) -> Result<ProviderAcceptanceV1, ProviderError> {
+            self.text_requests
+                .lock()
+                .expect("text requests")
+                .push(request.input.clone());
+            let rendered = serde_json::to_string(&request.input).unwrap_or_default();
+            let reply = if rendered.contains("PRODUCER_INSTRUCTIONS") {
+                "PRODUCER-ARTIFACT-42".to_owned()
+            } else {
+                "unexpected-text-request".to_owned()
+            };
+            emit(ModelEventV1::AssistantOutput(reply))?;
+            emit(ModelEventV1::Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache: Default::default(),
+            })?;
+            Ok(ProviderAcceptanceV1::Accepted)
+        }
+        fn execute_tool_turn_cancellable(
+            &self,
+            request: &ModelToolRequestV1,
+            _: &CancellationToken,
+            emit: &mut dyn FnMut(ModelToolEventV1) -> Result<(), ProviderError>,
+        ) -> Result<ProviderAcceptanceV1, ProviderError> {
+            self.tool_requests
+                .lock()
+                .expect("tool requests")
+                .push(request.clone());
+            if request.exchanges.is_empty() {
+                emit(ModelToolEventV1::ToolCall {
+                    call: ModelToolCallV1 {
+                        call_id: "read1".into(),
+                        provider_call_id: Some("read1".into()),
+                        capability_id: "tool.artifact.read".into(),
+                        name: "artifact_read".into(),
+                        arguments: json!({}),
+                        provider_context: None,
+                    },
+                })?;
+            } else {
+                emit(ModelToolEventV1::AssistantOutput {
+                    text: "FRESH-TOOL-FINAL".into(),
+                })?;
+            }
+            emit(ModelToolEventV1::Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache: Default::default(),
+            })?;
+            Ok(ProviderAcceptanceV1::Accepted)
+        }
+    }
+
+    #[test]
+    fn fresh_context_agent_with_declared_tools_is_isolated_and_passes_output_downstream() {
+        let document = json!({
+            "schemaVersion": 1,
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"producer.1","type":"model_call","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "instructions":"PRODUCER_INSTRUCTIONS"
+                }},
+                {"id":"judge.1","type":"agent","configuration":{
+                    "modelTierId":"tier:balanced",
+                    "toolIds":["tool.artifact.read"],
+                    "freshContext":true,
+                    "instructions":"JUDGE_TOOL_INSTRUCTIONS"
+                }},
+                {"id":"out.1","type":"output"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"producer.1"},
+                {"id":"e2","source":"producer.1","target":"judge.1"},
+                {"id":"e3","source":"judge.1","target":"out.1"},
+                {"id":"e4","source":"out.1","target":"wait.1"}
+            ]
+        });
+        let compiled =
+            compile_graph_pass(&document, &[callable_artifact_binding()]).expect("compiled graph");
+        let tool_requests = Arc::new(Mutex::new(Vec::new()));
+        let text_requests = Arc::new(Mutex::new(Vec::new()));
+        let gateway = FrozenModelGateway::new(vec![Box::new(FreshToolProvider {
+            tool_requests: tool_requests.clone(),
+            text_requests: text_requests.clone(),
+        })]).with_image_resolver(Arc::new(FixedImageResolver));
+        let conversation = vec![
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-HISTORY-PRIVATE".into(),
+                images: vec![
+                    serde_json::from_value(attachment('b', "ambient.png")).unwrap(),
+                ],
+            },
+            WorkflowMessageV1 {
+                role: "assistant".into(),
+                content: "CHAT-ASSISTANT-PRIVATE".into(),
+                images: Vec::new(),
+            },
+            WorkflowMessageV1 {
+                role: "user".into(),
+                content: "CHAT-LATEST-PRIVATE".into(),
+                images: Vec::new(),
+            },
+        ];
+        let outcome = execute_graph_pass_observed(
+            &compiled,
+            &conversation,
+            GraphPassBudgetV1 {
+                maximum_timeout_recoveries: 1,
+                maximum_tool_output_bytes: 65_536,
+            },
+            &gateway,
+            &GuardAuthority,
+            &StableId::parse("invocation.fresh-tools.test").expect("invocation id"),
+            "request.fresh-tools",
+            "chat.fresh-tools",
+            "run.fresh-tools",
+            "binding.loop",
+            "hash.loop",
+            1_788_854_400_000,
+            u64::MAX,
+            None,
+            None,
+            None,
+            &CancellationToken::default(),
+            None,
+        );
+        assert_eq!(outcome.status, GraphPassStatusV1::Succeeded, "{:?}", outcome.error);
+        assert_eq!(outcome.assistant_text.as_deref(), Some("FRESH-TOOL-FINAL"));
+        let completed_judge = outcome
+            .activity
+            .iter()
+            .find(|activity| activity.node_id == "judge.1" && activity.status == "completed")
+            .expect("judge activity recorded");
+        assert_eq!(
+            completed_judge.output,
+            Some(Value::String("FRESH-TOOL-FINAL".to_owned()))
+        );
+        assert_eq!(activity_count(&outcome, "out.1", "completed"), 1);
+
+        let requests = tool_requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "tool loop ran tool then final answer");
+        for (index, request) in requests.iter().enumerate() {
+            assert!(
+                request.context_messages.is_empty(),
+                "fresh judge request {index} must have no injected context"
+            );
+            assert_eq!(request.tools.len(), 1);
+            assert_eq!(request.tools[0].capability_id, "tool.artifact.read");
+            assert_eq!(request.tools[0].name, "artifact_read");
+            let rendered = serde_json::to_string(request).unwrap_or_default();
+            assert!(rendered.contains("JUDGE_TOOL_INSTRUCTIONS"));
+            assert!(rendered.contains("PRODUCER-ARTIFACT-42"));
+            for forbidden in [
+                "CHAT-HISTORY-PRIVATE",
+                "CHAT-ASSISTANT-PRIVATE",
+                "CHAT-LATEST-PRIVATE",
+                "PRODUCER_INSTRUCTIONS",
+                "project-secret",
+                "ambient.png",
+                "ambient context preparation",
+            ] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "fresh judge request {index} leaked '{forbidden}': {rendered}"
+                );
+            }
+        }
+        assert_eq!(requests[0].exchanges.len(), 0);
+        assert_eq!(requests[1].exchanges.len(), 1);
+        assert_eq!(
+            requests[1].exchanges[0].results[0].content,
+            json!({"artifact": "TOOL-OBSERVED"})
+        );
+    }
+
 }

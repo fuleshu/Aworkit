@@ -1,8 +1,13 @@
 use super::*;
 use aworkit_capability_host::{
-    ModelEventV1, ModelRequestV1, ModelToolEventV1, ProviderAcceptanceV1, ProviderEnginePortV1,
+    ModelEventV1, ModelRequestV1, ModelToolContextV1, ModelToolEventV1, ProviderAcceptanceV1,
+    ProviderEnginePortV1,
+};
+use crate::runtime::output_contract::{
+    JsonSchemaContractV1, parse_json_schema_contract,
 };
 use serde_json::json;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 const TEXT: &str = "I can see Adashi in my tool list. Let me check its project context.";
@@ -41,6 +46,7 @@ fn request(id: &StableId) -> ModelToolLoopRequestV1<'_> {
         maximum_output_bytes: 1_000_000,
         maximum_tool_output_bytes: 4096,
         maximum_timeout_recoveries: 0,
+        output_contract: None,
     }
 }
 
@@ -402,4 +408,427 @@ fn legacy_loop_stops_unkept_jobs_without_ending_the_node() {
     .expect("the completion barrier never ends the node");
     assert_eq!(outcome.assistant_text, "Adashi remains available.");
     assert!(*authority.cleanup_requested.lock().unwrap());
+}
+
+
+fn contract() -> JsonSchemaContractV1 {
+    parse_json_schema_contract(&json!({
+        "kind": "json_schema",
+        "name": "judge_verdict",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "overallScore": {"type": "number", "minimum": 0, "maximum": 100},
+                "hardVetoes": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["overallScore", "hardVetoes"],
+            "additionalProperties": false
+        }
+    }))
+    .expect("valid contract")
+}
+
+fn contract_request<'a>(
+    id: &'a StableId,
+    output_contract: Option<JsonSchemaContractV1>,
+) -> ModelToolLoopRequestV1<'a> {
+    let mut request = request(id);
+    request.output_contract = output_contract;
+    request
+}
+
+enum ScriptedTurn {
+    Final(&'static str),
+    Call(ModelToolCallV1),
+}
+
+struct ScriptedProvider {
+    observed: Arc<Mutex<Vec<ModelToolRequestV1>>>,
+    turns: Arc<Mutex<VecDeque<ScriptedTurn>>>,
+}
+
+impl ScriptedProvider {
+    fn new(
+        observed: Arc<Mutex<Vec<ModelToolRequestV1>>>,
+        turns: Vec<ScriptedTurn>,
+    ) -> Self {
+        Self {
+            observed,
+            turns: Arc::new(Mutex::new(turns.into())),
+        }
+    }
+}
+
+impl ProviderEnginePortV1 for ScriptedProvider {
+    fn binding_id(&self) -> &str {
+        "model"
+    }
+
+    fn version_hash(&self) -> &str {
+        "v1"
+    }
+
+    fn execute(
+        &self,
+        _: &ModelRequestV1,
+        _: &mut dyn FnMut(ModelEventV1) -> Result<(), ProviderError>,
+    ) -> Result<ProviderAcceptanceV1, ProviderError> {
+        unreachable!()
+    }
+
+    fn execute_tool_turn_cancellable(
+        &self,
+        request: &ModelToolRequestV1,
+        _: &CancellationToken,
+        emit: &mut dyn FnMut(ModelToolEventV1) -> Result<(), ProviderError>,
+    ) -> Result<ProviderAcceptanceV1, ProviderError> {
+        self.observed.lock().unwrap().push(request.clone());
+        let turn = self
+            .turns
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted provider turn");
+        match turn {
+            ScriptedTurn::Final(text) => {
+                emit(ModelToolEventV1::AssistantOutput { text: text.into() })?;
+            }
+            ScriptedTurn::Call(call) => {
+                emit(ModelToolEventV1::ToolCall { call })?;
+            }
+        }
+        emit(ModelToolEventV1::Usage {
+            input_tokens: 10,
+            output_tokens: 10,
+            cache: Default::default(),
+        })?;
+        Ok(ProviderAcceptanceV1::Accepted)
+    }
+}
+
+#[test]
+fn tool_capable_agent_repairs_invalid_contract_answer_and_succeeds() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let gateway = FrozenModelGateway::new(vec![Box::new(ScriptedProvider::new(
+        observed.clone(),
+        vec![
+            ScriptedTurn::Final(r#"{"overallScore": "high", "hardVetoes": []}"#),
+            ScriptedTurn::Final(r#"{"overallScore": 90, "hardVetoes": []}"#),
+        ],
+    ))]);
+    let authority = Authority::default();
+    let id = StableId::parse("outer.contract-repair").unwrap();
+    let cancellation = CancellationToken::default();
+    let outcome = execute_model_tool_loop_approval_v1(
+        &gateway,
+        contract_request(&id, Some(contract())),
+        &authority,
+        &cancellation,
+    )
+    .expect("repair should complete")
+    .into_completed();
+    assert_eq!(outcome.assistant_text, r#"{"overallScore": 90, "hardVetoes": []}"#);
+    let requests = observed.lock().unwrap();
+    assert_eq!(requests.len(), 2, "tool definitions stay present across repair");
+    assert_eq!(requests[0].tools.len(), 3);
+    assert_eq!(requests[1].tools.len(), 3);
+    let feedback = requests[1]
+        .retry_notice
+        .as_deref()
+        .expect("repair validation feedback");
+    assert!(feedback.contains("judge_verdict"), "{feedback}");
+    assert!(feedback.contains("$.overallScore"), "{feedback}");
+    // The invalid assistant answer is committed as its own turn so the model
+    // sees what it said before the repair instruction.
+    assert_eq!(requests[1].exchanges.len(), 1);
+    assert_eq!(authority.committed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn tool_capable_agent_exhausted_contract_repairs_fail_structurally() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let gateway = FrozenModelGateway::new(vec![Box::new(ScriptedProvider::new(
+        observed.clone(),
+        vec![
+            ScriptedTurn::Final(r#"{"overallScore": "high", "hardVetoes": []}"#),
+            ScriptedTurn::Final(r#"{"overallScore": "still-high", "hardVetoes": []}"#),
+            ScriptedTurn::Final(r#"{"overallScore": "high-again", "hardVetoes": []}"#),
+        ],
+    ))]);
+    let authority = Authority::default();
+    let id = StableId::parse("outer.contract-exhausted").unwrap();
+    let cancellation = CancellationToken::default();
+    let Err(failure) = execute_model_tool_loop_approval_v1(
+        &gateway,
+        contract_request(&id, Some(contract())),
+        &authority,
+        &cancellation,
+    ) else {
+        panic!("exhausted repairs must fail");
+    };
+    let message = failure.error.to_string();
+    assert!(message.contains("judge_verdict"), "{message}");
+    assert!(message.contains("$.overallScore"), "{message}");
+    assert!(message.contains("repair attempt"), "{message}");
+    assert!(
+        matches!(failure.error, ModelToolLoopErrorV1::OutputContract(_)),
+        "{:?}",
+        failure.error
+    );
+    assert_eq!(observed.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn approval_resume_preserves_contract_repair_attempts() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let gateway = FrozenModelGateway::new(vec![Box::new(ScriptedProvider::new(
+        observed.clone(),
+        vec![
+            // Turn 1: invalid final answer spends one repair attempt.
+            ScriptedTurn::Final(r#"{"overallScore": "bad", "hardVetoes": []}"#),
+            // Turn 2: the shell call suspends for approval.
+            ScriptedTurn::Call(call("shell")),
+            // After resume the remaining repair budget is one attempt only.
+            ScriptedTurn::Final(r#"{"overallScore": "bad", "hardVetoes": []}"#),
+            ScriptedTurn::Final(r#"{"overallScore": "bad", "hardVetoes": []}"#),
+        ],
+    ))]);
+    let authority = Authority::default();
+    let id = StableId::parse("outer.contract-resume").unwrap();
+    let cancellation = CancellationToken::default();
+    let checkpoint = pending(
+        execute_model_tool_loop_approval_v1(
+            &gateway,
+            contract_request(&id, Some(contract())),
+            &authority,
+            &cancellation,
+        )
+        .expect("approval suspension"),
+    );
+    assert_eq!(
+        checkpoint.contract_repairs, 1,
+        "the repair attempt before suspension must persist in the checkpoint"
+    );
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        2,
+        "the second request carries the repair feedback before its tool call suspends"
+    );
+    assert!(
+        observed.lock().unwrap()[1]
+            .retry_notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("judge_verdict")),
+        "repair feedback reaches the model on the turn that suspends"
+    );
+    let Err(failure) = resume_model_tool_loop_v1(
+        &gateway,
+        contract_request(&id, Some(contract())),
+        &authority,
+        &checkpoint,
+        true,
+        1,
+        &cancellation,
+    ) else {
+        panic!("the repaired budget is exhausted after the second post-resume failure");
+    };
+    let message = failure.error.to_string();
+    assert!(message.contains("judge_verdict"), "{message}");
+    assert!(message.contains("$.overallScore"), "{message}");
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        4,
+        "after resume only one repair retry is allowed before failure"
+    );
+    assert_eq!(checkpoint.contract_repairs, 1);
+}
+
+#[derive(Default)]
+struct IsolationAuthority {
+    ambient_calls: Mutex<Vec<&'static str>>,
+    settled_tool_calls: Mutex<u32>,
+    committed: Mutex<u32>,
+}
+
+impl ModelToolInvocationPortV1 for IsolationAuthority {
+    fn project_context(&self) -> Option<Value> {
+        Some(json!({"name":"PROJECT-SECRET","directory":"/secret/project"}))
+    }
+    fn prepare_context(
+        &self,
+        _: &StableId,
+        _: usize,
+        _: &[ModelToolDefinitionV1],
+        _: &CancellationToken,
+    ) -> Result<Vec<ModelToolContextV1>, String> {
+        self.ambient_calls.lock().unwrap().push("prepare_context");
+        Ok(vec![ModelToolContextV1 {
+            content: "PREPARE-CONTEXT-LEAK".into(),
+            role: Some("user".into()),
+            ..Default::default()
+        }])
+    }
+    fn outstanding_jobs(&self) -> Result<Option<String>, String> {
+        self.ambient_calls.lock().unwrap().push("outstanding_jobs");
+        Ok(Some("AMBIENT-JOB".into()))
+    }
+    fn pending_delegation_reports(&self) -> Result<Option<String>, String> {
+        self.ambient_calls
+            .lock()
+            .unwrap()
+            .push("pending_delegation_reports");
+        Ok(Some("AMBIENT-DELEGATION".into()))
+    }
+    fn revise_model_context(&self, request: &mut ModelToolRequestV1) -> Result<(), String> {
+        self.ambient_calls.lock().unwrap().push("revise_model_context");
+        request.context_messages.push(ModelToolContextV1 {
+            content: "REVISE-CONTEXT-LEAK".into(),
+            role: Some("user".into()),
+            ..Default::default()
+        });
+        Ok(())
+    }
+    fn prepare_automatic_context(
+        &self,
+        _: &StableId,
+        _: usize,
+        _: &AgentContextV1,
+        request: &mut ModelToolRequestV1,
+        _: &CancellationToken,
+    ) -> Result<(), String> {
+        self.ambient_calls
+            .lock()
+            .unwrap()
+            .push("prepare_automatic_context");
+        request.context_messages.push(ModelToolContextV1 {
+            content: "AUTOMATIC-CONTEXT-LEAK".into(),
+            role: Some("user".into()),
+            ..Default::default()
+        });
+        Ok(())
+    }
+    fn invoke(
+        &self,
+        _: &StableId,
+        _: u32,
+        call: &ModelToolCallV1,
+        _: &CancellationToken,
+    ) -> Result<SettledModelToolCallV1, String> {
+        *self.settled_tool_calls.lock().unwrap() += 1;
+        Ok(settled(call, true))
+    }
+    fn commit_exchange(
+        &self,
+        _: &StableId,
+        _: u32,
+        _: &ModelToolExchangeV1,
+    ) -> Result<(), String> {
+        *self.committed.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+trait CompletedOutcome {
+    fn into_completed(self) -> ModelToolLoopOutcomeV1;
+}
+
+impl CompletedOutcome for ModelToolLoopRunV1 {
+    fn into_completed(self) -> ModelToolLoopOutcomeV1 {
+        let ModelToolLoopRunV1::Completed(outcome) = self else {
+            panic!("expected completed outcome")
+        };
+        outcome
+    }
+}
+
+#[test]
+fn fresh_context_tool_loop_keeps_only_node_input_and_declared_tools() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let gateway = FrozenModelGateway::new(vec![Box::new(ScriptedProvider::new(
+        observed.clone(),
+        vec![
+            ScriptedTurn::Call(call("read")),
+            ScriptedTurn::Final("FRESH-TOOL-FINAL"),
+        ],
+    ))]);
+    let authority = IsolationAuthority::default();
+    let id = StableId::parse("outer.fresh-tools").unwrap();
+    let cancellation = CancellationToken::default();
+    let mut fresh_request = request(&id);
+    fresh_request.agent_context = Some(AgentContextV1 {
+        node_id: "judge.one".into(),
+        tool_ids: vec!["tool.read".into(), "tool.shell".into(), "tool.adashi".into()],
+        child: None,
+        compaction: None,
+        fresh_context: true,
+    });
+    fresh_request.input = json!({
+        "messages": [
+            {"role": "system", "content": "JUDGE-TOOL-INSTRUCTIONS"},
+            {"role": "user", "content": "UPSTREAM-JSON-PAYLOAD"}
+        ]
+    });
+    // A caller-supplied stale context must not leak into a fresh invocation.
+    fresh_request.initial_context = vec![ModelToolContextV1 {
+        content: "INITIAL-CONTEXT-LEAK".into(),
+        role: Some("user".into()),
+        ..Default::default()
+    }];
+    let outcome = execute_model_tool_loop_approval_v1(
+        &gateway,
+        fresh_request,
+        &authority,
+        &cancellation,
+    )
+    .expect("fresh tool loop")
+    .into_completed();
+    assert_eq!(outcome.assistant_text, "FRESH-TOOL-FINAL");
+    assert_eq!(outcome.settled_tool_calls, 1);
+    assert_eq!(outcome.activities.len(), 1);
+    assert_eq!(outcome.activities[0].call_id, "read");
+    assert_eq!(outcome.exchanges.len(), 1);
+    assert_eq!(*authority.settled_tool_calls.lock().unwrap(), 1);
+    assert_eq!(*authority.committed.lock().unwrap(), 1);
+    assert!(
+        authority.ambient_calls.lock().unwrap().is_empty(),
+        "fresh context must skip prepare_context, job/delegation notices and automatic context"
+    );
+    let requests = observed.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (index, request) in requests.iter().enumerate() {
+        assert!(
+            request.context_messages.is_empty(),
+            "request {index} must have no injected context messages"
+        );
+        assert_eq!(
+            request.tools.len(),
+            3,
+            "declared tool definitions remain available"
+        );
+        assert_eq!(request.tools[0].name, "read");
+        assert_eq!(request.retry_notice, None);
+        let rendered = serde_json::to_string(&request.input).unwrap();
+        assert!(rendered.contains("JUDGE-TOOL-INSTRUCTIONS"));
+        assert!(rendered.contains("UPSTREAM-JSON-PAYLOAD"));
+        for forbidden in [
+            "INITIAL-CONTEXT-LEAK",
+            "PREPARE-CONTEXT-LEAK",
+            "REVISE-CONTEXT-LEAK",
+            "AUTOMATIC-CONTEXT-LEAK",
+            "AMBIENT-JOB",
+            "AMBIENT-DELEGATION",
+            "PROJECT-SECRET",
+        ] {
+            assert!(
+                !rendered.contains(forbidden),
+                "request {index} leaked '{forbidden}': {rendered}"
+            );
+        }
+    }
+    assert_eq!(
+        requests[1].exchanges.len(),
+        1,
+        "the node's own tool exchange is retained across turns"
+    );
+    assert_eq!(requests[1].exchanges[0].results[0].call_id, "read");
 }

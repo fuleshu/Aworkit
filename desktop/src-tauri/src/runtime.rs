@@ -35,6 +35,7 @@ mod mcp_tools;
 mod model_parameters;
 mod model_tool_loop;
 mod pipeline;
+mod output_contract;
 mod plan_contract;
 mod project_scope;
 mod provider;

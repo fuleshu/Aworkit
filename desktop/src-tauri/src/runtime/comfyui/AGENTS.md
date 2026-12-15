@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=6858358540755690 -->
+<!-- adashi:generated revision=3131096697173296 -->
 # Architecture — `desktop/src-tauri/src/runtime/comfyui` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -11,5 +11,9 @@ Bound here:
 - file `desktop/src-tauri/src/runtime/comfyui/mod.rs`
 - file `desktop/src-tauri/src/runtime/comfyui/server.rs`
 - file `desktop/src-tauri/src/runtime/comfyui/settings.rs`
-- file `desktop/src-tauri/src/runtime/comfyui/tools.rs`
+
+Markdown design specifications:
+
+
+- [ComfyUI media upload, video/audio outputs, timeout and memory release](../../../../../docs/adashi/design-d265b1be2594d1766d876b27b2471c4ea19b7b3e5663af2312d9173fb485d54f.md)
 <!-- adashi:architecture:end -->

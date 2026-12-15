@@ -30,12 +30,16 @@ pub const COMFYUI_ADAPTER_VERSION: &str = "1.0.0";
 pub const COMFYUI_NODE_TYPES_CAPABILITY_ID: &str = "comfyui.list_node_types";
 /// Read-only workflow reader helper: returns a configured tool's API graph.
 pub const COMFYUI_GET_WORKFLOW_CAPABILITY_ID: &str = "comfyui.get_workflow";
+/// Maintenance helper: asks ComfyUI to unload models and/or free memory.
+pub const COMFYUI_FREE_MEMORY_CAPABILITY_ID: &str = "comfyui.free_memory";
 /// Model-facing name of the node-type catalog helper.
 pub const COMFYUI_NODE_TYPES_PROVIDER_NAME: &str = "comfyui_list_node_types";
 /// Model-facing name of the workflow reader helper.
 pub const COMFYUI_GET_WORKFLOW_PROVIDER_NAME: &str = "comfyui_get_workflow";
-/// Workflow tool ids reserved by the authoring helpers.
-pub const COMFYUI_RESERVED_TOOL_IDS: [&str; 2] = ["list_node_types", "get_workflow"];
+/// Model-facing name of the memory-release helper.
+pub const COMFYUI_FREE_MEMORY_PROVIDER_NAME: &str = "comfyui_free_memory";
+/// Workflow tool ids reserved by the ComfyUI helpers.
+pub const COMFYUI_RESERVED_TOOL_IDS: [&str; 3] = ["list_node_types", "get_workflow", "free_memory"];
 
 /// The capability id of one configured workflow tool.
 #[must_use]
@@ -82,7 +86,9 @@ pub fn is_comfyui_capability(capability_id: &str) -> bool {
 pub fn is_comfyui_authoring_capability(capability_id: &str) -> bool {
     matches!(
         capability_id,
-        COMFYUI_NODE_TYPES_CAPABILITY_ID | COMFYUI_GET_WORKFLOW_CAPABILITY_ID
+        COMFYUI_NODE_TYPES_CAPABILITY_ID
+            | COMFYUI_GET_WORKFLOW_CAPABILITY_ID
+            | COMFYUI_FREE_MEMORY_CAPABILITY_ID
     )
 }
 
@@ -98,6 +104,7 @@ pub fn comfyui_authoring_provider_name(capability_id: &str) -> Option<&'static s
     match capability_id {
         COMFYUI_NODE_TYPES_CAPABILITY_ID => Some(COMFYUI_NODE_TYPES_PROVIDER_NAME),
         COMFYUI_GET_WORKFLOW_CAPABILITY_ID => Some(COMFYUI_GET_WORKFLOW_PROVIDER_NAME),
+        COMFYUI_FREE_MEMORY_CAPABILITY_ID => Some(COMFYUI_FREE_MEMORY_PROVIDER_NAME),
         _ => None,
     }
 }
@@ -111,6 +118,9 @@ pub fn comfyui_authoring_description(capability_id: &str) -> Option<&'static str
         ),
         COMFYUI_GET_WORKFLOW_CAPABILITY_ID => Some(
             "List the configured ComfyUI workflow tools with their id, display name, enabled state and parameter bindings, or read the API graph of one of them. Call it without a workflow id to discover what is configured and which arguments a tool accepts; pass a workflow id to read that workflow's graph. Read-only.",
+        ),
+        COMFYUI_FREE_MEMORY_CAPABILITY_ID => Some(
+            "Ask ComfyUI to unload loaded models and/or free cached GPU or unified memory by calling POST /free. Both flags default to true. Use it between workflow stages when a large model needs the memory. Read-only maintenance that never changes configured tools or files.",
         ),
         _ => None,
     }
@@ -142,6 +152,22 @@ pub fn comfyui_authoring_schema(capability_id: &str) -> Value {
                 "workflow": {
                     "type": "string",
                     "description": "Optional id of a configured ComfyUI workflow tool. Omit it to list every configured tool with its parameter bindings."
+                }
+            },
+            "additionalProperties": false
+        }),
+        COMFYUI_FREE_MEMORY_CAPABILITY_ID => json!({
+            "type": "object",
+            "properties": {
+                "unload_models": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Unload running models from memory before freeing caches. Defaults to true."
+                },
+                "free_memory": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Release cached GPU or unified memory. Defaults to true."
                 }
             },
             "additionalProperties": false
@@ -275,8 +301,11 @@ pub fn comfyui_model_description(tool: &ComfyUiWorkflowToolV2) -> String {
 /// The generated statement of per-call facts appended to a workflow tool.
 #[must_use]
 pub fn comfyui_runtime_facts(tool: &ComfyUiWorkflowToolV2) -> String {
+    let timeout = tool
+        .timeout_seconds
+        .unwrap_or(super::settings::DEFAULT_COMFYUI_TIMEOUT_SECONDS);
     format!(
-        "Runs the ComfyUI API workflow `{}` (capability id `comfyui.{}`). Every image the workflow produces is stored, published and returned: `image` and `source.outputPath` name the first, `source.images` lists all of them, and `source.promptId` identifies the ComfyUI queue entry. An argument outside the declared parameter list is refused before ComfyUI is contacted.",
+        "Runs the ComfyUI API workflow `{}` (capability id `comfyui.{}`) and waits up to {timeout} seconds for it to finish. Every image the workflow produces is stored, published and returned: `image` and `source.outputPath` name the first image, `source.images` lists all images, and `source.promptId` identifies the ComfyUI queue entry. Video, audio and GIF outputs are streamed to disk and listed with images in `media` and `source.media`; `source.outputPath` names the first image when any image exists and otherwise the first media output. Parameters declared as upload_image accept a local image path (PNG, JPEG, WebP or GIF up to 64 MiB) that is uploaded to ComfyUI before the workflow runs. An argument outside the declared parameter list is refused before ComfyUI is contacted.",
         workflow_file_name(&tool.workflow_path),
         tool.id
     )
@@ -307,6 +336,13 @@ pub fn comfyui_input_schema(tool: &ComfyUiWorkflowToolV2) -> Value {
         );
         if !parameter.description.trim().is_empty() {
             property.insert("description".into(), json!(parameter.description));
+        } else if parameter.value_kind == super::settings::ComfyUiParameterKindV2::UploadImage {
+            property.insert(
+                "description".into(),
+                json!(
+                    "Absolute local path to an image file (PNG, JPEG, WebP or GIF, at most 64 MiB). The file is uploaded to ComfyUI before the workflow runs."
+                ),
+            );
         }
         if let Some(default) = &parameter.default_value {
             property.insert("default".into(), default.clone());
@@ -354,6 +390,13 @@ pub fn comfyui_frozen_configuration(
         ("endpoint".to_owned(), json!(endpoint)),
         ("workflowPath".to_owned(), json!(tool.workflow_path)),
         ("parameters".to_owned(), Value::Array(parameters)),
+        (
+            "timeoutSeconds".to_owned(),
+            json!(
+                tool.timeout_seconds
+                    .unwrap_or(super::settings::DEFAULT_COMFYUI_TIMEOUT_SECONDS)
+            ),
+        ),
     ])
 }
 
@@ -387,6 +430,7 @@ mod tests {
             workflow_path: "D:\\workflows\\image.json".into(),
             enabled,
             parameters: vec![parameter("prompt", ComfyUiParameterKindV2::String, true)],
+            timeout_seconds: None,
         }
     }
 
@@ -454,17 +498,21 @@ mod tests {
 
     #[test]
     fn the_authoring_helpers_share_the_prefix_but_are_not_workflow_tools() {
-        // Both helpers are ComfyUI capabilities...
+        // All helpers are ComfyUI capabilities...
         assert!(is_comfyui_authoring_capability(
             COMFYUI_NODE_TYPES_CAPABILITY_ID
         ));
         assert!(is_comfyui_authoring_capability(
             COMFYUI_GET_WORKFLOW_CAPABILITY_ID
         ));
-        // ...but neither resolves as a Settings-derived workflow tool, so a
+        assert!(is_comfyui_authoring_capability(
+            COMFYUI_FREE_MEMORY_CAPABILITY_ID
+        ));
+        // ...but none resolves as a Settings-derived workflow tool, so a
         // user workflow tool can never shadow one.
         assert_eq!(comfyui_tool_id(COMFYUI_NODE_TYPES_CAPABILITY_ID), None);
         assert_eq!(comfyui_tool_id(COMFYUI_GET_WORKFLOW_CAPABILITY_ID), None);
+        assert_eq!(comfyui_tool_id(COMFYUI_FREE_MEMORY_CAPABILITY_ID), None);
         assert!(!is_comfyui_workflow_capability(
             COMFYUI_NODE_TYPES_CAPABILITY_ID
         ));
@@ -474,6 +522,10 @@ mod tests {
             Some(COMFYUI_NODE_TYPES_PROVIDER_NAME)
         );
         assert_eq!(
+            comfyui_authoring_provider_name(COMFYUI_FREE_MEMORY_CAPABILITY_ID),
+            Some(COMFYUI_FREE_MEMORY_PROVIDER_NAME)
+        );
+        assert_eq!(
             comfyui_authoring_schema(COMFYUI_GET_WORKFLOW_CAPABILITY_ID)["required"],
             json!(null)
         );
@@ -481,6 +533,54 @@ mod tests {
             comfyui_authoring_schema(COMFYUI_NODE_TYPES_CAPABILITY_ID)["properties"]["limit"]["maximum"],
             json!(200)
         );
+        // The memory helper has a closed schema with both optional booleans.
+        let memory_schema = comfyui_authoring_schema(COMFYUI_FREE_MEMORY_CAPABILITY_ID);
+        assert_eq!(memory_schema["additionalProperties"], json!(false));
+        assert_eq!(memory_schema.get("required"), None);
+        assert_eq!(
+            memory_schema["properties"]["unload_models"]["type"],
+            json!("boolean")
+        );
+        assert_eq!(
+            memory_schema["properties"]["unload_models"]["default"],
+            json!(true)
+        );
+        assert_eq!(
+            memory_schema["properties"]["free_memory"]["default"],
+            json!(true)
+        );
+        assert!(COMFYUI_RESERVED_TOOL_IDS.contains(&"free_memory"));
+        assert_eq!(
+            comfyui_authoring_provider_name(COMFYUI_FREE_MEMORY_CAPABILITY_ID),
+            Some("comfyui_free_memory")
+        );
+    }
+
+    #[test]
+    fn upload_image_and_timeout_reach_the_schema_and_frozen_configuration() {
+        let mut tool = workflow_tool("video", true);
+        let mut image = parameter("image", ComfyUiParameterKindV2::UploadImage, true);
+        image.node_id = "10".into();
+        image.input_name = "image".into();
+        image.description.clear();
+        tool.parameters = vec![image];
+        tool.timeout_seconds = Some(900);
+        let schema = comfyui_input_schema(&tool);
+        assert_eq!(schema["properties"]["image"]["type"], json!("string"));
+        assert_eq!(schema["required"], json!(["image"]));
+        assert!(
+            schema["properties"]["image"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("PNG")
+        );
+        let frozen = comfyui_frozen_configuration(&tool, "http://127.0.0.1:8188/");
+        assert_eq!(frozen["timeoutSeconds"], json!(900));
+        assert_eq!(frozen["parameters"][0]["valueKind"], json!("upload_image"));
+        // An older tool without the field freezes at the documented default.
+        tool.timeout_seconds = None;
+        let frozen = comfyui_frozen_configuration(&tool, "http://127.0.0.1:8188/");
+        assert_eq!(frozen["timeoutSeconds"], json!(600));
     }
 
     #[test]

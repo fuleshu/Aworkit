@@ -10,14 +10,18 @@
 //! cannot exhaust the process. A failure is always a typed, named error that
 //! includes the endpoint; no method falls back silently to another host.
 
-use std::io::Read as _;
-use std::time::{Duration, Instant};
+use std::{
+    io::{Read as _, Write as _},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use reqwest::Url;
-use reqwest::blocking::Client;
+use reqwest::blocking::{Body, Client};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Endpoint Aworkit assumes when the user has not configured one.
@@ -33,12 +37,20 @@ const MAXIMUM_OBJECT_INFO_BYTES: usize = 32 * 1024 * 1024;
 const MAXIMUM_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 /// Largest accepted `GET /view` image.
 pub const MAXIMUM_IMAGE_BYTES: usize = 32 * 1024 * 1024;
-/// Bound for the small control endpoints (`/system_stats`, `/prompt`).
+/// Largest accepted local image uploaded through `POST /upload/image`.
+pub const MAXIMUM_UPLOAD_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Largest accepted streamed media (`GET /view` for video, audio and GIF).
+pub const MAXIMUM_MEDIA_BYTES: usize = 512 * 1024 * 1024;
+/// Bound for the small control endpoints (`/system_stats`, `/prompt`, `/free`).
 const MAXIMUM_CONTROL_BYTES: usize = 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Timeout for one streamed media transfer.
+pub const MEDIA_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const MAXIMUM_ENDPOINT_BYTES: usize = 2_048;
+/// Largest filename or subfolder ComfyUI may report back.
+const MAXIMUM_MEDIA_FIELD_BYTES: usize = 1_024;
 
 /// Deterministic ComfyUI client or workflow-inspection failure.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
@@ -83,6 +95,53 @@ pub enum ComfyUiError {
     /// The workflow is not a ComfyUI API-format graph.
     #[error("the workflow is not a ComfyUI API-format graph: {0}")]
     InvalidWorkflow(String),
+    /// A local image path supplied for upload is missing or unusable.
+    #[error("ComfyUI image upload is unusable for {path}: {cause}")]
+    InvalidUpload {
+        /// Local path that was rejected.
+        path: String,
+        /// What was wrong with it.
+        cause: String,
+    },
+    /// A local image supplied for upload exceeds the 64 MiB bound.
+    #[error("ComfyUI image upload {path} exceeds {maximum_bytes} bytes.")]
+    UploadTooLarge {
+        /// Local path that was rejected.
+        path: String,
+        /// Byte bound that was exceeded.
+        maximum_bytes: usize,
+    },
+    /// A local file supplied for upload is not a supported image format.
+    #[error("ComfyUI image upload {path} must be a PNG, JPEG, WebP or GIF image.")]
+    UploadUnsupported {
+        /// Local path that was rejected.
+        path: String,
+    },
+    /// A streamed media transfer was cancelled before it completed.
+    #[error("ComfyUI request at {endpoint} was cancelled.")]
+    Cancelled {
+        /// Normalized endpoint that was attempted.
+        endpoint: String,
+    },
+    /// A streamed media file could not be written to its destination.
+    #[error("ComfyUI could not write {path}: {cause}")]
+    Destination {
+        /// Destination path that failed.
+        path: String,
+        /// Underlying filesystem cause.
+        cause: String,
+    },
+}
+
+/// One media file streamed directly to disk from `GET /view`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComfyUiStreamedFileV1 {
+    /// Final collision-free path the file was written to.
+    pub path: PathBuf,
+    /// Number of bytes in the file.
+    pub byte_length: u64,
+    /// SHA-256 content hash as lowercase hex.
+    pub sha256: String,
 }
 
 /// Value kind of one editable workflow input, derived from its current value.
@@ -484,6 +543,383 @@ impl ComfyUiClient {
             }
         })
     }
+
+    /// `POST /free`, asking ComfyUI to unload models and/or release cached
+    /// memory. This is a bounded control call; an empty success body is valid.
+    ///
+    /// # Errors
+    ///
+    /// Returns a named transport, status, bound or payload error.
+    pub fn free_memory(&self, unload_models: bool, free_memory: bool) -> Result<(), ComfyUiError> {
+        let body = serde_json::json!({
+            "unload_models": unload_models,
+            "free_memory": free_memory,
+        });
+        self.post_json("/free", &body, MAXIMUM_CONTROL_BYTES)?;
+        Ok(())
+    }
+
+    /// Uploads one local image to ComfyUI with multipart `POST /upload/image`
+    /// and returns the filename reference to inject into the workflow input.
+    ///
+    /// The path is validated before any HTTP request: it must be a readable
+    /// regular file of at most 64 MiB, and both its extension and leading bytes
+    /// must identify a PNG, JPEG, WebP or GIF image. The upload filename is
+    /// derived from the SHA-256 content hash while preserving the extension, so
+    /// two different files never collide and re-uploading the same file is
+    /// deterministic. The request carries `type=input`, `overwrite=true` and a
+    /// streamed multipart body (the file is not buffered whole in memory).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComfyUiError::InvalidUpload`],
+    /// [`ComfyUiError::UploadTooLarge`] or [`ComfyUiError::UploadUnsupported`]
+    /// before contacting ComfyUI, or a named transport, status, bound or
+    /// payload error from the upload itself.
+    pub fn upload_image(&self, path: &Path) -> Result<String, ComfyUiError> {
+        let path_text = path.display().to_string();
+        let (extension, mime, byte_length) = validate_upload_image(path)?;
+        let digest = sha256_file(path)?;
+        let upload_name = format!("aworkit-{digest}.{extension}");
+        let boundary = format!("----aworkitcomfyui{digest}");
+        let prefix = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{upload_name}\"\r\nContent-Type: {mime}\r\n\r\n"
+        );
+        let suffix = format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n--{boundary}--\r\n"
+        );
+        let file = std::fs::File::open(path).map_err(|error| ComfyUiError::InvalidUpload {
+            path: path_text.clone(),
+            cause: error.to_string(),
+        })?;
+        let total_length = u64::try_from(prefix.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(byte_length)
+            .saturating_add(u64::try_from(suffix.len()).unwrap_or(u64::MAX));
+        let reader = std::io::Cursor::new(prefix.into_bytes())
+            .chain(file)
+            .chain(std::io::Cursor::new(suffix.into_bytes()));
+        let url = self.url("/upload/image")?;
+        let response = self
+            .client
+            .post(url)
+            .header("Accept", "application/json")
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .timeout(IMAGE_REQUEST_TIMEOUT)
+            .body(Body::sized(reader, total_length))
+            .send()
+            .map_err(|error| self.transport(&error))?;
+        let value = self.decode_json(response, MAXIMUM_CONTROL_BYTES)?;
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| {
+                !name.is_empty() && name.len() <= MAXIMUM_MEDIA_FIELD_BYTES && !name.contains('\0')
+            })
+            .ok_or_else(|| ComfyUiError::Malformed {
+                endpoint: self.endpoint.clone(),
+                cause: "the upload response carried no usable filename".into(),
+            })?
+            .to_owned();
+        let subfolder = value
+            .get("subfolder")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim_matches('/');
+        if subfolder.len() > MAXIMUM_MEDIA_FIELD_BYTES || subfolder.contains('\0') {
+            return Err(ComfyUiError::Malformed {
+                endpoint: self.endpoint.clone(),
+                cause: "the upload response carried an unusable subfolder".into(),
+            });
+        }
+        if subfolder.is_empty() {
+            Ok(name)
+        } else {
+            Ok(format!("{subfolder}/{name}"))
+        }
+    }
+
+    /// Streams `GET /view` directly to `destination`, bounded to
+    /// `maximum_bytes` and `timeout`, without buffering the payload in memory.
+    ///
+    /// The bytes are written to a temporary file beside the destination while
+    /// hashing, then persisted under `destination`; when that name already
+    /// exists the content hash is inserted before the extension so an unrelated
+    /// file is never overwritten. `cancelled` is consulted between chunks, so a
+    /// cancelled Run stops the transfer and removes the partial file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComfyUiError::ResponseTooLarge`] when the response exceeds
+    /// `maximum_bytes`, [`ComfyUiError::Cancelled`] when cancelled, a named
+    /// transport/status/payload error, or [`ComfyUiError::Destination`] when the
+    /// file cannot be written.
+    pub fn stream_view_to_file(
+        &self,
+        filename: &str,
+        subfolder: &str,
+        kind: &str,
+        destination: &Path,
+        maximum_bytes: usize,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ComfyUiStreamedFileV1, ComfyUiError> {
+        let url = self.url("/view")?;
+        let mut request = self.client.get(url).query(&[
+            ("filename", filename.to_owned()),
+            ("subfolder", subfolder.to_owned()),
+            ("type", kind.to_owned()),
+        ]);
+        request = request.timeout(timeout);
+        let mut response = request.send().map_err(|error| self.transport(&error))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ComfyUiError::Status {
+                endpoint: self.endpoint.clone(),
+                status: status.as_u16(),
+            });
+        }
+        if let Some(length) = response.content_length() {
+            if length > u64::try_from(maximum_bytes).unwrap_or(u64::MAX) {
+                return Err(ComfyUiError::ResponseTooLarge {
+                    endpoint: self.endpoint.clone(),
+                    maximum_bytes,
+                });
+            }
+        }
+        let parent = destination
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|error| ComfyUiError::Destination {
+            path: destination.display().to_string(),
+            cause: error.to_string(),
+        })?;
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(parent).map_err(|error| ComfyUiError::Destination {
+                path: destination.display().to_string(),
+                cause: error.to_string(),
+            })?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        let mut total: u64 = 0;
+        let maximum = u64::try_from(maximum_bytes).unwrap_or(u64::MAX);
+        loop {
+            if cancelled() {
+                return Err(ComfyUiError::Cancelled {
+                    endpoint: self.endpoint.clone(),
+                });
+            }
+            let read = response
+                .read(&mut buffer)
+                .map_err(|error| ComfyUiError::Malformed {
+                    endpoint: self.endpoint.clone(),
+                    cause: error.to_string(),
+                })?;
+            if read == 0 {
+                break;
+            }
+            total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+            if total > maximum {
+                return Err(ComfyUiError::ResponseTooLarge {
+                    endpoint: self.endpoint.clone(),
+                    maximum_bytes,
+                });
+            }
+            hasher.update(&buffer[..read]);
+            temporary
+                .as_file_mut()
+                .write_all(&buffer[..read])
+                .map_err(|error| ComfyUiError::Destination {
+                    path: destination.display().to_string(),
+                    cause: error.to_string(),
+                })?;
+        }
+        if cancelled() {
+            return Err(ComfyUiError::Cancelled {
+                endpoint: self.endpoint.clone(),
+            });
+        }
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| ComfyUiError::Destination {
+                path: destination.display().to_string(),
+                cause: error.to_string(),
+            })?;
+        let digest = format!("{:x}", hasher.finalize());
+        let mut final_path = if destination.exists() {
+            collision_path(destination, &digest)
+        } else {
+            destination.to_path_buf()
+        };
+        loop {
+            match temporary.persist_noclobber(&final_path) {
+                Ok(_) => break,
+                Err(error)
+                    if error.error.kind() == std::io::ErrorKind::AlreadyExists
+                        && final_path == destination =>
+                {
+                    // A concurrent writer took the plain name after our check;
+                    // retry under the content-hash name so nothing is replaced.
+                    temporary = error.file;
+                    final_path = collision_path(destination, &digest);
+                }
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // The content-hash path already exists; when it is the same
+                    // content the existing file is already the answer.
+                    let existing = std::fs::metadata(&final_path);
+                    if existing.is_ok_and(|metadata| metadata.len() == total) {
+                        return Ok(ComfyUiStreamedFileV1 {
+                            path: final_path,
+                            byte_length: total,
+                            sha256: digest,
+                        });
+                    }
+                    return Err(ComfyUiError::Destination {
+                        path: final_path.display().to_string(),
+                        cause: "a different file already uses this path".into(),
+                    });
+                }
+                Err(error) => {
+                    return Err(ComfyUiError::Destination {
+                        path: final_path.display().to_string(),
+                        cause: error.error.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(ComfyUiStreamedFileV1 {
+            path: final_path,
+            byte_length: total,
+            sha256: digest,
+        })
+    }
+}
+
+/// Validates one local image path for upload, returning `(extension, mime,
+/// byte_length)`. Every failure happens before any request is sent.
+fn validate_upload_image(path: &Path) -> Result<(String, &'static str, u64), ComfyUiError> {
+    let path_text = path.display().to_string();
+    let metadata = std::fs::metadata(path).map_err(|error| ComfyUiError::InvalidUpload {
+        path: path_text.clone(),
+        cause: error.to_string(),
+    })?;
+    if !metadata.is_file() {
+        return Err(ComfyUiError::InvalidUpload {
+            path: path_text,
+            cause: "the path is not a regular file".into(),
+        });
+    }
+    let byte_length = metadata.len();
+    if byte_length > u64::try_from(MAXIMUM_UPLOAD_IMAGE_BYTES).unwrap_or(u64::MAX) {
+        return Err(ComfyUiError::UploadTooLarge {
+            path: path_text,
+            maximum_bytes: MAXIMUM_UPLOAD_IMAGE_BYTES,
+        });
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => {
+            return Err(ComfyUiError::UploadUnsupported { path: path_text });
+        }
+    };
+    let mut header = [0_u8; 12];
+    let mut file = std::fs::File::open(path).map_err(|error| ComfyUiError::InvalidUpload {
+        path: path_text.clone(),
+        cause: error.to_string(),
+    })?;
+    let mut read = 0;
+    while read < header.len() {
+        match file.read(&mut header[read..]) {
+            Ok(0) => break,
+            Ok(count) => read += count,
+            Err(error) => {
+                return Err(ComfyUiError::InvalidUpload {
+                    path: path_text,
+                    cause: error.to_string(),
+                });
+            }
+        }
+    }
+    if image_mime_of_magic(&header[..read]) != Some(mime) {
+        return Err(ComfyUiError::UploadUnsupported { path: path_text });
+    }
+    Ok((extension, mime, byte_length))
+}
+
+/// Identifies the supported image formats from their leading bytes.
+fn image_mime_of_magic(header: &[u8]) -> Option<&'static str> {
+    if header.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if header.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// SHA-256 of one file read in bounded chunks, refusing a file that grew past
+/// the upload bound after validation.
+fn sha256_file(path: &Path) -> Result<String, ComfyUiError> {
+    let path_text = path.display().to_string();
+    let mut file = std::fs::File::open(path).map_err(|error| ComfyUiError::InvalidUpload {
+        path: path_text.clone(),
+        cause: error.to_string(),
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| ComfyUiError::InvalidUpload {
+                path: path_text.clone(),
+                cause: error.to_string(),
+            })?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        if total > u64::try_from(MAXIMUM_UPLOAD_IMAGE_BYTES).unwrap_or(u64::MAX) {
+            return Err(ComfyUiError::UploadTooLarge {
+                path: path_text,
+                maximum_bytes: MAXIMUM_UPLOAD_IMAGE_BYTES,
+            });
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Inserts the short content hash before a path's extension, so a second
+/// streamed file with the same name never replaces the first.
+fn collision_path(path: &Path, digest: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_owned());
+    let short = &digest[..digest.len().min(12)];
+    let collided = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => format!("{stem}-{short}.{extension}"),
+        _ => format!("{name}-{short}"),
+    };
+    path.with_file_name(collided)
 }
 
 /// Reads a response body up to `maximum_bytes`, refusing a larger body instead
@@ -712,7 +1148,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{
-        io::Write as _,
         net::TcpListener,
         thread::{self, JoinHandle},
     };
@@ -923,5 +1358,410 @@ mod tests {
         let client = ComfyUiClient::new("http://127.0.0.1:1").unwrap();
         let error = client.system_stats().unwrap_err();
         assert!(error.to_string().contains("http://127.0.0.1:1/"));
+    }
+
+    /// Reads one complete HTTP request (headers and Content-Length body) from a
+    /// mock connection.
+    fn read_http_request(stream: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut raw = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        let header_end = loop {
+            let read = std::io::Read::read(stream, &mut buffer).ok()?;
+            if read == 0 {
+                return None;
+            }
+            raw.extend_from_slice(&buffer[..read]);
+            if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+            if raw.len() > 1024 * 1024 {
+                return None;
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let content_length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_length {
+            let read = std::io::Read::read(stream, &mut buffer).ok()?;
+            if read == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buffer[..read]);
+        }
+        let body_end = (header_end + content_length).min(raw.len());
+        Some((head, raw[header_end..body_end].to_vec()))
+    }
+
+    fn write_json_response(stream: &mut std::net::TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = std::io::Write::write_all(stream, response.as_bytes());
+    }
+
+    #[test]
+    fn upload_image_streams_multipart_with_content_hash_and_returns_injected_name() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("reference.png");
+        let content = b"\x89PNG\r\n\x1a\nfixture-image-bytes";
+        std::fs::write(&path, content).unwrap();
+        let expected_digest = format!("{:x}", Sha256::digest(content));
+        let digest_for_server = expected_digest.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server: JoinHandle<(String, Vec<u8>)> = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream).expect("a complete upload request");
+            let response = json!({
+                "name": format!("aworkit-{digest_for_server}.png"),
+                "subfolder": "inputs",
+                "type": "input",
+            })
+            .to_string();
+            write_json_response(&mut stream, &response);
+            request
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        let injected = client.upload_image(&path).unwrap();
+        let (head, body) = server.join().unwrap();
+
+        assert!(head.starts_with("POST /upload/image HTTP/1.1\r\n"));
+        assert!(head.contains("multipart/form-data; boundary=----aworkitcomfyui"));
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains(&format!(
+            "name=\"image\"; filename=\"aworkit-{expected_digest}.png\""
+        )));
+        assert!(text.contains("Content-Type: image/png"));
+        assert!(text.contains("name=\"type\"\r\n\r\ninput"));
+        assert!(text.contains("name=\"overwrite\"\r\n\r\ntrue"));
+        assert!(
+            body.windows(content.len())
+                .any(|window| window == content.as_slice())
+        );
+        assert_eq!(injected, format!("inputs/aworkit-{expected_digest}.png"));
+    }
+
+    #[test]
+    fn upload_image_rejects_missing_unsupported_and_oversized_files_before_contacting_http() {
+        let root = tempfile::tempdir().unwrap();
+        // The endpoint is deliberately unreachable: validation must happen first.
+        let client = ComfyUiClient::new("http://127.0.0.1:1").unwrap();
+
+        let missing = root.path().join("missing.png");
+        assert!(matches!(
+            client.upload_image(&missing),
+            Err(ComfyUiError::InvalidUpload { .. })
+        ));
+
+        let directory = root.path().join("directory.png");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(matches!(
+            client.upload_image(&directory),
+            Err(ComfyUiError::InvalidUpload { .. })
+        ));
+
+        let wrong_extension = root.path().join("notes.txt");
+        std::fs::write(&wrong_extension, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(matches!(
+            client.upload_image(&wrong_extension),
+            Err(ComfyUiError::UploadUnsupported { .. })
+        ));
+
+        let wrong_bytes = root.path().join("not-an-image.png");
+        std::fs::write(&wrong_bytes, b"plain text").unwrap();
+        assert!(matches!(
+            client.upload_image(&wrong_bytes),
+            Err(ComfyUiError::UploadUnsupported { .. })
+        ));
+
+        let oversized = root.path().join("large.png");
+        std::fs::write(&oversized, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&oversized)
+            .unwrap()
+            .set_len((MAXIMUM_UPLOAD_IMAGE_BYTES + 1) as u64)
+            .unwrap();
+        assert!(matches!(
+            client.upload_image(&oversized),
+            Err(ComfyUiError::UploadTooLarge { .. })
+        ));
+
+        let valid = root.path().join("valid.png");
+        std::fs::write(&valid, b"\x89PNG\r\n\x1a\npayload").unwrap();
+        let error = client.upload_image(&valid).unwrap_err();
+        assert!(matches!(error, ComfyUiError::Unreachable { .. }));
+        assert!(error.to_string().contains("http://127.0.0.1:1/"));
+    }
+
+    #[test]
+    fn upload_image_without_a_subfolder_returns_the_plain_filename() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("input.gif");
+        std::fs::write(&path, b"GIF89a-fixture").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_json_response(
+                &mut stream,
+                r#"{"name":"aworkit-fixture.gif","subfolder":"","type":"input"}"#,
+            );
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        assert_eq!(client.upload_image(&path).unwrap(), "aworkit-fixture.gif");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn free_memory_posts_both_flags_to_the_free_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server: JoinHandle<(String, Vec<u8>)> = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_http_request(&mut stream).expect("a complete free request");
+            write_json_response(&mut stream, "{}");
+            request
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        client.free_memory(true, false).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /free HTTP/1.1\r\n"));
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            payload,
+            json!({"unload_models": true, "free_memory": false})
+        );
+    }
+
+    #[test]
+    fn free_memory_reports_a_named_status_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        let error = client.free_memory(true, true).unwrap_err();
+        assert_eq!(
+            error,
+            ComfyUiError::Status {
+                endpoint: format!("http://{address}/"),
+                status: 503,
+            }
+        );
+        server.join().unwrap();
+    }
+
+    fn spawn_view_stream(body: Vec<u8>, content_length: Option<usize>) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0_u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let mut response = if let Some(length) = content_length {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                }
+                .into_bytes();
+                response.extend_from_slice(&body);
+                let _ = std::io::Write::write_all(&mut stream, &response);
+            }
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[test]
+    fn wait_for_history_reports_the_requested_timeout_bound() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut stream);
+            write_json_response(&mut stream, "{}");
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        let error = client
+            .wait_for_history("pending-prompt", Duration::ZERO)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("prompt pending-prompt did not finish within 0 seconds")
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_view_writes_a_collision_free_file_and_hashes_it() {
+        let root = tempfile::tempdir().unwrap();
+        let body = b"mp4-fixture-bytes".to_vec();
+        let (endpoint, server) = spawn_view_stream(body.clone(), Some(body.len()));
+        let client = ComfyUiClient::new(&endpoint).unwrap();
+        let destination = root.path().join("media").join("comfyui").join("out.mp4");
+        let streamed = client
+            .stream_view_to_file(
+                "out.mp4",
+                "sub",
+                "output",
+                &destination,
+                MAXIMUM_MEDIA_BYTES,
+                Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(streamed.path, destination);
+        assert_eq!(streamed.byte_length, body.len() as u64);
+        assert_eq!(streamed.sha256, format!("{:x}", Sha256::digest(&body)));
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        server.join().unwrap();
+
+        // A second, different stream with the same destination name keeps both.
+        let other_body = b"second-video".to_vec();
+        let (endpoint, server) = spawn_view_stream(other_body.clone(), Some(other_body.len()));
+        let client = ComfyUiClient::new(&endpoint).unwrap();
+        let second = client
+            .stream_view_to_file(
+                "out.mp4",
+                "sub",
+                "output",
+                &destination,
+                MAXIMUM_MEDIA_BYTES,
+                Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap();
+        assert_ne!(second.path, destination);
+        assert!(second.path.is_file());
+        assert_eq!(std::fs::read(&second.path).unwrap(), other_body);
+        assert_eq!(std::fs::read(&destination).unwrap(), body);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_view_refuses_an_oversized_response_with_or_without_content_length() {
+        let root = tempfile::tempdir().unwrap();
+        // Content-Length above the bound is refused before reading the body.
+        let body = vec![b'x'; 64];
+        let (endpoint, server) = spawn_view_stream(body.clone(), Some(body.len()));
+        let client = ComfyUiClient::new(&endpoint).unwrap();
+        let destination = root.path().join("too-large.mp4");
+        let error = client
+            .stream_view_to_file(
+                "too-large.mp4",
+                "",
+                "output",
+                &destination,
+                16,
+                Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ComfyUiError::ResponseTooLarge {
+                endpoint: format!("{endpoint}/"),
+                maximum_bytes: 16,
+            }
+        );
+        assert!(!destination.exists());
+        server.join().unwrap();
+
+        // A body streamed without Content-Length is bounded while reading.
+        let (endpoint, server) = spawn_view_stream(body, None);
+        let client = ComfyUiClient::new(&endpoint).unwrap();
+        let error = client
+            .stream_view_to_file(
+                "too-large.mp4",
+                "",
+                "output",
+                &destination,
+                16,
+                Duration::from_secs(5),
+                &|| false,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ComfyUiError::ResponseTooLarge {
+                endpoint: format!("{endpoint}/"),
+                maximum_bytes: 16,
+            }
+        );
+        assert!(!destination.exists());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_view_stops_when_cancelled_and_on_timeout() {
+        let root = tempfile::tempdir().unwrap();
+        let body = vec![b'x'; 64];
+        let (endpoint, server) = spawn_view_stream(body.clone(), Some(body.len()));
+        let client = ComfyUiClient::new(&endpoint).unwrap();
+        let destination = root.path().join("cancelled.mp4");
+        let error = client
+            .stream_view_to_file(
+                "cancelled.mp4",
+                "",
+                "output",
+                &destination,
+                MAXIMUM_MEDIA_BYTES,
+                Duration::from_secs(5),
+                &|| true,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ComfyUiError::Cancelled {
+                endpoint: format!("{endpoint}/"),
+            }
+        );
+        assert!(!destination.exists());
+        server.join().unwrap();
+
+        // A server that accepts and never answers expires under the bounded
+        // timeout instead of hanging the call.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                thread::sleep(Duration::from_millis(200));
+                drop(stream);
+            }
+        });
+        let client = ComfyUiClient::new(&format!("http://{address}")).unwrap();
+        let error = client
+            .stream_view_to_file(
+                "slow.mp4",
+                "",
+                "output",
+                &destination,
+                MAXIMUM_MEDIA_BYTES,
+                Duration::from_millis(50),
+                &|| false,
+            )
+            .unwrap_err();
+        assert!(matches!(error, ComfyUiError::Unreachable { .. }));
+        assert!(error.to_string().contains(&format!("http://{address}/")));
+        assert!(!destination.exists());
+        server.join().unwrap();
     }
 }

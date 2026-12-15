@@ -521,6 +521,7 @@ impl FileToolDispatcherV1 {
             child: Some(child_id.to_string()),
             // A delegated child keeps the frozen Chat compaction policy.
             compaction: None,
+            fresh_context: false,
         };
         context.node_id = stable(&agent.node_id).map_err(|e| e.to_string())?;
         context.delegation = Some(child_id.clone());

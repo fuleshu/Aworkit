@@ -36,21 +36,37 @@ Diagnostics go to standard error; every byte on standard output is JSON-RPC.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "ffmpeg-bridge"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 DEFAULT_TIMEOUT = 300.0
 MAXIMUM_TIMEOUT = 3600.0
 MAX_ARGUMENTS = 256
 MAX_ARGUMENT_BYTES = 4096
+MAX_SAMPLE_FRAMES = 16
+DEFAULT_SAMPLE_COUNT = 8
+MAX_SAMPLE_TIMESTAMPS = 64
+DEFAULT_MAX_WIDTH = 720
+SAFE_ZONE_OVERLAYS = ("none", "tiktok_9x16", "reels_9x16")
+# (top, bottom, right) danger-zone ratios for a 9:16 frame.
+SAFE_ZONE_RATIOS = {
+    "tiktok_9x16": (0.10, 0.25, 0.15),
+    "reels_9x16": (0.10, 0.20, 0.15),
+}
+CONTACT_SHEET_COLUMNS = 4
+CONTACT_SHEET_TILE_WIDTH = 480
 
 VIDEO_CODECS = {
     "copy",
@@ -237,6 +253,71 @@ def tool_definitions() -> list[dict]:
                     "include_raw": {"type": "boolean", "description": "Include the complete ffprobe JSON as well as the summary. Default false."},
                 },
                 "required": ["input"],
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "ffmpeg_sample_frames",
+            "description": "Extract evenly spaced frames (merged with optional requested timestamps) from a video and optionally render a labeled contact-sheet grid with per-tile timestamp burn-in and semi-transparent 9:16 safe-zone overlays. Creates images; never modifies or overwrites the input video.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "input_path": {"type": "string", "description": "Video file to sample. Never modified or overwritten."},
+                    "output_dir": {"type": "string", "description": "Destination folder for the extracted frames and contact sheet. Created if missing."},
+                    "count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_SAMPLE_FRAMES,
+                        "description": f"Number of evenly spaced frames to sample (default {DEFAULT_SAMPLE_COUNT}, maximum {MAX_SAMPLE_FRAMES}).",
+                    },
+                    "timestamps": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "maxItems": MAX_SAMPLE_TIMESTAMPS,
+                        "description": "Additional timestamps in seconds, merged, deduplicated and sorted with the evenly spaced frames and clamped inside the video duration.",
+                    },
+                    "contact_sheet": {"type": "boolean", "description": "Render a labeled contact-sheet grid with timestamp burn-in on each tile. Default true."},
+                    "safe_zone_overlay": {
+                        "type": "string",
+                        "enum": list(SAFE_ZONE_OVERLAYS),
+                        "description": "Semi-transparent danger-zone margins for 9:16 video drawn onto the contact sheet only (never onto individual frames or the source video). Default none.",
+                    },
+                    "max_width": {
+                        "type": "integer",
+                        "minimum": 16,
+                        "maximum": 7680,
+                        "description": f"Width in pixels of each extracted frame, preserving aspect ratio (default {DEFAULT_MAX_WIDTH}).",
+                    },
+                },
+                "required": ["input_path", "output_dir"],
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "ffmpeg_qc_probe",
+            "description": "Run deterministic technical quality control on a video: exact stream specs and tags from ffprobe, plus a single-pass FFmpeg filter graph (ebur128 peak=true, blackdetect, freezedetect) for integrated LUFS, true peak, black intervals and freeze intervals. Checks optional thresholds and metadata-leak patterns across container and all stream tags. Read-only.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "input_path": {"type": "string", "description": "Video file to inspect. Read-only; never modified."},
+                    "expected_width": {"type": "integer", "minimum": 1, "maximum": 7680, "description": "Fail when the video width differs from this value."},
+                    "expected_height": {"type": "integer", "minimum": 1, "maximum": 7680, "description": "Fail when the video height differs from this value."},
+                    "expected_fps": {"type": "number", "exclusiveMinimum": 0, "maximum": 240, "description": "Fail when the frame rate differs from this value by more than 0.05 fps."},
+                    "target_lufs": {"type": "number", "description": "Target EBU R128 integrated loudness in LUFS."},
+                    "lufs_tolerance": {"type": "number", "exclusiveMinimum": 0, "description": "Allowed deviation from target_lufs in LU. Default 1.0 when target_lufs is set."},
+                    "max_true_peak_dbtp": {"type": "number", "description": "Fail when true peak (dBTP) exceeds this value."},
+                    "black_min_duration": {"type": "number", "exclusiveMinimum": 0, "description": "Fail when any detected black interval lasts at least this many seconds."},
+                    "freeze_min_duration": {"type": "number", "exclusiveMinimum": 0, "description": "Fail when any detected frozen interval lasts at least this many seconds."},
+                    "forbid_metadata_patterns": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 1, "maxLength": 256},
+                        "maxItems": MAX_SAMPLE_TIMESTAMPS,
+                        "description": "Tag names or patterns to reject in container and stream metadata. Patterns with * or ? use case-insensitive glob matching; otherwise a case-insensitive substring match against the tag key or value.",
+                    },
+                },
+                "required": ["input_path"],
             },
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
@@ -623,6 +704,334 @@ class Bridge:
             result["raw"] = probe
         return result
 
+    # ---- quality-control and frame-sampling tools -----------------------
+
+    @staticmethod
+    def _same_path(first: str, second: str) -> bool:
+        return os.path.normcase(os.path.abspath(first)) == os.path.normcase(os.path.abspath(second))
+
+    def _guard_artifact_path(self, input_path: str, output_path: str) -> str:
+        if self._same_path(input_path, output_path):
+            raise BridgeError(
+                "The output would overwrite the input file.",
+                "Choose a different output folder or file name; the input is never modified.",
+            )
+        if os.path.isdir(output_path):
+            raise BridgeError(f"Output path is a directory: {output_path}", "Choose a file path, not a folder.")
+        return output_path
+
+    def _extract_frame(self, input_path: str, frame_path: str, timestamp: float, max_width: int) -> None:
+        argv = [
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{timestamp:.3f}",
+            "-i", input_path,
+            "-frames:v", "1",
+            "-vf", f"scale={max_width}:-2:flags=lanczos",
+            "-q:v", "2",
+            frame_path,
+        ]
+        self._run(self.ffmpeg, argv, self.timeout)
+
+    def _render_contact_sheet(
+        self,
+        frames: list[dict],
+        output_dir: str,
+        contact_path: str,
+        overlay: str,
+        max_width: int,
+    ) -> None:
+        count = len(frames)
+        columns = min(CONTACT_SHEET_COLUMNS, max(1, count))
+        rows = int(math.ceil(count / columns))
+        tile_width = max(16, min(max_width, CONTACT_SHEET_TILE_WIDTH))
+        font_size = max(12, tile_width // 24)
+        font = _find_font()
+        font_option = f"fontfile={_filter_escape(font)}" if font else "font=Sans"
+        try:
+            with tempfile.TemporaryDirectory(prefix=".aworkit-sheet-", dir=output_dir) as temp_dir:
+                for index, frame in enumerate(frames):
+                    tile_path = os.path.join(temp_dir, f"tile_{index:03d}.png")
+                    filters = [f"scale={tile_width}:-2:flags=lanczos"]
+                    ratios = SAFE_ZONE_RATIOS.get(overlay)
+                    if ratios:
+                        top, bottom, right = ratios
+                        filters.append(f"drawbox=x=0:y=0:w=iw:h=ih*{top:.2f}:color=red@0.25:t=fill")
+                        filters.append(
+                            f"drawbox=x=0:y=ih*{1.0 - bottom:.2f}:w=iw:h=ih*{bottom:.2f}:color=red@0.25:t=fill"
+                        )
+                        filters.append(
+                            f"drawbox=x=iw*{1.0 - right:.2f}:y=0:w=iw*{right:.2f}:h=ih:color=red@0.25:t=fill"
+                        )
+                    label = _format_timecode(frame["timestampSec"])
+                    filters.append(
+                        f"drawtext={font_option}:text={_filter_escape(label)}:"
+                        f"fontcolor=white:fontsize={font_size}:box=1:boxcolor=black@0.65:boxborderw=4:x=8:y=8"
+                    )
+                    argv = [
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", frame["path"],
+                        "-vf", ",".join(filters),
+                        "-frames:v", "1", "-update", "1",
+                        tile_path,
+                    ]
+                    self._run(self.ffmpeg, argv, self.timeout)
+                    if not os.path.isfile(tile_path):
+                        raise BridgeError(
+                            f"Failed to label the contact-sheet tile for {frame['timestampSec']}s.",
+                            "Check that this FFmpeg build includes the drawtext filter and a usable font.",
+                        )
+                sequence = os.path.join(temp_dir, "tile_%03d.png")
+                argv = [
+                    "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-framerate", "1", "-i", sequence,
+                    "-vf", f"tile={columns}x{rows}:padding=4:margin=4:color=black",
+                    "-frames:v", "1", "-update", "1",
+                    contact_path,
+                ]
+                self._run(self.ffmpeg, argv, self.timeout)
+        except OSError as error:
+            raise BridgeError(
+                "Could not create a temporary folder for the contact sheet.",
+                str(error),
+            ) from error
+
+    def sample_frames(self, arguments: dict) -> dict:
+        _reject_unknown_arguments(
+            arguments,
+            ("input_path", "output_dir", "count", "timestamps", "contact_sheet", "safe_zone_overlay", "max_width"),
+        )
+        input_path = self._resolve(arguments.get("input_path", ""), must_exist=True)
+        output_dir_value = arguments.get("output_dir")
+        if not isinstance(output_dir_value, str) or not output_dir_value.strip():
+            raise BridgeError("`output_dir` is required.", "Provide the destination folder for the frames.")
+        output_dir = self._resolve(output_dir_value, must_exist=False)
+        if os.path.exists(output_dir) and not os.path.isdir(output_dir):
+            raise BridgeError(
+                f"Output directory is not a folder: {output_dir}",
+                "Choose a folder path for output_dir.",
+            )
+        count = _optional_int(arguments, "count", DEFAULT_SAMPLE_COUNT, 1, MAX_SAMPLE_FRAMES)
+        extra_timestamps = _parse_timestamps(arguments.get("timestamps"))
+        contact_sheet = _optional_bool(arguments, "contact_sheet", True)
+        overlay = arguments.get("safe_zone_overlay")
+        if overlay is None:
+            overlay = "none"
+        if not isinstance(overlay, str) or overlay not in SAFE_ZONE_OVERLAYS:
+            raise BridgeError(
+                f"Unsupported safe_zone_overlay '{overlay}'.",
+                f"Choose one of: {', '.join(SAFE_ZONE_OVERLAYS)}.",
+            )
+        max_width = _optional_int(arguments, "max_width", DEFAULT_MAX_WIDTH, 16, 7680)
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+        except OSError as error:
+            raise BridgeError(f"Could not create output directory: {output_dir}", str(error)) from error
+
+        probe = self._probe_json(input_path)
+        video = _first_video_stream(probe)
+        if video is None:
+            raise BridgeError("The input has no video stream to sample.", "Provide a video file.")
+        fmt = probe.get("format") or {}
+        duration = _first_number(fmt.get("duration"), video.get("duration"))
+        if duration is None or duration <= 0:
+            raise BridgeError(
+                "Could not determine the video duration.",
+                "Probe the input with ffmpeg_probe and make sure it contains a decodable video stream.",
+            )
+        width = _int_or_none(video.get("width")) or 0
+        height = _int_or_none(video.get("height")) or 0
+        fps = (
+            _parse_frame_rate(video.get("avg_frame_rate"))
+            or _parse_frame_rate(video.get("r_frame_rate"))
+            or 30.0
+        )
+        # Stay inside the last decodable frame so seeking never lands past EOF.
+        epsilon = max(0.05, 1.5 / max(fps, 1.0))
+        max_timestamp = max(0.0, duration - epsilon)
+        chosen = [((index + 0.5) * duration / count) for index in range(count)]
+        chosen.extend(extra_timestamps)
+        timestamps = sorted(
+            {round(min(max_timestamp, max(0.0, timestamp)), 3) for timestamp in chosen}
+        )
+
+        frames: list[dict] = []
+        for index, timestamp in enumerate(timestamps):
+            frame_path = os.path.join(output_dir, f"frame_{index:03d}.jpg")
+            self._guard_artifact_path(input_path, frame_path)
+            self._extract_frame(input_path, frame_path, timestamp, max_width)
+            if not os.path.isfile(frame_path) or os.path.getsize(frame_path) == 0:
+                raise BridgeError(
+                    f"Could not extract a frame at {timestamp:.3f}s.",
+                    "The timestamp may be past the end of the video; probe the duration first.",
+                )
+            frames.append({"timestampSec": timestamp, "path": frame_path})
+
+        contact_sheet_path = None
+        if contact_sheet:
+            contact_sheet_path = os.path.join(output_dir, "contact_sheet.jpg")
+            self._guard_artifact_path(input_path, contact_sheet_path)
+            self._render_contact_sheet(frames, output_dir, contact_sheet_path, overlay, max_width)
+            if not os.path.isfile(contact_sheet_path) or os.path.getsize(contact_sheet_path) == 0:
+                raise BridgeError(
+                    "The contact sheet was not produced.",
+                    "Check that the frames were extracted and this FFmpeg build includes the tile filter.",
+                )
+        return {
+            "frames": frames,
+            "contactSheetPath": contact_sheet_path,
+            "width": width,
+            "height": height,
+            "durationSec": round(duration, 3),
+        }
+
+    def qc_probe(self, arguments: dict) -> dict:
+        _reject_unknown_arguments(
+            arguments,
+            (
+                "input_path", "expected_width", "expected_height", "expected_fps",
+                "target_lufs", "lufs_tolerance", "max_true_peak_dbtp",
+                "black_min_duration", "freeze_min_duration", "forbid_metadata_patterns",
+            ),
+        )
+        input_path = self._resolve(arguments.get("input_path", ""), must_exist=True)
+        expected_width = _optional_int(arguments, "expected_width", None, 1, 7680)
+        expected_height = _optional_int(arguments, "expected_height", None, 1, 7680)
+        expected_fps = _optional_number(arguments, "expected_fps", exclusive_minimum=0, maximum=240)
+        target_lufs = _optional_number(arguments, "target_lufs")
+        lufs_tolerance = _optional_number(arguments, "lufs_tolerance", exclusive_minimum=0)
+        max_true_peak = _optional_number(arguments, "max_true_peak_dbtp")
+        black_min_duration = _optional_number(arguments, "black_min_duration", exclusive_minimum=0)
+        freeze_min_duration = _optional_number(arguments, "freeze_min_duration", exclusive_minimum=0)
+        patterns = _parse_metadata_patterns(arguments.get("forbid_metadata_patterns"))
+
+        probe = self._probe_json(input_path)
+        video = _first_video_stream(probe)
+        if video is None:
+            raise BridgeError("The input has no video stream.", "Use ffmpeg_probe for audio-only files.")
+        fmt = probe.get("format") or {}
+        duration = _first_number(fmt.get("duration"), video.get("duration"))
+        fps = _parse_frame_rate(video.get("avg_frame_rate")) or _parse_frame_rate(video.get("r_frame_rate"))
+        audio_stream = next(
+            (stream for stream in probe.get("streams") or [] if stream.get("codec_type") == "audio"),
+            None,
+        )
+
+        black_filter_d = 0.1
+        if black_min_duration is not None:
+            black_filter_d = max(0.01, min(0.1, black_min_duration))
+        freeze_filter_d = 0.5
+        if freeze_min_duration is not None:
+            freeze_filter_d = max(0.01, min(0.5, freeze_min_duration))
+        video_filter = (
+            f"blackdetect=d={_filter_number(black_filter_d)}:pix_th=0.10,"
+            f"freezedetect=n=-60dB:d={_filter_number(freeze_filter_d)}"
+        )
+        argv = [
+            "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+            "-i", input_path,
+            "-map", "0:v:0",
+            "-vf", video_filter,
+        ]
+        if audio_stream is not None:
+            argv += ["-map", "0:a:0?", "-af", "ebur128=peak=true:framelog=quiet"]
+        argv += ["-f", "null", "-"]
+        _, stderr = self._run(self.ffmpeg, argv, self.timeout)
+
+        black_intervals = _parse_black_intervals(stderr)
+        freeze_intervals = _parse_freeze_intervals(stderr)
+        integrated_lufs, true_peak_dbtp = _parse_ebur128(stderr)
+
+        leaks = _metadata_leaks(probe, patterns)
+        width = _int_or_none(video.get("width"))
+        height = _int_or_none(video.get("height"))
+        duration_sec = round(duration, 3) if duration is not None else None
+        fps_value = round(fps, 3) if fps is not None else None
+        integrated_value = _round_optional(integrated_lufs, 2)
+        true_peak_value = _round_optional(true_peak_dbtp, 2)
+
+        failures: list[str] = []
+        if expected_width is not None and width != expected_width:
+            failures.append(f"Video width {width} does not match expected_width {expected_width}.")
+        if expected_height is not None and height != expected_height:
+            failures.append(f"Video height {height} does not match expected_height {expected_height}.")
+        if expected_fps is not None and fps is not None and abs(fps - expected_fps) > 0.05 + 1e-9:
+            failures.append(
+                f"Video fps {_format_number(fps)} does not match expected_fps "
+                f"{_format_number(expected_fps)} (tolerance 0.05)."
+            )
+        if target_lufs is not None and integrated_value is not None:
+            tolerance = lufs_tolerance if lufs_tolerance is not None else 1.0
+            if abs(integrated_value - target_lufs) > tolerance + 1e-9:
+                failures.append(
+                    f"Integrated loudness {_format_number(integrated_value)} LUFS is outside target "
+                    f"{_format_number(target_lufs)} +/- {_format_number(tolerance)} LUFS."
+                )
+        if max_true_peak is not None and true_peak_value is not None:
+            if true_peak_value > max_true_peak + 1e-9:
+                failures.append(
+                    f"True peak {_format_number(true_peak_value)} dBTP exceeds "
+                    f"max_true_peak_dbtp {_format_number(max_true_peak)} dBTP."
+                )
+        if black_min_duration is not None:
+            for interval in black_intervals:
+                if interval["durationSec"] >= black_min_duration - 1e-9:
+                    failures.append(
+                        f"Black interval {_format_number(interval['startSec'])}-"
+                        f"{_format_number(interval['endSec'])}s "
+                        f"({_format_number(interval['durationSec'])}s) meets black_min_duration "
+                        f"{_format_number(black_min_duration)}s."
+                    )
+        if freeze_min_duration is not None:
+            for interval in freeze_intervals:
+                if interval["durationSec"] >= freeze_min_duration - 1e-9:
+                    failures.append(
+                        f"Freeze interval {_format_number(interval['startSec'])}-"
+                        f"{_format_number(interval['endSec'])}s "
+                        f"({_format_number(interval['durationSec'])}s) meets freeze_min_duration "
+                        f"{_format_number(freeze_min_duration)}s."
+                    )
+        for leak in leaks:
+            failures.append(
+                f"Metadata leak in {leak['source']} tag '{leak['key']}'='{leak['value']}' "
+                f"matched forbidden pattern '{leak['pattern']}'."
+            )
+
+        if audio_stream is None:
+            audio = {
+                "codec": None,
+                "sampleRate": None,
+                "channels": None,
+                "integratedLufs": None,
+                "truePeakDbtp": None,
+            }
+        else:
+            audio = {
+                "codec": audio_stream.get("codec_name"),
+                "sampleRate": _int_or_none(audio_stream.get("sample_rate")),
+                "channels": _int_or_none(audio_stream.get("channels")),
+                "integratedLufs": integrated_value,
+                "truePeakDbtp": true_peak_value,
+            }
+        return {
+            "passed": not failures,
+            "video": {
+                "width": width,
+                "height": height,
+                "fps": fps_value,
+                "codec": video.get("codec_name"),
+                "pixFmt": video.get("pix_fmt"),
+                "durationSec": duration_sec,
+            },
+            "audio": audio,
+            "anomalies": {
+                "blackIntervals": black_intervals,
+                "freezeIntervals": freeze_intervals,
+                "metadataLeaks": leaks,
+            },
+            "failures": failures,
+        }
+
+
     def convert(self, arguments: dict) -> dict:
         input_path = self._resolve(arguments.get("input", ""), must_exist=True)
         video_codec = str(arguments.get("video_codec") or "libx264")
@@ -816,6 +1225,10 @@ class Bridge:
             return self.doctor()
         if name == "ffmpeg_probe":
             return self.probe(arguments)
+        if name == "ffmpeg_sample_frames":
+            return self.sample_frames(arguments)
+        if name == "ffmpeg_qc_probe":
+            return self.qc_probe(arguments)
         if name == "ffmpeg_convert":
             return self.convert(arguments)
         if name == "ffmpeg_trim":
@@ -832,6 +1245,369 @@ class Bridge:
 
 
 # ---- small helpers ------------------------------------------------------
+
+
+def _reject_unknown_arguments(arguments: dict, allowed: tuple[str, ...]) -> None:
+    unknown = sorted(key for key in arguments if key not in allowed)
+    if unknown:
+        raise BridgeError(
+            f"Unsupported argument(s): {', '.join(unknown)}.",
+            f"Use only: {', '.join(allowed)}.",
+        )
+
+
+def _optional_bool(arguments: dict, name: str, default: bool) -> bool:
+    value = arguments.get(name)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise BridgeError(f"`{name}` must be a boolean.", f"Pass true or false for {name}.")
+    return value
+
+
+def _optional_int(
+    arguments: dict,
+    name: str,
+    default: int | None,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int | None:
+    value = arguments.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise BridgeError(f"`{name}` must be an integer.", f"Pass a whole number for {name}.")
+    if minimum is not None and value < minimum:
+        raise BridgeError(f"`{name}` must be at least {minimum}.", f"Use a value from {minimum} upward.")
+    if maximum is not None and value > maximum:
+        raise BridgeError(f"`{name}` must be at most {maximum}.", f"Use a value up to {maximum}.")
+    return value
+
+
+def _optional_number(
+    arguments: dict,
+    name: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    exclusive_minimum: float | None = None,
+) -> float | None:
+    value = arguments.get(name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise BridgeError(f"`{name}` must be a number.", f"Pass a numeric value for {name}.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise BridgeError(f"`{name}` must be a finite number.")
+    if exclusive_minimum is not None and number <= exclusive_minimum:
+        raise BridgeError(f"`{name}` must be greater than {_format_number(exclusive_minimum)}.")
+    if minimum is not None and number < minimum:
+        raise BridgeError(f"`{name}` must be at least {_format_number(minimum)}.")
+    if maximum is not None and number > maximum:
+        raise BridgeError(f"`{name}` must be at most {_format_number(maximum)}.")
+    return number
+
+
+def _parse_timestamps(value: Any) -> list[float]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise BridgeError("`timestamps` must be a list of numbers (seconds).")
+    if len(value) > MAX_SAMPLE_TIMESTAMPS:
+        raise BridgeError(f"`timestamps` is limited to {MAX_SAMPLE_TIMESTAMPS} entries.")
+    timestamps: list[float] = []
+    for entry in value:
+        if isinstance(entry, bool) or not isinstance(entry, (int, float)):
+            raise BridgeError("Every entry in `timestamps` must be a finite number of seconds.")
+        number = float(entry)
+        if not math.isfinite(number):
+            raise BridgeError("Every entry in `timestamps` must be a finite number of seconds.")
+        timestamps.append(number)
+    return timestamps
+
+
+def _parse_metadata_patterns(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise BridgeError("`forbid_metadata_patterns` must be a list of strings.")
+    if len(value) > MAX_SAMPLE_TIMESTAMPS:
+        raise BridgeError(f"`forbid_metadata_patterns` is limited to {MAX_SAMPLE_TIMESTAMPS} entries.")
+    patterns: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip():
+            raise BridgeError("Every entry in `forbid_metadata_patterns` must be a non-empty string.")
+        if len(entry) > 256:
+            raise BridgeError("A `forbid_metadata_patterns` entry exceeds 256 characters.")
+        patterns.append(entry.strip())
+    return patterns
+
+
+def _first_video_stream(probe: dict) -> dict | None:
+    streams = [stream for stream in probe.get("streams") or [] if stream.get("codec_type") == "video"]
+    for stream in streams:
+        if not (stream.get("disposition") or {}).get("attached_pic"):
+            return stream
+    return streams[0] if streams else None
+
+
+def _first_number(*values: Any) -> float | None:
+    for value in values:
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(number):
+            return number
+    return None
+
+
+def _parse_frame_rate(value: Any) -> float | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    try:
+        if "/" in text:
+            numerator, denominator = text.split("/", 1)
+            top, bottom = float(numerator), float(denominator)
+            if bottom == 0:
+                return None
+            result = top / bottom
+        else:
+            result = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(result) or result <= 0:
+        return None
+    return result
+
+
+def _round_optional(value: float | None, digits: int) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    rounded = round(number, digits)
+    return 0.0 if rounded == 0 else rounded
+
+
+def _format_number(value: float) -> str:
+    text = f"{float(value):.3f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def _filter_number(value: float) -> str:
+    text = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    return "0" if text in ("", "-0") else text
+
+
+def _filter_escape(value: str) -> str:
+    escaped: list[str] = []
+    for character in str(value):
+        if character in "\\':,;[]":
+            escaped.append("\\")
+        escaped.append(character)
+    return "".join(escaped)
+
+
+def _format_timecode(seconds: float) -> str:
+    total = max(0.0, float(seconds))
+    hours = int(total // 3600)
+    minutes = int((total % 3600) // 60)
+    remainder = total % 60
+    return f"{hours:02d}:{minutes:02d}:{remainder:06.3f}"
+
+
+def _find_font() -> str | None:
+    """Locate a TrueType font for drawtext without requiring fontconfig.
+
+    FFMPEG_BRIDGE_FONT overrides the search. Common system font folders are
+    covered on Windows, macOS and Linux; None lets drawtext fall back to the
+    fontconfig family name.
+    """
+    direct: list[str] = []
+    override = os.environ.get("FFMPEG_BRIDGE_FONT")
+    if override:
+        direct.append(override)
+    if os.name == "nt":
+        windir = os.environ.get("WINDIR") or "C:\\Windows"
+        direct += [
+            os.path.join(windir, "Fonts", name)
+            for name in ("segoeui.ttf", "arial.ttf", "consola.ttf", "calibri.ttf")
+        ]
+    elif sys.platform == "darwin":
+        direct += [
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/Library/Fonts/Arial.ttf",
+        ]
+    else:
+        direct += [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/local/share/fonts/DejaVuSans.ttf",
+        ]
+    for candidate in direct:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    if os.name != "nt" and sys.platform != "darwin":
+        preferred = {
+            "dejavusans.ttf",
+            "liberationsans-regular.ttf",
+            "freesans.ttf",
+            "notosans-regular.ttf",
+        }
+        for root in ("/usr/share/fonts", "/usr/local/share/fonts"):
+            if not os.path.isdir(root):
+                continue
+            for directory, _, files in os.walk(root):
+                for name in sorted(files):
+                    if name.lower() in preferred:
+                        return os.path.join(directory, name)
+    return None
+
+
+def _parse_float_token(token: str) -> float | None:
+    text = token.strip().lower()
+    if not text or "inf" in text or "nan" in text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _parse_black_intervals(stderr: str) -> list[dict]:
+    pattern = re.compile(
+        r"black_start:\s*([0-9.]+)\s+black_end:\s*([0-9.]+)\s+black_duration:\s*([0-9.]+)"
+    )
+    intervals: list[dict] = []
+    for match in pattern.finditer(stderr):
+        start = round(float(match.group(1)), 3)
+        end = round(float(match.group(2)), 3)
+        duration = round(float(match.group(3)), 3)
+        intervals.append({
+            "startSec": 0.0 if start == 0 else start,
+            "endSec": 0.0 if end == 0 else end,
+            "durationSec": 0.0 if duration == 0 else duration,
+        })
+    intervals.sort(key=lambda item: (item["startSec"], item["endSec"], item["durationSec"]))
+    return intervals
+
+
+def _parse_freeze_intervals(stderr: str) -> list[dict]:
+    starts = [
+        float(match.group(1))
+        for match in re.finditer(r"freeze_start:\s*([0-9.]+)", stderr)
+    ]
+    ends = [
+        float(match.group(1))
+        for match in re.finditer(r"freeze_end:\s*([0-9.]+)", stderr)
+    ]
+    durations = [
+        float(match.group(1))
+        for match in re.finditer(r"freeze_duration:\s*([0-9.]+)", stderr)
+    ]
+    intervals: list[dict] = []
+    for index, start in enumerate(starts):
+        if index < len(ends):
+            end = ends[index]
+        elif index < len(durations):
+            end = start + durations[index]
+        else:
+            continue
+        duration = durations[index] if index < len(durations) else max(0.0, end - start)
+        rounded_start = round(start, 3)
+        rounded_end = round(end, 3)
+        rounded_duration = round(duration, 3)
+        intervals.append({
+            "startSec": 0.0 if rounded_start == 0 else rounded_start,
+            "endSec": 0.0 if rounded_end == 0 else rounded_end,
+            "durationSec": 0.0 if rounded_duration == 0 else rounded_duration,
+        })
+    intervals.sort(key=lambda item: (item["startSec"], item["endSec"], item["durationSec"]))
+    return intervals
+
+
+def _parse_ebur128(stderr: str) -> tuple[float | None, float | None]:
+    summary_index = stderr.rfind("Summary:")
+    section = stderr[summary_index:] if summary_index >= 0 else stderr
+    integrated: float | None = None
+    true_peak: float | None = None
+    integrated_match = re.search(
+        r"Integrated loudness:\s*\n\s*I:\s*([-+]?[0-9]*\.?[0-9]+|[-+]?inf)\s*LUFS",
+        section,
+        re.IGNORECASE,
+    )
+    if integrated_match:
+        integrated = _parse_float_token(integrated_match.group(1))
+    peak_match = re.search(
+        r"True peak:\s*\n\s*Peak:\s*([-+]?[0-9]*\.?[0-9]+|[-+]?inf)\s*dBFS",
+        section,
+        re.IGNORECASE,
+    )
+    if peak_match:
+        true_peak = _parse_float_token(peak_match.group(1))
+    return integrated, true_peak
+
+
+def _collect_metadata_tags(probe: dict) -> list[dict]:
+    tags: list[dict] = []
+    format_tags = (probe.get("format") or {}).get("tags") or {}
+    for key, value in format_tags.items():
+        if value is None:
+            continue
+        tags.append({"source": "container", "key": str(key), "value": str(value)})
+    for stream in probe.get("streams") or []:
+        index = stream.get("index")
+        source = f"stream:{index}" if index is not None else "stream"
+        stream_tags = stream.get("tags") or {}
+        for key, value in stream_tags.items():
+            if value is None:
+                continue
+            tags.append({"source": source, "key": str(key), "value": str(value)})
+    tags.sort(key=lambda item: (item["source"], item["key"], item["value"]))
+    return tags
+
+
+def _metadata_match(pattern: str, key: str, value: str) -> bool:
+    needle = pattern.casefold()
+    key_folded = key.casefold()
+    value_folded = value.casefold()
+    if any(character in needle for character in "*?["):
+        return fnmatch.fnmatchcase(key_folded, needle) or fnmatch.fnmatchcase(value_folded, needle)
+    return needle in key_folded or needle in value_folded
+
+
+def _metadata_leaks(probe: dict, patterns: list[str]) -> list[dict]:
+    if not patterns:
+        return []
+    leaks: list[dict] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for tag in _collect_metadata_tags(probe):
+        for pattern in patterns:
+            if not _metadata_match(pattern, tag["key"], tag["value"]):
+                continue
+            identity = (tag["source"], tag["key"], tag["value"], pattern)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            leaks.append({
+                "source": tag["source"],
+                "key": tag["key"],
+                "value": tag["value"],
+                "pattern": pattern,
+            })
+    leaks.sort(key=lambda item: (item["source"], item["key"], item["value"], item["pattern"]))
+    return leaks
 
 
 def _parse_resolution(value: str) -> tuple[int, int]:

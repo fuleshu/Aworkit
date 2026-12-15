@@ -78,6 +78,8 @@ arguments above carry no credential. There is no secret slot to bind.
 | --- | --- | --- |
 | `ffmpeg_doctor` | versions, resolved paths, available encoders | read-only |
 | `ffmpeg_probe` | container, duration, streams, tags via ffprobe | read-only |
+| `ffmpeg_qc_probe` | specs, LUFS/true peak, black/freeze intervals, metadata leaks | read-only |
+| `ffmpeg_sample_frames` | sampled frames plus a labeled contact sheet and optional safe-zone overlay | input protected |
 | `ffmpeg_convert` | codec/container/resolution/fps/section transcode | input protected |
 | `ffmpeg_trim` | cut a segment (fast copy or frame-accurate encode) | input protected |
 | `ffmpeg_extract_audio` | mp3/aac/wav/flac/opus/ogg, optional loudnorm | input protected |
@@ -88,6 +90,9 @@ arguments above carry no credential. There is no secret slot to bind.
 Every structured tool creates a new file, refuses to write over the input, and
 refuses to replace an existing output unless `overwrite: true` is passed. Each
 returns a `validation` block with a fresh ffprobe summary of the output.
+`ffmpeg_sample_frames` writes into `output_dir` and never modifies the input;
+`ffmpeg_qc_probe` is read-only and returns deterministic QC JSON with
+`passed`, `video`, `audio`, `anomalies` and `failures`.
 
 ## Degraded behavior
 
@@ -104,9 +109,13 @@ returns a `validation` block with a fresh ffprobe summary of the output.
 ## Testing
 
 `python3 test_ffmpeg_bridge.py` drives the bridge over real MCP stdio and runs a
-real FFmpeg: it generates a small test clip, then probes, converts, trims,
-extracts audio, takes a thumbnail, makes a GIF and checks the degraded path with
-a missing binary. It skips cleanly if FFmpeg is not installed.
+real FFmpeg: it generates small test clips (`testsrc` and `testsrc2` + `sine`
+with an injected black interval and metadata tag), then probes, converts, trims,
+extracts audio, takes a thumbnail, makes a GIF, runs `ffmpeg_qc_probe` and
+`ffmpeg_sample_frames` (including timestamps merge/sort, bounds, contact sheet,
+safe-zone overlay, and input-unchanged checks), validates `tool-plugin.json`
+against the server tool definitions, and checks the degraded path with a missing
+binary. It skips cleanly if FFmpeg is not installed.
 
 ```sh
 python3 ffmpeg_bridge.py --selftest   # print one JSON doctor result

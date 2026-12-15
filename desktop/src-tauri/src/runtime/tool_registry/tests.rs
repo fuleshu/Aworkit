@@ -332,7 +332,7 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
         std::path::Path::new(cwd.as_ref().expect("package working directory")),
         dunce::canonicalize(&base).unwrap()
     );
-    assert_eq!(server.tools.len(), 8);
+    assert_eq!(server.tools.len(), 10);
     let runner = server
         .tools
         .iter()
@@ -358,6 +358,25 @@ fn the_ffmpeg_reference_plugin_is_a_valid_installable_package() {
             .and_then(|hints| hints.read_only_hint),
         Some(true)
     );
+    let qc = server
+        .tools
+        .iter()
+        .find(|tool| tool.name == "ffmpeg_qc_probe")
+        .expect("the QC probe tool is declared");
+    let qc_annotations = qc.annotations.as_ref().expect("QC tool annotations");
+    assert_eq!(qc_annotations.read_only_hint, Some(true));
+    assert_eq!(qc_annotations.destructive_hint, Some(false));
+    let sampler = server
+        .tools
+        .iter()
+        .find(|tool| tool.name == "ffmpeg_sample_frames")
+        .expect("the frame-sampling tool is declared");
+    let sampler_annotations = sampler
+        .annotations
+        .as_ref()
+        .expect("frame-sampling tool annotations");
+    assert_eq!(sampler_annotations.read_only_hint, Some(false));
+    assert_eq!(sampler_annotations.destructive_hint, Some(false));
     let listed = discovery::discover(base.parent().unwrap());
     assert!(listed.iter().any(|entry| {
         entry

@@ -1,0 +1,16 @@
+{
+  "collection": "task_design_specification_links",
+  "data": {
+    "created_at": "2026-12-15 19:47:20",
+    "design_external_id": "aworkit.workflow_worker.quality_gate_primitives",
+    "id": 126709425897,
+    "sort_order": 0,
+    "target_type": "markdown",
+    "task_id": {
+      "ref": "95f2a772-9390-40ff-a79d-2b674619f3a7"
+    }
+  },
+  "deleted": false,
+  "identity": "64c2c01f-99c4-4dea-85d4-2bc0ddfb35a0",
+  "schemaVersion": 1
+}

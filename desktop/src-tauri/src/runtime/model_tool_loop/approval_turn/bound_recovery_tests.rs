@@ -65,6 +65,7 @@ fn tool_request(id: &StableId, input: Value) -> ModelToolLoopRequestV1<'_> {
         maximum_output_bytes: 1_000_000,
         maximum_tool_output_bytes: RESULT_BYTES,
         maximum_timeout_recoveries: 0,
+        output_contract: None,
     }
 }
 

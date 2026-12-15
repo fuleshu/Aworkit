@@ -89,7 +89,7 @@ function agent(initial: string[], configured = [{ ...server, enabled: true, tool
 
 it("uses one server checkbox for all functions and saves a server binding", () => {
   const latest = agent([]);
-  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+  expect(screen.getAllByRole("checkbox", { name: /Adashi/ })).toHaveLength(1);
   fireEvent.click(screen.getByRole("checkbox", { name: /Adashi/ }));
   expect(latest()).toEqual(["mcp:Adashi"]);
   fireEvent.click(screen.getByRole("checkbox", { name: /Adashi/ }));

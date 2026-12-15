@@ -386,3 +386,84 @@ function simpleChat(): WorkflowDocument {
     ],
   };
 }
+
+describe("freshContext and outputContract catalog fields", () => {
+  it("exposes a freshContext toggle and contract field on model_call and agent", () => {
+    const modelCall = catalogEntryForType("model_call");
+    const freshModel = modelCall?.fields.find(
+      (field) => field.key === "freshContext",
+    );
+    expect(freshModel?.kind).toBe("boolean");
+    expect(
+      freshModel !== undefined && "title" in freshModel
+        ? freshModel.title
+        : "",
+    ).toContain("isolated context");
+    const modelContract = modelCall?.fields.find(
+      (field) => field.key === "outputContract",
+    );
+    expect(modelContract?.kind).toBe("outputContract");
+    expect(
+      modelContract?.kind === "outputContract" && modelContract.allowPlan,
+    ).toBe(true);
+
+    const agent = catalogEntryForType("agent");
+    const freshAgent = agent?.fields.find(
+      (field) => field.key === "freshContext",
+    );
+    expect(freshAgent?.kind).toBe("boolean");
+    expect(
+      freshAgent !== undefined && "title" in freshAgent
+        ? freshAgent.title
+        : "",
+    ).toContain("isolated context");
+    const agentContract = agent?.fields.find(
+      (field) => field.key === "outputContract",
+    );
+    expect(agentContract?.kind).toBe("outputContract");
+    expect(
+      agentContract?.kind === "outputContract" && agentContract.allowPlan,
+    ).toBe(false);
+  });
+
+  it("admits a quality-gate workflow with freshContext, json_schema and extended predicates", () => {
+    const document: WorkflowDocument = {
+      schemaVersion: 1,
+      nodes: [
+        { id: "i.1", type: "input" },
+        {
+          id: "j.1",
+          type: "agent",
+          configuration: {
+            modelTierId: "tier:balanced",
+            toolIds: [],
+            freshContext: true,
+            outputContract: {
+              kind: "json_schema",
+              name: "judge_verdict",
+              schema: {
+                type: "object",
+                properties: {
+                  overallScore: { type: "number" },
+                  hardVetoes: { type: "array" },
+                },
+                required: ["overallScore", "hardVetoes"],
+              },
+            },
+          },
+        },
+        { id: "o.1", type: "output" },
+        { id: "t.1", type: "wait" },
+      ],
+      edges: [
+        { id: "e.1", source: "i.1", target: "j.1" },
+        { id: "e.2", source: "j.1", target: "o.1" },
+        { id: "e.3", source: "o.1", target: "t.1" },
+      ],
+    };
+    expect(assessNativeWorkflow(document)).toEqual({
+      executable: true,
+      issues: [],
+    });
+  });
+});

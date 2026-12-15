@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=1731211269039586 -->
+<!-- adashi:generated revision=5390707657300090 -->
 # Architecture — `desktop/src/workbench/settings-v2` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -10,6 +10,6 @@ These responsibilities are already owned here: extend them, do not duplicate.
 Markdown design specifications:
 
 
-- [Telegram integration](../../../../docs/adashi/design-8c2d9f898a6810a8ccafe7cf9d2eb220515366647817b8d2d36dd42e34f1a962.md)
-1 more Markdown design(s); see the root index.
+- [ComfyUI media upload, video/audio outputs, timeout and memory release](../../../../docs/adashi/design-d265b1be2594d1766d876b27b2471c4ea19b7b3e5663af2312d9173fb485d54f.md)
+2 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

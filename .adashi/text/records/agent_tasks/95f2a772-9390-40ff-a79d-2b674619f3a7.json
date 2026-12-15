@@ -1,0 +1,44 @@
+{
+  "collection": "agent_tasks",
+  "data": {
+    "changed_files": "[\"crates/aworkit-workflow-worker/src/routing.rs\",\"crates/aworkit-workflow-worker/tests/milestone_03_runtime.rs\",\"desktop/src-tauri/src/runtime.rs\",\"desktop/src-tauri/src/runtime/output_contract.rs\",\"desktop/src-tauri/src/runtime/documents.rs\",\"desktop/src-tauri/src/runtime/graph_pass.rs\",\"desktop/src-tauri/src/runtime/graph_pass/context.rs\",\"desktop/src-tauri/src/runtime/graph_pass/model_call.rs\",\"desktop/src-tauri/src/runtime/model_tool_loop.rs\",\"desktop/src-tauri/src/runtime/model_tool_loop/approval_turn/tests.rs\",\"desktop/src-tauri/src/runtime/compaction/runtime.rs\",\"desktop/src-tauri/src/runtime/workspace_instructions/mod.rs\",\"desktop/src-tauri/src/runtime/tool_loop/subagent.rs\",\"desktop/src-tauri/src/runtime/tool_loop/subagent/worker.rs\",\"desktop/src/workbench/outputContract.ts\",\"desktop/src/workbench/workflowExecution.ts\",\"desktop/src/workbench/nodeCatalog.ts\",\"desktop/src/workbench/NodeConfigurationForm.tsx\",\"desktop/src/workbench/workflow.ts\",\"desktop/skills/aworkit-workflows/SKILL.md\",\"desktop/skills/aworkit-workflows/references/nodes.md\"]",
+    "completed_at": "2026-12-15 20:44:22",
+    "completion_memo": "Implemented WP2: freshContext isolation for model_call and agent (no transcript/history/project/steering/ambient images; only own instructions/contract/tool notices, declared tools and explicit upstream payload incl. explicit ImageAttachmentV1 refs; approval-resume and tool-loop isolation guards), bounded JSON Schema outputContract ({kind:json_schema,name,schema} subset validator in Rust+TS, 2 repair retries with concrete error feedback, structured failure on exhaustion, parsed JSON downstream) for model_call and agent final answer, and strict numeric/equality/length/combinator predicates in workflow kind-form (graph_pass/documents/workflowExecution/NodeConfigurationForm) plus worker routing.rs operator-form (gt/gte/lt/lte, ne, length_*, all/any, strict no-coercion, bounds/ordering). Updated editor toggles/contract editor/predicate builder and aworkit-workflows skill docs. Review fixes: outputContract clearing removes key cleanly with tests; tool-capable agent contract repair/exhaustion/approval-resume tests; fresh-context agent with declared tools isolation test and tightened tool-loop isolation. Independently verified: cargo test -p aworkit-workflow-worker passed; cargo test --manifest-path desktop/src-tauri/Cargo.toml --lib 915 passed/0 failed/1 ignored; desktop tsc --noEmit clean and vitest full 110 files/898 tests passed; example workflows schema-compatible. (One resident timing test flaked once under parallel load and passed individually and on full rerun.)",
+    "confirmation_commit_id": null,
+    "confirmed_at": "2026-12-15 20:44:31",
+    "created_at": "2026-12-15 19:47:20",
+    "created_files": "[]",
+    "description": {
+      "lines": [
+        "Implement Work Package 2 of /home/timofl/SparkShare/AWORKIT_ADASHI_HANDOFF.md: isolated judge context, JSON Schema output contracts and numeric/array predicates.\n",
+        "\n",
+        "Read design markdown `aworkit.workflow_worker.quality_gate_primitives` fully before coding.\n",
+        "\n",
+        "Scope:\n",
+        "1. freshContext optional bool (default false) on model_call and agent nodes: Rust config contracts/validation (documents.rs), runtime graph_pass/model_call.rs and graph_pass/context.rs + agent path, workflowExecution.ts validation, nodeCatalog.ts + NodeConfigurationForm.tsx boolean field/toggle, and bundled desktop/skills/aworkit-workflows/references/nodes.md (drift test). When true: no prior chat transcript, no conversation history/images, no project context/steering; only own system instructions + explicit upstream payload (including ImageAttachmentV1 objects explicitly present in the upstream payload), and declared tools for agent. Output still recorded/passed downstream normally.\n",
+        "2. outputContract json_schema on model_call (and optional final output contract on agent): accept string \"plan\" OR object {kind:\"json_schema\", name:string, schema:object} with bounded standard JSON Schema subset (type/properties/required/additionalProperties/items/minItems/maxItems/enum/const/minimum/maximum/exclusiveMinimum/exclusiveMaximum/minLength/maxLength; bounded size/name; no remote refs). Validate model JSON output deterministically; strip fences; bounded repair retries with validation error feedback (up to 2 repair attempts) before structured failure naming contract/errors; parsed JSON returned as Value object so fields are directly usable by downstream condition/loop predicates. Agent contract validates final assistant answer with same repair semantics and returns parsed JSON.\n",
+        "3. Predicate extensions in BOTH surfaces:\n",
+        "   - Workflow document kind-form predicates (graph_pass.rs evaluate_predicate, documents.rs validate_predicate, workflowExecution.ts validPredicate, NodeConfigurationForm PredicateField): numeric gt/gte/lt/lte (path+number), eq/neq/ne, length_eq/length_gte/length_lte (path+non-negative int), combinators all/and, any/or (operands 1..=8), not, exists, always. Strict operands: no string coercion; non-number for numeric / non-array for length fails deterministically with descriptive error. Preserve depth limits/deterministic routing.\n",
+        "   - Frozen worker routing.rs operator-key predicates: add gt/gte/lt/lte, ne (keep neq alias), length_eq/length_gte/length_lte, all (alias and), any (alias or), keep exists/not/always/eq/and/or; strict non-numeric rejection as InvalidPredicate without coercion; preserve (priority, route_id) ordering and MAX_PREDICATE_DEPTH/MAX_PREDICATE_TERMS.\n",
+        "4. Tests: end-to-end graph_pass workflow Director -> Producer -> Loop(max 3) -> Judge(freshContext:true, json_schema) with recorded provider request proving zero prior Director/Producer/Chat messages and explicit payload present; loop exit condition all([gte(\"overallScore\",88), length_eq(\"hardVetoes\",0)]) routing exit/body/fallback; JSON schema repair retry success/exhaustion; parsed fields in predicates; routing.rs unit tests for all operators, strictness, bounds, ordering; TS workflowExecution/nodeCatalog/NodeConfigurationForm tests; existing example workflows (triage-router, evidence-brief, iterative-planning, delegated-code-review) remain schema-compatible and all tests pass; update any skill drift docs (nodes.md) and relevant design-bound docs.\n",
+        "\n",
+        "Verification required before finishing:\n",
+        "- Focused rust tests: cargo test -p aworkit-workflow-worker; cargo test --manifest-path desktop/src-tauri/Cargo.toml (focused filters where practical, include documents, graph_pass, bundled_skills drift tests).\n",
+        "- Desktop TypeScript: cd desktop && pnpm check && pnpm test (or report if pnpm unavailable and use available runner without lockfile changes).\n",
+        "- Report exact commands and results in completion memo.\n",
+        "\n",
+        "Do not build release installers. Do not touch WP1/WP3 files."
+      ]
+    },
+    "id": 187545852439,
+    "project_id": {
+      "ref": "d2823a88-fb91-87da-9795-1e7edc3bce1a"
+    },
+    "state": "closed",
+    "title": "WP2 — Workflow quality-gate primitives: freshContext, JSON Schema outputContract and numeric/array predicates",
+    "updated_at": "2026-12-15 20:44:31"
+  },
+  "deleted": false,
+  "identity": "95f2a772-9390-40ff-a79d-2b674619f3a7",
+  "schemaVersion": 1
+}

@@ -9,6 +9,7 @@
 pub(crate) mod bundled_skills;
 #[cfg(test)]
 mod bundled_skills_tests;
+mod comfyui_media;
 #[cfg(test)]
 mod comfyui_tests;
 mod comfyui_tool;
@@ -291,11 +292,13 @@ pub(crate) fn approval_free_tool_ids() -> BTreeSet<&'static str> {
         TELEGRAM_NOTIFY_CAPABILITY_ID,
         SUBAGENT_LIST_CAPABILITY_ID,
         SUBAGENT_CANCEL_CAPABILITY_ID,
-        // The ComfyUI authoring helpers only read the local catalog and a
-        // workflow file the user already configured, so they settle without a
-        // decision. Running a workflow still needs one.
+        // The ComfyUI authoring and memory helpers only read the local catalog
+        // or workflow file the user configured, or ask ComfyUI to release
+        // memory, so they settle without a decision. Running a workflow still
+        // needs one.
         crate::runtime::comfyui::COMFYUI_NODE_TYPES_CAPABILITY_ID,
         crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID,
+        crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID,
     ])
 }
 
@@ -675,6 +678,10 @@ pub(crate) enum StoredFileToolLimitV1 {
         workflow_path: String,
         /// Frozen bindings: name, node id, input name, required and choices.
         parameters: Vec<Value>,
+        /// Wait bound for one queued prompt, defaulting to 600 seconds for
+        /// bindings frozen before the field existed.
+        #[serde(default = "default_comfyui_timeout_seconds")]
+        timeout_seconds: u32,
     },
     /// One read-only ComfyUI authoring helper. The endpoint was resolved from
     /// Settings before the Run, together with the workflow table the reader
@@ -697,6 +704,11 @@ pub(crate) enum StoredFileToolLimitV1 {
 
 fn subagent_default_maximum_depth() -> u32 {
     SUBAGENT_DEFAULT_MAXIMUM_DEPTH
+}
+
+/// Default wait bound for a ComfyUI prompt frozen before timeoutSeconds existed.
+fn default_comfyui_timeout_seconds() -> u32 {
+    crate::runtime::comfyui::DEFAULT_COMFYUI_TIMEOUT_SECONDS
 }
 
 fn subagent_default_maximum_children() -> u32 {
@@ -931,6 +943,16 @@ pub(crate) fn file_tool_descriptors()
             crate::runtime::comfyui::COMFYUI_AUTHORING_SCOPE,
             crate::runtime::comfyui::comfyui_authoring_schema(
                 crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID,
+            ),
+            SideEffectClass::ReadOnly,
+            false,
+        ),
+        (
+            crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID,
+            CapabilityKind::Plugin,
+            crate::runtime::comfyui::COMFYUI_AUTHORING_SCOPE,
+            crate::runtime::comfyui::comfyui_authoring_schema(
+                crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID,
             ),
             SideEffectClass::ReadOnly,
             false,
@@ -1612,7 +1634,8 @@ pub(crate) fn freeze_file_tool_bindings(
                 subagent::freeze_control(&requested.capability_id, requested)?
             }
             crate::runtime::comfyui::COMFYUI_NODE_TYPES_CAPABILITY_ID
-            | crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID => {
+            | crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID
+            | crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID => {
                 freeze_comfyui_authoring(requested)?
             }
             id if crate::runtime::comfyui::is_comfyui_workflow_capability(id) => {
@@ -1787,9 +1810,11 @@ fn freeze_comfyui_binding(
         .as_object()
         .ok_or_else(|| invalid_tool("ComfyUI tool configuration must be an object"))?;
     let observed = object.keys().map(String::as_str).collect::<BTreeSet<_>>();
-    if observed != BTreeSet::from(["endpoint", "workflowPath", "parameters"]) {
+    if observed != BTreeSet::from(["endpoint", "workflowPath", "parameters"])
+        && observed != BTreeSet::from(["endpoint", "workflowPath", "parameters", "timeoutSeconds"])
+    {
         return Err(invalid_tool(
-            "ComfyUI tool configuration accepts endpoint, workflowPath and parameters",
+            "ComfyUI tool configuration accepts endpoint, workflowPath, parameters and optional timeoutSeconds",
         ));
     }
     let endpoint = object
@@ -1812,6 +1837,23 @@ fn freeze_comfyui_binding(
     if parameters.len() > 128 {
         return Err(invalid_tool("ComfyUI tool has too many parameters"));
     }
+    let timeout_seconds = match object.get("timeoutSeconds") {
+        None => crate::runtime::comfyui::DEFAULT_COMFYUI_TIMEOUT_SECONDS,
+        Some(value) => {
+            let timeout = value
+                .as_u64()
+                .and_then(|timeout| u32::try_from(timeout).ok())
+                .filter(|timeout| {
+                    (crate::runtime::comfyui::MINIMUM_COMFYUI_TIMEOUT_SECONDS
+                        ..=crate::runtime::comfyui::MAXIMUM_COMFYUI_TIMEOUT_SECONDS)
+                        .contains(timeout)
+                })
+                .ok_or_else(|| {
+                    invalid_tool("ComfyUI timeoutSeconds must be an integer from 30 through 3600")
+                })?;
+            timeout
+        }
+    };
     let definition = requested
         .definition
         .clone()
@@ -1829,6 +1871,7 @@ fn freeze_comfyui_binding(
             endpoint,
             workflow_path,
             parameters,
+            timeout_seconds,
         },
     ))
 }
@@ -4052,7 +4095,14 @@ impl FileToolDispatcherV1 {
                     endpoint,
                     workflow_path,
                     parameters,
-                } => self.run_comfyui_tool(endpoint, workflow_path, parameters, cancellation),
+                    timeout_seconds,
+                } => self.run_comfyui_tool(
+                    endpoint,
+                    workflow_path,
+                    parameters,
+                    *timeout_seconds,
+                    cancellation,
+                ),
                 StoredFileToolLimitV1::ComfyUiAuthoring { endpoint, .. } => self
                     .run_comfyui_authoring(
                         &self.record.binding.capability_id,
@@ -5000,6 +5050,9 @@ fn validate_call_arguments(
             crate::runtime::comfyui::COMFYUI_NODE_TYPES_CAPABILITY_ID => {
                 BTreeSet::from(["limit", "search"])
             }
+            crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID => {
+                BTreeSet::from(["free_memory", "unload_models"])
+            }
             _ => BTreeSet::from(["workflow"]),
         },
         // MCP argument shapes are server-defined; the frozen validator only
@@ -5457,7 +5510,7 @@ fn validate_comfyui_arguments(
             .and_then(Value::as_str)
             .unwrap_or("string");
         let matches_kind = match kind {
-            "string" => value.is_string(),
+            "string" | "upload_image" => value.is_string(),
             "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
             "number" => value.is_number(),
             "boolean" => value.is_boolean(),
@@ -5519,6 +5572,15 @@ fn validate_comfyui_authoring_arguments(
                         !value.is_empty() && value.len() <= 128 && !value.contains('\0')
                     })
                     .ok_or_else(|| invalid_tool("ComfyUI workflow id must be a bounded string"))?;
+            }
+        }
+        crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID => {
+            for flag in ["unload_models", "free_memory"] {
+                if object.get(flag).is_some_and(|value| !value.is_boolean()) {
+                    return Err(invalid_tool(&format!(
+                        "ComfyUI free-memory {flag} must be a boolean"
+                    )));
+                }
             }
         }
         _ => return Err(invalid_tool("unknown ComfyUI authoring capability")),
@@ -6026,7 +6088,8 @@ fn scope_for(capability_id: &str) -> &'static str {
         id if is_subagent_tool(id) => SUBAGENT_SCOPE,
         id if id.starts_with(MCP_CAPABILITY_PREFIX) => MCP_SCOPE,
         crate::runtime::comfyui::COMFYUI_NODE_TYPES_CAPABILITY_ID
-        | crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID => {
+        | crate::runtime::comfyui::COMFYUI_GET_WORKFLOW_CAPABILITY_ID
+        | crate::runtime::comfyui::COMFYUI_FREE_MEMORY_CAPABILITY_ID => {
             crate::runtime::comfyui::COMFYUI_AUTHORING_SCOPE
         }
         id if crate::runtime::comfyui::is_comfyui_workflow_capability(id) => {

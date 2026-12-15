@@ -61,6 +61,12 @@ in `references/nodes.md`. Read it before writing or editing a node's
 authoritative one. A node of a type with no configuration keys must have none:
 adding an unknown key to a node is an error, not something silently ignored.
 
+That reference also documents `freshContext` (isolated judge/agent context),
+`outputContract` (the Plan contract or a bounded JSON Schema contract with
+bounded repair retries), and the numeric and array-length predicate operators
+(`gt`/`gte`/`lt`/`lte`, `length_eq`/`length_gte`/`length_lte`, `ne`, `all`,
+`any`) used by conditions and bounded-loop exit conditions.
+
 ## 4. Freeze, and what a later turn re-reads
 
 - The **first input** resolves and freezes the Run: the workflow document and

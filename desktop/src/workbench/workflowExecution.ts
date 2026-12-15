@@ -1,4 +1,8 @@
 import { stableIdSchema } from "../protocol/schema";
+import {
+  validateAgentOutputContract,
+  validateModelCallOutputContract,
+} from "./outputContract";
 import { nativeTools, findNativeTool } from "./toolRegistry";
 import type { JsonObject, WorkflowDocument } from "./workflow";
 
@@ -64,10 +68,23 @@ const PREDICATE_KINDS = new Set([
   "exists",
   "eq",
   "neq",
+  "ne",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "length_eq",
+  "length_gte",
+  "length_lte",
   "and",
+  "all",
   "or",
+  "any",
   "not",
 ]);
+const NUMERIC_PREDICATE_KINDS = new Set(["gt", "gte", "lt", "lte"]);
+const LENGTH_PREDICATE_KINDS = new Set(["length_eq", "length_gte", "length_lte"]);
+const COMBINATOR_PREDICATE_KINDS = new Set(["and", "all", "or", "any"]);
 
 /**
  * Mirrors the native v1 executable-catalog validator without claiming
@@ -138,8 +155,10 @@ export function assessNativeWorkflow(
         const allowed = new Set([
           "compaction",
           "enableThinking",
+          "freshContext",
           "instructions",
           "modelTierId",
+          "outputContract",
           "reasoningEffort",
           "timeoutSeconds",
           "toolIds",
@@ -150,8 +169,17 @@ export function assessNativeWorkflow(
         )
           issues.push({
             code: "native_node_configuration",
-            message: `Workflow node '${id}' agent configuration accepts exactly modelTierId, toolIds, instructions, reasoningEffort, enableThinking, optional compaction, and the ignored legacy timeoutSeconds field.`,
+            message: `Workflow node '${id}' agent configuration accepts exactly modelTierId, toolIds, instructions, reasoningEffort, enableThinking, freshContext, optional compaction, optional outputContract, and the ignored legacy timeoutSeconds field.`,
           });
+        freshContextIssue(id, configuration, issues);
+        if (configuration.outputContract !== undefined) {
+          const error = validateAgentOutputContract(configuration.outputContract);
+          if (error !== null)
+            issues.push({
+              code: "native_node_configuration",
+              message: `Workflow node '${id}' agent outputContract is invalid: ${error}`,
+            });
+        }
         const compaction = configuration.compaction;
         if (compaction !== undefined && compaction !== null) {
           if (typeof compaction !== "object" || Array.isArray(compaction))
@@ -254,6 +282,7 @@ export function assessNativeWorkflow(
         const keys = new Set(Object.keys(configuration));
         const allowed = new Set([
           "enableThinking",
+          "freshContext",
           "instructions",
           "maximumTokens",
           "modelTierId",
@@ -263,21 +292,22 @@ export function assessNativeWorkflow(
         if (!keys.has("modelTierId") || [...keys].some((key) => !allowed.has(key)))
           issues.push({
             code: "native_node_configuration",
-            message: `Workflow node '${id}' model_call configuration accepts exactly modelTierId plus optional instructions, maximumTokens, outputContract, reasoningEffort, and enableThinking.`,
+            message: `Workflow node '${id}' model_call configuration accepts exactly modelTierId plus optional instructions, maximumTokens, outputContract, reasoningEffort, enableThinking, and freshContext.`,
           });
         if (!validTierReference(configuration.modelTierId))
           issues.push({
             code: "native_model_tier",
             message: `Workflow node '${id}' model_call modelTierId must reference a tier:<name> model tier.`,
           });
-        if (
-          configuration.outputContract !== undefined &&
-          configuration.outputContract !== "plan"
-        )
-          issues.push({
-            code: "native_node_configuration",
-            message: `Workflow node '${id}' model_call outputContract must be 'plan' when present.`,
-          });
+        freshContextIssue(id, configuration, issues);
+        if (configuration.outputContract !== undefined) {
+          const error = validateModelCallOutputContract(configuration.outputContract);
+          if (error !== null)
+            issues.push({
+              code: "native_node_configuration",
+              message: `Workflow node '${id}' model_call outputContract is invalid: ${error}`,
+            });
+        }
         const maximumTokens = configuration.maximumTokens;
         if (maximumTokens !== undefined) {
           if (
@@ -525,6 +555,7 @@ export function assessNativeWorkflow(
         code: "native_node_configuration",
         message: `Loop node '${String(node.id)}' requires an exitCondition predicate.`,
       });
+    else validPredicate(nodeId(node), exitCondition, 0, issues);
     if (maximumIterations === undefined || maximumIterations === null)
       // Not a blocker: a loop without a declared bound repeats until its exit
       // condition holds, which the run's own evidence states.
@@ -649,6 +680,19 @@ const REASONING_EFFORTS = new Set([
   "max",
 ]);
 
+function freshContextIssue(
+  id: string,
+  configuration: JsonObject,
+  issues: WorkflowExecutionIssue[],
+): void {
+  const fresh = configuration.freshContext;
+  if (fresh !== undefined && typeof fresh !== "boolean")
+    issues.push({
+      code: "native_node_configuration",
+      message: `Workflow node '${id}' freshContext must be a boolean when present.`,
+    });
+}
+
 function modelReasoningIssues(
   id: string,
   configuration: JsonObject,
@@ -705,7 +749,10 @@ function validPredicate(
     });
     return false;
   }
-  if ((kind === "eq" || kind === "neq") && !("value" in object)) {
+  if (
+    (kind === "eq" || kind === "neq" || kind === "ne") &&
+    !("value" in object)
+  ) {
     issues.push({
       code: "native_condition",
       message: `Workflow node '${id}' predicate kind ${kind} requires a comparison value.`,
@@ -719,7 +766,46 @@ function validPredicate(
     });
     return false;
   }
-  if (kind === "and" || kind === "or") {
+  if (NUMERIC_PREDICATE_KINDS.has(kind)) {
+    if (typeof object.path !== "string") {
+      issues.push({
+        code: "native_condition",
+        message: `Workflow node '${id}' predicate kind ${kind} requires a path string.`,
+      });
+      return false;
+    }
+    if (
+      typeof object.value !== "number" ||
+      !Number.isFinite(object.value)
+    ) {
+      issues.push({
+        code: "native_condition",
+        message: `Workflow node '${id}' predicate kind ${kind} requires a numeric comparison value.`,
+      });
+      return false;
+    }
+  }
+  if (LENGTH_PREDICATE_KINDS.has(kind)) {
+    if (typeof object.path !== "string") {
+      issues.push({
+        code: "native_condition",
+        message: `Workflow node '${id}' predicate kind ${kind} requires a path string.`,
+      });
+      return false;
+    }
+    if (
+      typeof object.value !== "number" ||
+      !Number.isInteger(object.value) ||
+      object.value < 0
+    ) {
+      issues.push({
+        code: "native_condition",
+        message: `Workflow node '${id}' predicate kind ${kind} requires a non-negative integer comparison value.`,
+      });
+      return false;
+    }
+  }
+  if (COMBINATOR_PREDICATE_KINDS.has(kind)) {
     const operands = object.operands;
     if (
       !Array.isArray(operands) ||

@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=7220316179089055 -->
+<!-- adashi:generated revision=7402681095991121 -->
 # Architecture — `crates/aworkit-capability-host/src` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -12,7 +12,6 @@ Also bound here:
 Markdown design specifications:
 
 
-- [Telegram implementation notes](../../../docs/adashi/design-489c2ce3b8e269a88c71277ffc3f2bd77d0291e2c65d56587577234926230235.md)
-- [Telegram integration](../../../docs/adashi/design-8c2d9f898a6810a8ccafe7cf9d2eb220515366647817b8d2d36dd42e34f1a962.md)
-1 more Markdown design(s); see the root index.
+- [ComfyUI media upload, video/audio outputs, timeout and memory release](../../../docs/adashi/design-d265b1be2594d1766d876b27b2471c4ea19b7b3e5663af2312d9173fb485d54f.md)
+3 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

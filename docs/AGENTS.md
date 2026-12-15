@@ -1,5 +1,5 @@
 <!-- adashi:architecture:begin -->
-<!-- adashi:generated revision=1692918020579448 -->
+<!-- adashi:generated revision=431731771113402 -->
 # Architecture — `docs` (generated)
 Generated from the Adashi design model; do not edit, change the model.
 These responsibilities are already owned here: extend them, do not duplicate.
@@ -16,5 +16,5 @@ Markdown design specifications:
 
 
 - [Resident panel, pass markers, composer gate and notification](adashi/design-75d1b2a66e078abbd6ffc5076d3d5f911bf4f5f743cea0715752fc80d2d4c106.md)
-3 more Markdown design(s); see the root index.
+4 more Markdown design(s); see the root index.
 <!-- adashi:architecture:end -->

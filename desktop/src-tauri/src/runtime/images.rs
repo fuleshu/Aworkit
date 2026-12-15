@@ -127,6 +127,43 @@ impl ChatImageStore {
         self.root.join(&image.id)
     }
 
+    /// Absolute destination path for one streamed media output under
+    /// `media/<producer>/<subfolder>/<filename>`, creating its directory.
+    ///
+    /// Every path component passes the same traversal-safe filter as
+    /// [`Self::publish_media`]. Streaming callers write to the returned path;
+    /// collisions are resolved by the streaming writer with a content hash so
+    /// an existing file is never overwritten.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable reason when the output directory cannot be
+    /// created or the image store has no profile directory.
+    pub fn media_output_path(
+        &self,
+        producer: &str,
+        subfolder: &str,
+        filename: &str,
+    ) -> Result<PathBuf, String> {
+        let profile = self
+            .root
+            .parent()
+            .ok_or("The image store has no profile directory")?;
+        let mut directory = profile.join("media");
+        if let Some(component) = safe_path_component(producer) {
+            directory.push(component);
+        }
+        for part in subfolder.split(['/', '\\']) {
+            if let Some(component) = safe_path_component(part) {
+                directory.push(component);
+            }
+        }
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("Cannot create the media output directory: {error}"))?;
+        let name = safe_path_component(filename).unwrap_or_else(|| "output.bin".to_owned());
+        Ok(directory.join(name))
+    }
+
     /// Publishes one produced media file under a stable, human-readable path and
     /// returns its absolute location.
     ///

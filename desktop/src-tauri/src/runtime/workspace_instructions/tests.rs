@@ -142,6 +142,7 @@ impl Fixture {
                 tool_ids: ids.iter().map(|id| (*id).into()).collect(),
                 child: None,
                 compaction: None,
+                fresh_context: false,
             },
             committer,
         }

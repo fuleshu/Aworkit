@@ -2801,7 +2801,11 @@ pub(crate) fn frozen_tool_binding_is_executable(tool: &FrozenToolBindingV1) -> b
     }
     if crate::runtime::comfyui::is_comfyui_workflow_capability(&tool.tool_id) {
         // The endpoint, the workflow file and every (node id, input name) pair.
-        return configuration.len() == 3
+        // Bindings frozen after per-workflow timeouts existed also carry
+        // timeoutSeconds; older records without it remain executable at the
+        // documented 600 second default.
+        return configuration.len()
+            == 3 + usize::from(configuration.contains_key("timeoutSeconds"))
             && ["endpoint", "workflowPath", "parameters"]
                 .iter()
                 .all(|key| configuration.contains_key(*key));
@@ -3673,6 +3677,7 @@ mod tests {
                 ]),
             ),
             binding("comfyui.list_node_types", BTreeMap::from([endpoint()])),
+            binding("comfyui.free_memory", BTreeMap::from([endpoint()])),
             binding(
                 "comfyui.get_workflow",
                 BTreeMap::from([endpoint(), ("workflows".to_owned(), json!({}))]),

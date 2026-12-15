@@ -81,7 +81,9 @@ pub(crate) const NODE_CONFIGURATION_CONTRACTS_V1: &[NodeConfigurationContractV1]
         optional: &[
             "compaction",
             "enableThinking",
+            "freshContext",
             "instructions",
+            "outputContract",
             "reasoningEffort",
             "timeoutSeconds",
         ],
@@ -91,6 +93,7 @@ pub(crate) const NODE_CONFIGURATION_CONTRACTS_V1: &[NodeConfigurationContractV1]
         required: &["modelTierId"],
         optional: &[
             "enableThinking",
+            "freshContext",
             "instructions",
             "maximumTokens",
             "outputContract",
@@ -1825,8 +1828,14 @@ fn validate_agent_configuration(
     let allowed = accepted_configuration_keys("agent");
     if !required.is_subset(&keys) || !keys.is_subset(&allowed) {
         return Err(format!(
-            "workflow node '{node_id}' agent configuration accepts exactly modelTierId, toolIds, instructions, reasoningEffort, enableThinking, optional compaction, and the ignored legacy timeoutSeconds field"
+            "workflow node '{node_id}' agent configuration accepts exactly modelTierId, toolIds, instructions, reasoningEffort, enableThinking, freshContext, optional compaction, optional outputContract, and the ignored legacy timeoutSeconds field"
         ));
+    }
+    validate_fresh_context(node_id, config)?;
+    if let Some(contract) = config.get("outputContract") {
+        super::output_contract::validate_agent_contract(contract).map_err(|error| {
+            format!("workflow node '{node_id}' agent outputContract is invalid: {error}")
+        })?;
     }
     if let Some(compaction) = config.get("compaction").filter(|value| !value.is_null()) {
         validate_agent_compaction(node_id, compaction)?;
@@ -1885,9 +1894,10 @@ fn validate_model_call_configuration(
     let allowed = accepted_configuration_keys("model_call");
     if !required.is_subset(&keys) || !keys.is_subset(&allowed) {
         return Err(format!(
-            "workflow node '{node_id}' model_call configuration accepts exactly modelTierId plus optional instructions, maximumTokens, outputContract, reasoningEffort, and enableThinking"
+            "workflow node '{node_id}' model_call configuration accepts exactly modelTierId plus optional instructions, maximumTokens, outputContract, reasoningEffort, enableThinking, and freshContext"
         ));
     }
+    validate_fresh_context(node_id, config)?;
     validate_model_reasoning_overrides(node_id, config)?;
     if config
         .get("modelTierId")
@@ -1899,13 +1909,10 @@ fn validate_model_call_configuration(
             "workflow node '{node_id}' model_call modelTierId must reference a tier:<name> model tier"
         ));
     }
-    if config
-        .get("outputContract")
-        .is_some_and(|contract| contract.as_str() != Some("plan"))
-    {
-        return Err(format!(
-            "workflow node '{node_id}' model_call outputContract must be 'plan' when present"
-        ));
+    if let Some(contract) = config.get("outputContract") {
+        super::output_contract::validate_model_call_contract(contract).map_err(|error| {
+            format!("workflow node '{node_id}' model_call outputContract is invalid: {error}")
+        })?;
     }
     if let Some(tokens) = config.get("maximumTokens") {
         let tokens = tokens
@@ -1972,6 +1979,21 @@ fn validate_agent_compaction(node_id: &str, compaction: &Value) -> Result<(), St
 const MAXIMUM_COMPACTION_PRUNE_CHARS: u64 = 4 * 1_024 * 1_024;
 /// Largest accepted preserved head or tail length, matching the Settings panel.
 const MAXIMUM_COMPACTION_KEEP_CHARS: u64 = 1_024 * 1_024;
+
+/// `freshContext` is an optional strict boolean; absent means false.
+fn validate_fresh_context(
+    node_id: &str,
+    config: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    if let Some(fresh) = config.get("freshContext")
+        && !fresh.is_boolean()
+    {
+        return Err(format!(
+            "workflow node '{node_id}' freshContext must be a boolean when present"
+        ));
+    }
+    Ok(())
+}
 
 fn validate_model_reasoning_overrides(
     node_id: &str,
@@ -2136,13 +2158,29 @@ fn validate_predicate(node_id: &str, value: &Value, depth: u32) -> Result<(), St
         .ok_or_else(|| format!("workflow node '{node_id}' predicate requires a kind"))?;
     if !matches!(
         kind,
-        "always" | "exists" | "eq" | "neq" | "and" | "or" | "not"
+        "always"
+            | "exists"
+            | "eq"
+            | "neq"
+            | "ne"
+            | "gt"
+            | "gte"
+            | "lt"
+            | "lte"
+            | "length_eq"
+            | "length_gte"
+            | "length_lte"
+            | "and"
+            | "all"
+            | "or"
+            | "any"
+            | "not"
     ) {
         return Err(format!(
             "workflow node '{node_id}' predicate kind '{kind}' is unsupported"
         ));
     }
-    if matches!(kind, "eq" | "neq") && !object.contains_key("value") {
+    if matches!(kind, "eq" | "neq" | "ne") && !object.contains_key("value") {
         return Err(format!(
             "workflow node '{node_id}' predicate kind {kind} requires a comparison value"
         ));
@@ -2152,7 +2190,31 @@ fn validate_predicate(node_id: &str, value: &Value, depth: u32) -> Result<(), St
             "workflow node '{node_id}' predicate kind exists requires a path"
         ));
     }
-    if matches!(kind, "and" | "or") {
+    if matches!(kind, "gt" | "gte" | "lt" | "lte") {
+        if !object.get("path").is_some_and(Value::is_string) {
+            return Err(format!(
+                "workflow node '{node_id}' predicate kind {kind} requires a path string"
+            ));
+        }
+        if !object.get("value").is_some_and(Value::is_number) {
+            return Err(format!(
+                "workflow node '{node_id}' predicate kind {kind} requires a numeric comparison value"
+            ));
+        }
+    }
+    if matches!(kind, "length_eq" | "length_gte" | "length_lte") {
+        if !object.get("path").is_some_and(Value::is_string) {
+            return Err(format!(
+                "workflow node '{node_id}' predicate kind {kind} requires a path string"
+            ));
+        }
+        if object.get("value").and_then(Value::as_u64).is_none() {
+            return Err(format!(
+                "workflow node '{node_id}' predicate kind {kind} requires a non-negative integer comparison value"
+            ));
+        }
+    }
+    if matches!(kind, "and" | "all" | "or" | "any") {
         let operands = object
             .get("operands")
             .and_then(Value::as_array)
@@ -3960,7 +4022,8 @@ mod tests {
                         "mcp:FFmpeg media tools",
                         "comfyui.krea-2-turbo-text-to-image-upscaled",
                         "comfyui.get_workflow",
-                        "comfyui.list_node_types"
+                        "comfyui.list_node_types",
+                        "comfyui.free_memory"
                     ]
                 }},
                 {"id":"output.1","type":"output"},
@@ -3982,6 +4045,8 @@ mod tests {
             "mcp:FFmpeg media tools",
             "comfyui.krea-2-turbo-text-to-image-upscaled",
             "comfyui.get_workflow",
+            "comfyui.list_node_types",
+            "comfyui.free_memory",
         ] {
             assert!(
                 is_tool_binding_id(binding),
@@ -4071,4 +4136,206 @@ mod tests {
         );
         assert!(!migrate_agent_aggregate_limits(&mut workflow));
     }
+    fn valid_contract() -> Value {
+        json!({
+            "kind": "json_schema",
+            "name": "judge_verdict",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "overallScore": {"type": "number", "minimum": 0, "maximum": 100},
+                    "hardVetoes": {"type": "array", "items": {"type": "string"}},
+                    "verdict": {"type": "string", "enum": ["pass", "revise"]}
+                },
+                "required": ["overallScore", "hardVetoes"],
+                "additionalProperties": false
+            }
+        })
+    }
+
+    fn config_map(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().expect("configuration object").clone()
+    }
+
+    #[test]
+    fn fresh_context_accepts_booleans_and_rejects_non_booleans() {
+        for node_type in ["agent", "model_call"] {
+            let mut config = if node_type == "agent" {
+                json!({"modelTierId": "tier:balanced", "toolIds": []})
+            } else {
+                json!({"modelTierId": "tier:balanced"})
+            };
+            config["freshContext"] = json!(true);
+            let config = config_map(config);
+            if node_type == "agent" {
+                validate_agent_configuration("n", &config).unwrap();
+            } else {
+                validate_model_call_configuration("n", &config).unwrap();
+            }
+            let mut false_config = config.clone();
+            false_config.insert("freshContext".into(), json!(false));
+            if node_type == "agent" {
+                validate_agent_configuration("n", &false_config).unwrap();
+            } else {
+                validate_model_call_configuration("n", &false_config).unwrap();
+            }
+            for invalid in [json!("true"), json!(1), json!(null), json!({})] {
+                let mut bad = config.clone();
+                bad.insert("freshContext".into(), invalid);
+                let error = if node_type == "agent" {
+                    validate_agent_configuration("n", &bad).unwrap_err()
+                } else {
+                    validate_model_call_configuration("n", &bad).unwrap_err()
+                };
+                assert!(error.contains("freshContext"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn output_contract_validation_accepts_valid_plan_and_json_schema_shapes() {
+        let model_call = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "outputContract": valid_contract()
+        }));
+        validate_model_call_configuration("n", &model_call).unwrap();
+        let plan = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "outputContract": "plan"
+        }));
+        validate_model_call_configuration("n", &plan).unwrap();
+        let agent = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "toolIds": [],
+            "outputContract": valid_contract()
+        }));
+        validate_agent_configuration("n", &agent).unwrap();
+        // Agent only accepts the json_schema object form, not the Plan contract.
+        let agent_plan = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "toolIds": [],
+            "outputContract": "plan"
+        }));
+        let error = validate_agent_configuration("n", &agent_plan).unwrap_err();
+        assert!(error.contains("json_schema contract object"), "{error}");
+    }
+
+    #[test]
+    fn output_contract_validation_rejects_unknown_keywords_bounds_and_bad_shapes() {
+        // Unknown contract keys, wrong kind and bounded name/schema.
+        for contract in [
+            json!({"kind": "other", "name": "x", "schema": {"type": "object"}}),
+            json!({"kind": "json_schema", "name": "", "schema": {"type": "object"}}),
+            json!({"kind": "json_schema", "name": "x".repeat(129), "schema": {"type": "object"}}),
+            json!({"kind": "json_schema", "name": "x\ny", "schema": {"type": "object"}}),
+            json!({"kind": "json_schema", "name": "x", "schema": []}),
+            json!({"kind": "json_schema", "name": "x", "schema": {"type": "object"}, "extra": true}),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "object", "properties": {"a": {"$ref": "https://example.invalid/a"}}}
+            }),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "object", "patternProperties": {"a": {"type": "string"}}}
+            }),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "bogus"}
+            }),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "array", "items": {"type": "string"}, "minItems": -1}
+            }),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "number", "minimum": "0"}
+            }),
+            json!({
+                "kind": "json_schema",
+                "name": "x",
+                "schema": {"type": "object", "enum": []}
+            }),
+        ] {
+            let config = config_map(json!({
+                "modelTierId": "tier:balanced",
+                "outputContract": contract
+            }));
+            let error = validate_model_call_configuration("n", &config).unwrap_err();
+            assert!(error.contains("outputContract"), "{error}");
+        }
+        // Oversized schema bytes are refused.
+        let oversized = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "outputContract": {
+                "kind": "json_schema",
+                "name": "big",
+                "schema": {
+                    "type": "object",
+                    "properties": {"a": {"const": "x".repeat(16 * 1024)}}
+                }
+            }
+        }));
+        assert!(
+            validate_model_call_configuration("n", &oversized)
+                .unwrap_err()
+                .contains("exceeds")
+        );
+        // A plain string other than "plan" is not an output contract.
+        let bad_string = config_map(json!({
+            "modelTierId": "tier:balanced",
+            "outputContract": "json"
+        }));
+        assert!(
+            validate_model_call_configuration("n", &bad_string)
+                .unwrap_err()
+                .contains("outputContract")
+        );
+    }
+
+    #[test]
+    fn predicate_validation_accepts_extended_operators_and_rejects_bad_operands() {
+        for predicate in [
+            json!({"kind": "ne", "path": "status", "value": "fail"}),
+            json!({"kind": "gt", "path": "overallScore", "value": 88}),
+            json!({"kind": "gte", "path": "overallScore", "value": 88}),
+            json!({"kind": "lt", "path": "overallScore", "value": 88.5}),
+            json!({"kind": "lte", "path": "overallScore", "value": 88}),
+            json!({"kind": "length_eq", "path": "hardVetoes", "value": 0}),
+            json!({"kind": "length_gte", "path": "hardVetoes", "value": 1}),
+            json!({"kind": "length_lte", "path": "hardVetoes", "value": 2}),
+            json!({"kind": "all", "operands": [
+                {"kind": "gte", "path": "overallScore", "value": 88},
+                {"kind": "length_eq", "path": "hardVetoes", "value": 0}
+            ]}),
+            json!({"kind": "any", "operands": [
+                {"kind": "exists", "path": "done"},
+                {"kind": "not", "operand": {"kind": "eq", "path": "x", "value": 1}}
+            ]}),
+        ] {
+            validate_predicate("n", &predicate, 0).unwrap();
+        }
+        for predicate in [
+            json!({"kind": "gt", "path": "score", "value": "88"}),
+            json!({"kind": "gte", "value": 88}),
+            json!({"kind": "length_eq", "path": "items", "value": -1}),
+            json!({"kind": "length_eq", "path": "items", "value": 1.5}),
+            json!({"kind": "length_eq", "path": "items", "value": "0"}),
+            json!({"kind": "length_eq", "value": 0}),
+            json!({"kind": "all", "operands": []}),
+        ] {
+            assert!(validate_predicate("n", &predicate, 0).is_err(), "{predicate}");
+        }
+        let too_many = json!({"kind": "any", "operands": [
+            {"kind": "always"}, {"kind": "always"}, {"kind": "always"},
+            {"kind": "always"}, {"kind": "always"}, {"kind": "always"},
+            {"kind": "always"}, {"kind": "always"}, {"kind": "always"}
+        ]});
+        assert!(validate_predicate("n", &too_many, 0).is_err());
+    }
+
 }

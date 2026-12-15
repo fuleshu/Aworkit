@@ -613,6 +613,7 @@ export const comfyUiParameterKindSchema = z.enum([
   "integer",
   "number",
   "boolean",
+  "upload_image",
 ]);
 
 export const comfyUiToolParameterSchema = z
@@ -636,6 +637,7 @@ export const comfyUiWorkflowToolSchema = z
     workflowPath: z.string().trim().min(1).max(4_096),
     enabled: z.boolean(),
     parameters: z.array(comfyUiToolParameterSchema).max(128),
+    timeoutSeconds: z.number().int().min(30).max(3_600).optional(),
   })
   .strict();
 
@@ -1054,6 +1056,19 @@ export function validateSettingsConfiguration(
       });
     }
     comfyUiToolIds.add(tool.id);
+    if (
+      tool.timeoutSeconds !== undefined &&
+      (!Number.isInteger(tool.timeoutSeconds) ||
+        tool.timeoutSeconds < 30 ||
+        tool.timeoutSeconds > 3_600)
+    ) {
+      issues.push({
+        section: "comfyui",
+        path: `${toolPath}.timeoutSeconds`,
+        message:
+          "Workflow tool timeoutSeconds must be an integer from 30 through 3600.",
+      });
+    }
     const parameterNames = new Set<string>();
     for (const parameter of tool.parameters) {
       const parameterPath = `${toolPath}.parameters.${parameter.name}`;

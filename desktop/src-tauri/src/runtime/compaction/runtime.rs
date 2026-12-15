@@ -83,6 +83,7 @@ impl BoundFileToolAuthorityV1 {
                 .map(|b| b.capability_id.clone())
                 .collect(),
             compaction: c::Overlay::from_node_configuration(&node.configuration),
+            fresh_context: false,
         };
         let result = (|| {
             let restore = node.node_type == "agent" && self.context_snapshot(&owner)?.is_some();
@@ -165,6 +166,7 @@ impl BoundFileToolAuthorityV1 {
             tool_ids: Vec::new(),
             // A Chat-level owner has no node configuration to overlay.
             compaction: None,
+            fresh_context: false,
         })
     }
 
@@ -577,6 +579,12 @@ impl BoundFileToolAuthorityV1 {
         cancellation: &CancellationToken,
         trigger: c::Trigger,
     ) -> Result<c::Preparation, String> {
+        // A fresh-context node is fully isolated: no restored Chat checkpoint
+        // or conversation, no workspace/skill injection, no compaction state.
+        // Delegation scope registration already happened in the caller.
+        if agent.is_some_and(|agent| agent.fresh_context) {
+            return Ok(c::Preparation::default());
+        }
         self.manage_selected_context(
             gateway,
             plan,

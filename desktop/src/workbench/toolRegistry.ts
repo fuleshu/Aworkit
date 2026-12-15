@@ -43,10 +43,10 @@ export const nativeTools: readonly ToolManifestEntry[] = bundled.tools;
 export const findNativeTool = (id: string): ToolManifestEntry | undefined => nativeTools.find(tool => tool.id === id);
 
 /**
- * ComfyUI tools a section offers to every Agent node: the two read-only
- * authoring helpers, plus one native tool per enabled workflow tool. They are
- * native capabilities, not MCP functions of a server, so they are listed by
- * name exactly like a bundled tool.
+ * ComfyUI tools a section offers to every Agent node: the three read-only
+ * helpers, plus one native tool per enabled workflow tool. They are native
+ * capabilities, not MCP functions of a server, so they are listed by name
+ * exactly like a bundled tool.
  */
 export function comfyuiToolEntries(comfyui: ComfyUiConfiguration): { value: string; label: string }[] {
   // A workspace that never configured a ComfyUI workflow tool is not offered
@@ -55,6 +55,7 @@ export function comfyuiToolEntries(comfyui: ComfyUiConfiguration): { value: stri
   return [
     { value: "comfyui.list_node_types", label: "ComfyUI · list node types" },
     { value: "comfyui.get_workflow", label: "ComfyUI · get workflow" },
+    { value: "comfyui.free_memory", label: "ComfyUI · free memory" },
     ...comfyui.workflowTools
       .filter(tool => tool.enabled && tool.id.trim() !== "")
       .map(tool => ({

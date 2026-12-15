@@ -516,6 +516,61 @@ fn route_predicates_have_no_truthy_or_implicit_fallback_behavior() {
 }
 
 #[test]
+fn route_predicate_numeric_length_and_combinator_operators_are_strict() {
+    let facts = json!({"overallScore": 88, "hardVetoes": [], "label": "88"});
+    assert!(
+        evaluate_predicate(
+            &json!({"all": [
+                {"gte": {"path": "overallScore", "value": 88}},
+                {"length_eq": {"path": "hardVetoes", "value": 0}}
+            ]}),
+            &facts
+        )
+        .expect("numeric and length conjunction")
+    );
+    assert!(
+        !evaluate_predicate(
+            &json!({"gt": {"path": "overallScore", "value": 88}}),
+            &facts
+        )
+        .expect("strict numeric comparison")
+    );
+    assert!(
+        evaluate_predicate(
+            &json!({"any": [
+                {"lt": {"path": "overallScore", "value": 10}},
+                {"ne": {"path": "label", "value": "87"}}
+            ]}),
+            &facts
+        )
+        .expect("combinator aliases")
+    );
+    // Non-numeric facts and comparators never coerce.
+    assert!(matches!(
+        evaluate_predicate(&json!({"gte": {"path": "label", "value": 88}}), &facts),
+        Err(RoutingError::InvalidPredicate(_))
+    ));
+    assert!(matches!(
+        evaluate_predicate(&json!({"gte": {"path": "overallScore", "value": "88"}}), &facts),
+        Err(RoutingError::InvalidPredicate(_))
+    ));
+    assert!(matches!(
+        evaluate_predicate(
+            &json!({"length_lte": {"path": "overallScore", "value": 0}}),
+            &facts
+        ),
+        Err(RoutingError::InvalidPredicate(_))
+    ));
+    assert!(matches!(
+        evaluate_predicate(
+            &json!({"length_lte": {"path": "hardVetoes", "value": -1}}),
+            &facts
+        ),
+        Err(RoutingError::InvalidPredicate(_))
+    ));
+}
+
+#[test]
 fn branch_frames_join_in_declared_order_and_integrate_once() {
     let mut branches = BranchJoinCoordinator::new();
     let declared = vec![id("branch.a"), id("branch.b")];

@@ -1,11 +1,14 @@
-//! Text-only graph nodes and bounded correction of structured Plan responses.
+//! Text-only graph nodes and bounded correction of structured model responses.
 
 use super::*;
+use crate::runtime::output_contract::{
+    MAXIMUM_CONTRACT_REPAIR_ATTEMPTS, ModelCallOutputContractV1,
+};
 use crate::runtime::plan_contract::{parse_plan_output_v1, plan_output_instructions_v1};
 
 impl PassMachine<'_> {
     /// Keep both model attempts in the normal evidence, cancellation and budget path.
-    /// Only validated Plan JSON is allowed to reach downstream nodes.
+    /// Only validated structured JSON is allowed to reach downstream nodes.
     pub(super) fn run_model_call(
         &mut self,
         node: &CompiledGraphNodeV1,
@@ -16,11 +19,21 @@ impl PassMachine<'_> {
             .get("instructions")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let is_plan = node
-            .configuration
-            .get("outputContract")
-            .and_then(Value::as_str)
-            == Some("plan");
+        let contract = ModelCallOutputContractV1::from_configuration(
+            node.configuration.get("outputContract"),
+        )
+        .map_err(|error| {
+            format!(
+                "model_call node '{}' has an invalid outputContract: {error}",
+                node.id
+            )
+        })?;
+        let is_plan = matches!(contract, Some(ModelCallOutputContractV1::Plan));
+        let schema_contract = match &contract {
+            Some(ModelCallOutputContractV1::JsonSchema(contract)) => Some(contract),
+            _ => None,
+        };
+        let fresh = context::fresh_context(node);
         let mut messages = Vec::new();
         if let Some(notice) = context::capability_notice(node) {
             messages.push(WorkflowMessageV1 {
@@ -36,7 +49,9 @@ impl PassMachine<'_> {
                 content: instructions.to_owned(),
             });
         }
-        if let Some(project) = self.tool_authority.project_context() {
+        if !fresh
+            && let Some(project) = self.tool_authority.project_context()
+        {
             messages.push(context::project_message(project));
         }
         if is_plan {
@@ -51,23 +66,35 @@ impl PassMachine<'_> {
                 content: plan_output_instructions_v1(),
             });
         }
-        messages.push(WorkflowMessageV1 {
-            images: self
-                .conversation
-                .iter()
-                .flat_map(|message| message.images.clone())
-                .collect(),
-            role: "user".into(),
-            content: value_text(&self.incoming_value(&node.id)),
-        });
-        if self.steered_node.as_deref() == Some(node.id.as_str()) {
-            if let Some(message) = self
+        if let Some(contract) = schema_contract {
+            messages.push(WorkflowMessageV1 {
+                images: Vec::new(),
+                role: "system".into(),
+                content: contract.instructions(),
+            });
+        }
+        let upstream = self.incoming_value(&node.id);
+        if fresh {
+            messages.push(context::fresh_model_call_message(&upstream));
+        } else {
+            messages.push(WorkflowMessageV1 {
+                images: self
+                    .conversation
+                    .iter()
+                    .flat_map(|message| message.images.clone())
+                    .collect(),
+                role: "user".into(),
+                content: value_text(&upstream),
+            });
+        }
+        if !fresh
+            && self.steered_node.as_deref() == Some(node.id.as_str())
+            && let Some(message) = self
                 .conversation
                 .last()
                 .filter(|message| message.role == "user")
-            {
-                messages.push(message.clone());
-            }
+        {
+            messages.push(message.clone());
         }
         let messages = context::merge_system_messages(messages);
         let plan = ModelResolutionPlanV1 {
@@ -79,7 +106,8 @@ impl PassMachine<'_> {
             maximum_output_bytes: MAXIMUM_NODE_OUTPUT_BYTES,
         };
         let parameters = node_model_parameters(&node.configuration);
-        let mut correction_notice = None;
+        let mut correction_notice: Option<String> = None;
+        let mut repairs_used: u32 = 0;
         loop {
             let evidence = self
                 .execute_text_turn(
@@ -97,6 +125,7 @@ impl PassMachine<'_> {
                     None,
                     &[],
                     correction_notice.as_deref(),
+                    fresh,
                     cancellation,
                 )
                 .map_err(|error| format!("model_call node '{}' failed: {error}", node.id))?;
@@ -110,30 +139,48 @@ impl PassMachine<'_> {
             self.input_units = self.input_units.saturating_add(turn.input_tokens);
             self.output_units = self.output_units.saturating_add(turn.output_tokens);
             self.cache_units.add(turn.cache);
-            if text.is_empty() {
+            if text.is_empty() && schema_contract.is_none() {
                 return Err(format!(
                     "model_call node '{}' returned no assistant text",
                     node.id
                 ));
             }
-            if !is_plan {
+            if !is_plan && schema_contract.is_none() {
                 return Ok(Value::String(text));
             }
-            match parse_plan_output_v1(&text) {
-                Ok(output) => return Ok(output),
-                Err(error) if correction_notice.is_none() => {
-                    // Retry notices survive restoration of the first attempt's
-                    // context checkpoint; appended input messages do not.
-                    correction_notice = Some(format!(
-                        "Your previous Plan response failed validation: {error}. \
-                         Generate the plan for the original request again in the required format. {}",
-                        plan_output_instructions_v1()
-                    ));
+            if is_plan {
+                match parse_plan_output_v1(&text) {
+                    Ok(output) => return Ok(output),
+                    Err(error) if correction_notice.is_none() => {
+                        // Retry notices survive restoration of the first attempt's
+                        // context checkpoint; appended input messages do not.
+                        correction_notice = Some(format!(
+                            "Your previous Plan response failed validation: {error}. \
+                             Generate the plan for the original request again in the required format. {}",
+                            plan_output_instructions_v1()
+                        ));
+                    }
+                    Err(error) => {
+                        return Err(format!(
+                            "model_call node '{}' violated its plan output contract: {error}",
+                            node.id
+                        ));
+                    }
+                }
+                continue;
+            }
+            let contract = schema_contract.expect("json_schema contract present");
+            match contract.parse_output(&text) {
+                Ok(value) => return Ok(value),
+                Err(error) if repairs_used < MAXIMUM_CONTRACT_REPAIR_ATTEMPTS => {
+                    repairs_used = repairs_used.saturating_add(1);
+                    correction_notice = Some(contract.repair_notice(&error));
                 }
                 Err(error) => {
                     return Err(format!(
-                        "model_call node '{}' violated its plan output contract: {error}",
-                        node.id
+                        "model_call node '{}' {}",
+                        node.id,
+                        contract.exhausted_message(&error)
                     ));
                 }
             }

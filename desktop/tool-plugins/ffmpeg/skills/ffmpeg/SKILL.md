@@ -1,13 +1,14 @@
 ---
 name: ffmpeg
-description: Process audio and video with the FFmpeg plugin tools - probe, convert, trim, extract audio, thumbnails, GIFs and advanced ffmpeg arguments, with codec, quality, seeking and hardware-acceleration guidance for FFmpeg 9.0.
+description: Process audio and video with the FFmpeg plugin tools - probe, technical QC (LUFS, true peak, black/freeze, metadata leaks), sample frames and labeled contact sheets with safe-zone overlays, convert, trim, extract audio, thumbnails, GIFs and advanced ffmpeg arguments, with codec, quality, seeking and hardware-acceleration guidance for FFmpeg 9.0.
 ---
 
 # FFmpeg
 
 Use this skill for any audio/video transformation: convert, compress, trim, merge,
 resize, extract audio, take a still, make a GIF, normalise loudness, burn
-subtitles, or remux a container.
+subtitles, remux a container, or run technical QC and visual frame review on a
+finished video.
 
 The **ffmpeg** plugin wraps the real `ffmpeg`/`ffprobe` binaries as structured
 tools. Use the tools instead of writing a command by hand: they validate paths,
@@ -35,6 +36,54 @@ without any configuration.
    summary of the output) plus `size_bytes`. Check the output duration, codec and
    resolution before reporting success. Never claim a result you did not receive.
 5. **Report the real paths and numbers** you got back, not the ones you expected.
+
+## Technical QC and VLM Judge workflow
+
+Use this order when reviewing or gating a finished video. The objective checks
+come first; the visual critique only runs after the technical gate passes.
+
+1. **`ffmpeg_qc_probe` first (read-only).** Call it with `input_path` and the
+   deliverable's thresholds:
+   - **Specs:** `expected_width`, `expected_height`, `expected_fps` (fps
+     tolerance is 0.05), plus `video` (`width`, `height`, `fps`, `codec`,
+     `pixFmt`, `durationSec`) and `audio` (`codec`, `sampleRate`, `channels`).
+   - **Loudness:** `target_lufs`, `lufs_tolerance` (default 1.0 LU),
+     `max_true_peak_dbtp`. Integrated LUFS and true peak come from a single-pass
+     EBU R128 `ebur128=peak=true` measurement in the same FFmpeg pass as
+     `blackdetect` and `freezedetect`.
+   - **Motion defects:** `black_min_duration` and `freeze_min_duration` fail
+     when a detected black or frozen interval lasts at least that many seconds.
+   - **Metadata:** `forbid_metadata_patterns` checks every container tag and
+     every stream tag. Patterns with `*` or `?` are case-insensitive globs;
+     plain strings are case-insensitive substrings matched against the tag key
+     or value. Every leak is reported with its source (`container` or
+     `stream:N`), key, value and matched pattern.
+   - Any omitted threshold means that dimension cannot fail. A video without
+     audio reports `audio` fields as `null` rather than failing. The result is
+     deterministic JSON:
+     `{passed, video, audio, anomalies: {blackIntervals, freezeIntervals, metadataLeaks}, failures[]}`.
+     If `passed` is false, report the exact `failures` entries and fix the video
+     before asking a vision model to judge it.
+2. **`ffmpeg_sample_frames` next (creates images only).** Pass `input_path`,
+   `output_dir`, optional `count` (default 8, maximum 16, matching Aworkit's
+   per-request image bound), `timestamps` (extra seconds merged, deduplicated,
+   sorted and clamped inside the duration), `contact_sheet` (default true) and
+   `max_width` (default 720). It never modifies or overwrites the input.
+   - For vertical short-form video, set `safe_zone_overlay` to
+     `tiktok_9x16` or `reels_9x16`. Semi-transparent danger-zone margins are
+     drawn on the **contact sheet only** (top/bottom UI and caption areas plus
+     the right-hand action rail), so a Vision Judge can spot captions, logos or
+     key subjects colliding with platform UI. Individual frames stay clean, and
+     the source video is never touched.
+   - The contact sheet is a labeled grid (up to 4 columns) with a timestamp
+     burn-in on every tile; `contactSheetPath` is `null` when
+     `contact_sheet: false`.
+   - Returned `{frames: [{timestampSec, path}], contactSheetPath, width, height, durationSec}`
+     gives exact image paths and the source dimensions/duration. Pass the frame
+     paths and the contact sheet to the vision model for visual critique.
+3. **Visual critique.** Judge the sampled frames/contact sheet only after
+   `ffmpeg_qc_probe` has passed, and cite the timestamps and failures you
+   actually received.
 
 ## Quality and codecs
 
@@ -181,6 +230,8 @@ returns the container tags.
 | --- | --- | --- |
 | `ffmpeg_doctor` | versions, paths, available encoders | read-only |
 | `ffmpeg_probe` | container, duration, streams, tags | read-only |
+| `ffmpeg_qc_probe` | specs, LUFS/true peak, black/freeze, metadata-leak QC | read-only |
+| `ffmpeg_sample_frames` | sampled frames + labeled contact sheet / safe-zone overlay | input protected |
 | `ffmpeg_convert` | codec, container, size, fps, section | input protected |
 | `ffmpeg_trim` | cut one segment | input protected |
 | `ffmpeg_extract_audio` | pull or convert audio | input protected |

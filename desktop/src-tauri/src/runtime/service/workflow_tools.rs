@@ -245,6 +245,7 @@ mod tests {
             workflow_path: format!("D:\\workflows\\{id}.json"),
             enabled,
             parameters: Vec::new(),
+            timeout_seconds: None,
         }
     }
 

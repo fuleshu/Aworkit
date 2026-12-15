@@ -76,6 +76,20 @@ export type ConfigurationField =
       readonly label: string;
     }
   | {
+      /** A strict per-node boolean option (absent defaults to false). */
+      readonly kind: "boolean";
+      readonly key: string;
+      readonly label: string;
+      readonly title?: string;
+    }
+  | {
+      /** `plan` or a bounded json_schema output contract object. */
+      readonly kind: "outputContract";
+      readonly key: string;
+      readonly label: string;
+      readonly allowPlan: boolean;
+    }
+  | {
       readonly kind: "number";
       readonly key: string;
       readonly label: string;
@@ -158,7 +172,19 @@ export const NODE_CATALOG: readonly NodeCatalogEntry[] = [
       { kind: "reasoningEffort", key: "reasoningEffort", label: "Reasoning effort" },
       { kind: "thinkingToggle", key: "enableThinking", label: "Thinking" },
       { kind: "textarea", key: "instructions", label: "Instructions" },
-      { kind: "text", key: "outputContract", label: "Output contract" },
+      {
+        kind: "outputContract",
+        key: "outputContract",
+        label: "Output contract",
+        allowPlan: true,
+      },
+      {
+        kind: "boolean",
+        key: "freshContext",
+        label: "Fresh context",
+        title:
+          "Run this node with isolated context: only its instructions, declared contract, tools and explicit upstream payload; no Chat transcript, history, project context, steering or ambient images.",
+      },
       { kind: "number", key: "maximumTokens", label: "Maximum tokens", min: 1, max: 262_144, step: 1 },
     ],
     defaultConfiguration: { modelTierId: "tier:balanced" },
@@ -176,6 +202,19 @@ export const NODE_CATALOG: readonly NodeCatalogEntry[] = [
       { kind: "thinkingToggle", key: "enableThinking", label: "Thinking" },
       { kind: "toolMulti", key: "toolIds", label: "Tools" },
       { kind: "textarea", key: "instructions", label: "Instructions" },
+      {
+        kind: "outputContract",
+        key: "outputContract",
+        label: "Final output contract",
+        allowPlan: false,
+      },
+      {
+        kind: "boolean",
+        key: "freshContext",
+        label: "Fresh context",
+        title:
+          "Run this Agent with isolated context: only its instructions, declared tools and final-output contract, plus the explicit upstream payload; no Chat transcript, history, project context, steering or ambient images.",
+      },
       { kind: "compactionOverlay", key: "compaction", label: "Context compaction" },
     ],
     defaultConfiguration: {

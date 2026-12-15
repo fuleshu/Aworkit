@@ -223,6 +223,30 @@ function ConfigurationFieldInput({
         </label>
       );
     }
+    case "boolean":
+      return (
+        <label className="checkbox-row" title={field.title ?? field.label}>
+          <input
+            checked={configuration[field.key] === true}
+            disabled={!editable}
+            title={field.title ?? field.label}
+            type="checkbox"
+            onChange={(event) =>
+              onChange({ [field.key]: event.target.checked })
+            }
+          />
+          {field.label}
+        </label>
+      );
+    case "outputContract":
+      return (
+        <OutputContractField
+          configuration={configuration}
+          editable={editable}
+          field={field}
+          onChange={onChange}
+        />
+      );
     case "toolSingle":
       return (
         <ToolSingleField
@@ -789,6 +813,151 @@ function JsonField({
   );
 }
 
+function OutputContractField({
+  field,
+  configuration,
+  editable,
+  onChange,
+}: {
+  readonly field: Extract<ConfigurationField, { kind: "outputContract" }>;
+  readonly configuration: JsonObject;
+  readonly editable: boolean;
+  readonly onChange: (patch: JsonObject) => void;
+}): React.JSX.Element {
+  const current = configuration[field.key];
+  const mode =
+    current === "plan"
+      ? "plan"
+      : isJsonObject(current)
+        ? "json_schema"
+        : "";
+  const applied = isJsonObject(current) ? JSON.stringify(current, null, 2) : "";
+  const [draft, setDraft] = useState(applied);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setDraft(applied);
+    setError(null);
+  }, [applied]);
+  const apply = () => {
+    try {
+      const parsed: unknown = JSON.parse(draft);
+      if (!isJsonObject(parsed))
+        throw new Error(`${field.label} must be a JSON object.`);
+      setError(null);
+      onChange({ [field.key]: parsed });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+  return (
+    <div className="config-field-stack">
+      <label>
+        {field.label}
+        <select
+          disabled={!editable}
+          title="Choose the structured output contract for this node: plain text, the Plan JSON contract, or a custom JSON Schema object"
+          value={mode}
+          onChange={(event) => {
+            setError(null);
+            const next = event.target.value;
+            if (next === "") {
+              // Clearing removes the optional outputContract key entirely.
+              onChange({ [field.key]: null });
+            } else if (next === "plan") {
+              onChange({ [field.key]: "plan" });
+            } else if (next === "json_schema") {
+              onChange({
+                [field.key]: isJsonObject(current)
+                  ? current
+                  : {
+                      kind: "json_schema",
+                      name: "output",
+                      schema: { type: "object" },
+                    },
+              });
+            }
+          }}
+        >
+          <option value="">Plain text (not set)</option>
+          {field.allowPlan && <option value="plan">Plan JSON</option>}
+          <option value="json_schema">JSON Schema</option>
+        </select>
+      </label>
+      {mode === "json_schema" && (
+        <>
+          <label>
+            {field.label} JSON
+            <textarea
+              aria-invalid={error !== null}
+              disabled={!editable}
+              rows={8}
+              spellCheck={false}
+              title={`Edit the ${field.label.toLowerCase()} json_schema object: kind, bounded name and JSON Schema subset`}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </label>
+          <button
+            disabled={!editable || draft === applied}
+            title={`Apply the ${field.label.toLowerCase()} as one undoable transaction`}
+            type="button"
+            onClick={apply}
+          >
+            Apply {field.label.toLowerCase()}
+          </button>
+          {error !== null && (
+            <p className="field-error" role="alert">
+              {error}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const PREDICATE_OPERATORS = [
+  "always",
+  "exists",
+  "eq",
+  "neq",
+  "ne",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "length_eq",
+  "length_gte",
+  "length_lte",
+  "and",
+  "all",
+  "or",
+  "any",
+  "not",
+] as const;
+
+const PREDICATE_PATH_OPERATORS = new Set([
+  "exists",
+  "eq",
+  "neq",
+  "ne",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "length_eq",
+  "length_gte",
+  "length_lte",
+]);
+const PREDICATE_EQUALITY_OPERATORS = new Set(["eq", "neq", "ne"]);
+const PREDICATE_NUMERIC_OPERATORS = new Set(["gt", "gte", "lt", "lte"]);
+const PREDICATE_LENGTH_OPERATORS = new Set([
+  "length_eq",
+  "length_gte",
+  "length_lte",
+]);
+const PREDICATE_COMBINATOR_OPERATORS = new Set(["and", "all", "or", "any"]);
+
 function PredicateField({
   field,
   configuration,
@@ -801,6 +970,27 @@ function PredicateField({
   readonly onChange: (patch: JsonObject) => void;
 }): React.JSX.Element {
   const predicate = objectValue(configuration[field.key]);
+  return (
+    <fieldset className="predicate-field">
+      <legend>{field.label}</legend>
+      <PredicateEditor
+        editable={editable}
+        predicate={predicate}
+        onChange={(next) => onChange({ [field.key]: next })}
+      />
+    </fieldset>
+  );
+}
+
+function PredicateEditor({
+  predicate,
+  editable,
+  onChange,
+}: {
+  readonly predicate: JsonObject;
+  readonly editable: boolean;
+  readonly onChange: (next: JsonObject) => void;
+}): React.JSX.Element {
   // The frozen runtime evaluates `kind`; `op` is only read as a legacy alias so
   // an older document stays editable and is corrected on the next save.
   const kind =
@@ -810,56 +1000,194 @@ function PredicateField({
         ? predicate.op
         : "always";
   const path = typeof predicate.path === "string" ? predicate.path : "";
-  const value = predicate.value === undefined ? "" : String(predicate.value);
-  const needsPath = kind === "exists" || kind === "eq" || kind === "neq";
-  const needsValue = kind === "eq" || kind === "neq";
+  const base = (): JsonObject => {
+    const preserved: Record<string, JsonValue> = { ...predicate };
+    delete preserved.op;
+    return preserved;
+  };
   const update = (patch: Record<string, JsonValue>) =>
-    onChange({ [field.key]: { kind, ...patch } });
+    onChange({ ...base(), kind, ...patch });
+  const changeKind = (nextKind: string) => {
+    const preserved = base();
+    preserved.kind = nextKind;
+    onChange(preserved);
+  };
+  const renderValue = () => {
+    if (PREDICATE_EQUALITY_OPERATORS.has(kind)) {
+      const value = predicate.value === undefined ? "" : String(predicate.value);
+      return (
+        <label>
+          Value
+          <input
+            disabled={!editable}
+            title="Exact JSON value the predicate compares against; text compares with surrounding whitespace ignored"
+            value={value}
+            onChange={(event) => update({ value: event.target.value })}
+          />
+        </label>
+      );
+    }
+    if (PREDICATE_NUMERIC_OPERATORS.has(kind)) {
+      const value =
+        typeof predicate.value === "number" &&
+        Number.isFinite(predicate.value)
+          ? String(predicate.value)
+          : "";
+      return (
+        <label>
+          Value
+          <input
+            disabled={!editable}
+            step="any"
+            title="Numeric threshold; a non-numeric resolved value fails deterministically"
+            type="number"
+            value={value}
+            onChange={(event) => {
+              const raw = event.target.value.trim();
+              positionlessNumericUpdate(raw, update);
+            }}
+          />
+        </label>
+      );
+    }
+    if (PREDICATE_LENGTH_OPERATORS.has(kind)) {
+      const value =
+        typeof predicate.value === "number" &&
+        Number.isInteger(predicate.value)
+          ? String(predicate.value)
+          : "";
+      return (
+        <label>
+          Value
+          <input
+            disabled={!editable}
+            min={0}
+            step={1}
+            title="Non-negative array length comparator; a non-array resolved value fails deterministically"
+            type="number"
+            value={value}
+            onChange={(event) => {
+              const raw = event.target.value.trim();
+              positionlessNumericUpdate(raw, update);
+            }}
+          />
+        </label>
+      );
+    }
+    return null;
+  };
   return (
-    <fieldset className="predicate-field">
-      <legend>{field.label}</legend>
+    <div className="predicate-node">
       <label>
         Operator
         <select
           disabled={!editable}
           title="Choose the predicate operator over the incoming value"
           value={kind}
-          onChange={(event) => onChange({ [field.key]: { kind: event.target.value } })}
+          onChange={(event) => changeKind(event.target.value)}
         >
-          {["always", "exists", "eq", "neq"].map((name) => (
+          {!PREDICATE_OPERATORS.includes(
+            kind as (typeof PREDICATE_OPERATORS)[number],
+          ) && <option value={kind}>{kind}</option>}
+          {PREDICATE_OPERATORS.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
           ))}
         </select>
       </label>
-      {needsPath && (
+      {PREDICATE_PATH_OPERATORS.has(kind) && (
         <label>
           Path
           <input
             disabled={!editable}
             placeholder="$.result"
-            title="JSON path the predicate inspects"
+            title="JSON path the predicate inspects; object fields resolve directly, for example overallScore or hardVetoes"
             value={path}
-            onChange={(event) =>
-              update({ path: event.target.value || null })
+            onChange={(event) => update({ path: event.target.value })}
+          />
+        </label>
+      )}
+      {renderValue()}
+      {PREDICATE_COMBINATOR_OPERATORS.has(kind) && (
+        <fieldset className="predicate-operands">
+          <legend>Operands</legend>
+          {(Array.isArray(predicate.operands) ? predicate.operands : []).map(
+            (operand, index) => {
+              const operands = Array.isArray(predicate.operands)
+                ? predicate.operands
+                : [];
+              return (
+                <div className="predicate-operand" key={index}>
+                  <PredicateEditor
+                    editable={editable}
+                    predicate={objectValue(operand)}
+                    onChange={(next) => {
+                      const nextOperands = [...operands];
+                      nextOperands[index] = next;
+                      update({ operands: nextOperands });
+                    }}
+                  />
+                  <button
+                    disabled={!editable}
+                    title={`Remove operand ${index + 1}`}
+                    type="button"
+                    onClick={() =>
+                      update({
+                        operands: operands.filter((_, current) => current !== index),
+                      })
+                    }
+                  >
+                    Remove operand
+                  </button>
+                </div>
+              );
+            },
+          )}
+          <button
+            disabled={
+              !editable ||
+              (Array.isArray(predicate.operands)
+                ? predicate.operands.length
+                : 0) >= 8
             }
-          />
-        </label>
+            title="Add a nested predicate operand (1..=8 operands)"
+            type="button"
+            onClick={() => {
+              const operands = Array.isArray(predicate.operands)
+                ? predicate.operands
+                : [];
+              update({ operands: [...operands, { kind: "always" }] });
+            }}
+          >
+            Add operand
+          </button>
+        </fieldset>
       )}
-      {needsValue && (
-        <label>
-          Value
-          <input
-            disabled={!editable}
-            title="Value the predicate compares against"
-            value={value}
-            onChange={(event) => update({ value: event.target.value })}
+      {kind === "not" && (
+        <fieldset className="predicate-operand">
+          <legend>Operand</legend>
+          <PredicateEditor
+            editable={editable}
+            predicate={objectValue(predicate.operand)}
+            onChange={(next) => update({ operand: next })}
           />
-        </label>
+        </fieldset>
       )}
-    </fieldset>
+    </div>
   );
+}
+
+function positionlessNumericUpdate(
+  raw: string,
+  update: (patch: Record<string, JsonValue>) => void,
+): void {
+  if (raw === "") {
+    update({ value: null });
+    return;
+  }
+  const parsed = Number(raw);
+  update({ value: Number.isFinite(parsed) ? parsed : raw });
 }
 
 function stringValue(value: unknown): string {
@@ -872,6 +1200,9 @@ function objectValue(value: unknown): JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as JsonObject)
     : {};
+}
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function stringArrayValue(value: unknown): readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
