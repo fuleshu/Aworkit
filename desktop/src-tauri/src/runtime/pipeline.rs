@@ -38,8 +38,8 @@ use aworkit_local_store::{
 use aworkit_protocol::{
     AttestedExtensionSetV1, HistoryBackendV1, MAX_SAFE_WIRE_INTEGER, ProcessGeneration,
     SchemaVersion, StableId, WorkerBudgetV1, WorkerExecutorKindV1,
-    WorkerInvocationProposalV1 as WorkerInvocationProposalContractV1, WorkerNodeV1, WorkerPortV1,
-    WorkerTransitionV1, attested_extension_set_hash_v1,
+    WorkerInvocationProposalV1 as WorkerInvocationProposalContractV1, WorkerLoopDescriptorV1,
+    WorkerNodeV1, WorkerPortV1, WorkerTransitionV1, attested_extension_set_hash_v1,
 };
 use aworkit_trusted_core::{
     ApprovalRequirement, ApprovedDispatchV1, ApprovedHostDispatchPortV1, AuthorityManifest,
@@ -63,7 +63,7 @@ use zeroize::Zeroizing;
 
 use super::{
     cancellation::WorkflowCancellationController,
-    documents::validate_v1_executable_catalog,
+    documents::{analyze_loop_regions, declared_edge_route, validate_v1_executable_catalog},
     graph_pass::{
         GraphApprovalRequestV1, GraphNodeActivityV1, GraphPassBudgetV1, GraphPassStatusV1,
         PendingGraphPassStateV1, compile_graph_pass, execute_graph_pass_observed,
@@ -1291,16 +1291,23 @@ impl WorkflowExecutionPipeline {
             &request.tools,
             existing_run.map(|existing| existing.tool_bindings.as_slice()),
         )?;
-        let (nodes, transitions, entry_nodes, model_node_id) = compile_graph_snapshot(
-            request,
-            descriptor,
-            &provider,
-            secret.as_ref(),
-            &tool_bindings,
-        )?;
-        let workflow_hash =
-            workflow_graph_hash_v1(&nodes, &transitions, &entry_nodes, &[], &[], &[])
-                .map_err(|error| WorkflowPipelineError::Authority(error.to_string()))?;
+        let (nodes, transitions, entry_nodes, loop_descriptors, model_node_id) =
+            compile_graph_snapshot(
+                request,
+                descriptor,
+                &provider,
+                secret.as_ref(),
+                &tool_bindings,
+            )?;
+        let workflow_hash = workflow_graph_hash_v1(
+            &nodes,
+            &transitions,
+            &entry_nodes,
+            &loop_descriptors,
+            &[],
+            &[],
+        )
+        .map_err(|error| WorkflowPipelineError::Authority(error.to_string()))?;
         let workspace = request.workspace.clone().map_or_else(
             || {
                 self.projects
@@ -1363,7 +1370,7 @@ impl WorkflowExecutionPipeline {
                 nodes,
                 transitions,
                 entry_nodes,
-                loop_descriptors: Vec::new(),
+                loop_descriptors,
                 join_descriptors: Vec::new(),
                 route_rules: Vec::new(),
                 workspace: workspace.clone(),
@@ -3264,6 +3271,7 @@ fn compile_graph_snapshot(
         Vec<WorkerNodeV1>,
         Vec<WorkerTransitionV1>,
         Vec<StableId>,
+        Vec<WorkerLoopDescriptorV1>,
         StableId,
     ),
     WorkflowPipelineError,
@@ -3280,6 +3288,8 @@ fn compile_graph_snapshot(
         required: true,
     };
     let mut nodes = Vec::with_capacity(source_nodes.len());
+    let mut node_types = BTreeMap::new();
+    let mut loop_iterations = BTreeMap::new();
     let mut entry_nodes = Vec::new();
     let mut model_node_id: Option<StableId> = None;
     for source in source_nodes {
@@ -3299,6 +3309,15 @@ fn compile_graph_snapshot(
             .get("configuration")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        node_types.insert(id.to_owned(), node_type.to_owned());
+        if node_type == "loop" {
+            let maximum_iterations = configuration
+                .get("maximumIterations")
+                .filter(|value| !value.is_null())
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok());
+            loop_iterations.insert(id.to_owned(), maximum_iterations);
+        }
         let mut config = serde_json::Map::new();
         config.insert("savedNode".into(), source.clone());
         config.insert(
@@ -3313,6 +3332,7 @@ fn compile_graph_snapshot(
             "wait" => (WorkerExecutorKindV1::Wait, None, Vec::new()),
             "completion" => (WorkerExecutorKindV1::Terminal, None, Vec::new()),
             "condition" => (WorkerExecutorKindV1::Router, None, Vec::new()),
+            "loop" => (WorkerExecutorKindV1::Router, None, Vec::new()),
             "model_call" => {
                 let mut model_config = config.clone();
                 model_config.insert(
@@ -3492,6 +3512,7 @@ fn compile_graph_snapshot(
         .and_then(Value::as_array)
         .ok_or_else(|| invalid_workflow("edges are missing"))?;
     let mut transitions = Vec::with_capacity(source_edges.len());
+    let mut edge_records = Vec::with_capacity(source_edges.len());
     for edge in source_edges {
         let object = edge
             .as_object()
@@ -3510,10 +3531,12 @@ fn compile_graph_snapshot(
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_workflow("transition ID is missing"))?,
         )?;
-        let route = object
-            .get("configuration")
-            .and_then(|configuration| configuration.get("route"))
-            .and_then(Value::as_str);
+        let route = declared_edge_route(edge);
+        edge_records.push((
+            source.to_owned(),
+            target.to_owned(),
+            route.map(str::to_owned),
+        ));
         let predicate = match route {
             Some(route) => json!({"kind": "route", "route": route}),
             None => json!({"always": true}),
@@ -3529,10 +3552,27 @@ fn compile_graph_snapshot(
             declared_loop_id: None,
         });
     }
+    let loop_regions = analyze_loop_regions(&node_types, &loop_iterations, &edge_records)
+        .map_err(|error| invalid_workflow(&error))?;
+    let mut loop_descriptors = Vec::with_capacity(loop_regions.len());
+    for (header_id, region) in loop_regions {
+        let loop_id = stable(&header_id)?;
+        let feedback_transition = transitions
+            .get_mut(region.feedback_edge)
+            .ok_or_else(|| invalid_workflow("loop feedback edge index is out of bounds"))?;
+        feedback_transition.declared_loop_id = Some(loop_id.clone());
+        loop_descriptors.push(WorkerLoopDescriptorV1 {
+            loop_id,
+            maximum_iterations: region.maximum_iterations.unwrap_or(u32::MAX),
+            body_entry: feedback_transition.to_node.clone(),
+            body_exit: feedback_transition.from_node.clone(),
+        });
+    }
     Ok((
         nodes,
         transitions,
         entry_nodes,
+        loop_descriptors,
         model_node_id.ok_or_else(|| {
             invalid_workflow("an executable v1 workflow requires an agent or model_call node")
         })?,
@@ -3821,6 +3861,7 @@ mod tests {
     mod descriptor_upgrade;
     mod external_agent_tools;
     mod frozen_tools;
+    mod loop_execution;
     mod question;
     mod steering;
     mod subagent_background;
