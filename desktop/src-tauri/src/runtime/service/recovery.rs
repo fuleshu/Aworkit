@@ -145,6 +145,9 @@ impl DesktopRuntime {
             recovery_report["previousExit"] = crash;
         }
         facts.push(("chat.recovery_report", recovery_report));
+        let stopped_node = StableId::parse(pending.command.command_id.clone())
+            .ok()
+            .and_then(|id| self.pipeline.stopped_node(&id).ok().flatten());
         facts.push((
             "execution.failed",
             json!({
@@ -162,13 +165,17 @@ impl DesktopRuntime {
                 "automaticReplayAllowed":false,
                 "recoveryAbandoned":true,
                 "lastCommittedSequence": expected_version,
+                "continuationRequestId": stopped_node.as_ref().map(|_| pending.command.command_id.as_str()),
+                "nodeId": stopped_node,
             }),
         ));
         facts.push((
             "chat.turn_stopped",
             json!({
                 "createdAt":created_at,"stopCommandId":command_id,
-                "body":"This reply was stopped. Changes already made have been kept."
+                "body":"This reply was stopped. Changes already made have been kept.",
+                "continuationRequestId": stopped_node.as_ref().map(|_| pending.command.command_id.as_str()),
+                "nodeId": stopped_node,
             }),
         ));
         let receipt =

@@ -391,13 +391,24 @@ impl JobRegistry {
     }
 
     pub fn stop_unkept_scoped(&self, owner: &str, scope: Option<&str>) {
-        if let Ok(state) = self.state.lock() {
-            for entry in state.entries.values().filter(|e| {
+        if let Ok(mut state) = self.state.lock() {
+            let State {
+                connection,
+                entries,
+            } = &mut *state;
+            for entry in entries.values_mut().filter(|e| {
                 e.record.owner == owner
                     && e.record.kept.is_none()
                     && scope.is_none_or(|scope| e.record.scope.as_deref() == Some(scope))
             }) {
                 stop_runner(&entry.runner);
+                if !entry.record.snapshot.running
+                    && !entry.record.collected
+                    && !entry.record.released
+                {
+                    entry.record.released = true;
+                    let _ = save(connection, &entry.record);
+                }
             }
         }
     }

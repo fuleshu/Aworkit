@@ -669,6 +669,7 @@ struct PassMachine<'a> {
     steered_node: Option<String>,
     stopped_agent_malformed_call: Option<String>,
     activity_observer: Option<&'a dyn Fn(&GraphNodeActivityV1)>,
+    checkpoint_observer: Option<&'a dyn Fn(&StoppedGraphPassV1)>,
     /// Active loop iterations by header, outermost first in `loop_stack`.
     loop_frames: BTreeMap<String, LoopFrameStateV1>,
     loop_stack: Vec<String>,
@@ -760,6 +761,13 @@ impl<'a> PassMachine<'a> {
         }
         if node.node_type == "loop" {
             return self.run_loop_header(node, cancellation);
+        }
+        if matches!(
+            node.node_type.as_str(),
+            "agent" | "model_call" | "tool" | "approval" | "external_agent"
+        ) && let Some(observer) = self.checkpoint_observer
+        {
+            observer(&self.checkpoint_for(node));
         }
         self.push_activity(node, "started", "running");
         let value = if node.node_type == "approval" {
@@ -2111,12 +2119,57 @@ pub(crate) fn execute_graph_pass_observed(
     model_binding_id: &str,
     model_version_hash: &str,
     now_epoch_millis: u64,
+    deadline_epoch_millis: u64,
+    pending: Option<&PendingGraphPassStateV1>,
+    approval_decision: Option<bool>,
+    stopped: Option<&StoppedGraphPassV1>,
+    cancellation: &CancellationToken,
+    activity_observer: Option<&dyn Fn(&GraphNodeActivityV1)>,
+) -> GraphPassOutcomeV1 {
+    execute_graph_pass_with_checkpoints(
+        compiled,
+        conversation,
+        budget,
+        gateway,
+        tool_authority,
+        outer_invocation_id,
+        request_id,
+        chat_id,
+        run_id,
+        model_binding_id,
+        model_version_hash,
+        now_epoch_millis,
+        deadline_epoch_millis,
+        pending,
+        approval_decision,
+        stopped,
+        cancellation,
+        activity_observer,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_graph_pass_with_checkpoints(
+    compiled: &CompiledGraphPassV1,
+    conversation: &[WorkflowMessageV1],
+    budget: GraphPassBudgetV1,
+    gateway: &FrozenModelGateway,
+    tool_authority: &dyn ModelToolInvocationPortV1,
+    outer_invocation_id: &StableId,
+    request_id: &str,
+    chat_id: &str,
+    run_id: &str,
+    model_binding_id: &str,
+    model_version_hash: &str,
+    now_epoch_millis: u64,
     _deadline_epoch_millis: u64,
     pending: Option<&PendingGraphPassStateV1>,
     approval_decision: Option<bool>,
     stopped: Option<&StoppedGraphPassV1>,
     cancellation: &CancellationToken,
     activity_observer: Option<&dyn Fn(&GraphNodeActivityV1)>,
+    checkpoint_observer: Option<&dyn Fn(&StoppedGraphPassV1)>,
 ) -> GraphPassOutcomeV1 {
     let machine = PassMachine {
         compiled,
@@ -2162,6 +2215,7 @@ pub(crate) fn execute_graph_pass_observed(
         steered_node: None,
         stopped_agent_malformed_call: None,
         activity_observer,
+        checkpoint_observer,
         // A suspended pass resumes the iterations it was inside.
         loop_frames: pending
             .map(|pending| {

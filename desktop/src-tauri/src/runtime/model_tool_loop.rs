@@ -693,14 +693,17 @@ fn run_model_tool_loop_v1(
         cache.add(turn_output.cache);
 
         if turn_output.calls.is_empty() {
-            if !fresh && job_completion.defer(
-                authority,
-                request.outer_invocation_id,
-                turn,
-                &turn_output.assistant_content,
-                &mut exchanges,
-                &mut pending_runtime_notice,
-            ) {
+            if !fresh
+                && job_completion::can_manage_jobs(&request.definitions)
+                && job_completion.defer(
+                    authority,
+                    request.outer_invocation_id,
+                    turn,
+                    &turn_output.assistant_content,
+                    &mut exchanges,
+                    &mut pending_runtime_notice,
+                )
+            {
                 turn = turn.saturating_add(1);
                 continue;
             }
@@ -777,7 +780,9 @@ fn run_model_tool_loop_v1(
             }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
-        job_completion.progressed();
+        if job_completion::has_job_progress_call(&turn_output.calls) {
+            job_completion.progressed();
+        }
         for (index, call) in turn_output.calls.iter().enumerate() {
             let settled =
                 match authority.invoke(request.outer_invocation_id, turn, call, cancellation) {
@@ -1468,14 +1473,17 @@ fn run_model_tool_loop_approval_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if !fresh && job_completion.defer(
-                authority,
-                request.outer_invocation_id,
-                turn,
-                &turn_output.assistant_content,
-                &mut exchanges,
-                &mut pending_runtime_notice,
-            ) {
+            if !fresh
+                && job_completion::can_manage_jobs(&request.definitions)
+                && job_completion.defer(
+                    authority,
+                    request.outer_invocation_id,
+                    turn,
+                    &turn_output.assistant_content,
+                    &mut exchanges,
+                    &mut pending_runtime_notice,
+                )
+            {
                 turn = turn.saturating_add(1);
                 continue;
             }
@@ -1552,7 +1560,9 @@ fn run_model_tool_loop_approval_v1(
             }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
-        job_completion.progressed();
+        if job_completion::has_job_progress_call(&turn_output.calls) {
+            job_completion.progressed();
+        }
         for call in &turn_output.calls {
             if cancellation.is_cancelled() {
                 results.push(approval_turn::not_executed_after_stop(call));
@@ -1762,14 +1772,17 @@ fn run_model_tool_loop_resume_v1(
         output_tokens = output_tokens.saturating_add(turn_output.output_tokens);
         cache.add(turn_output.cache);
         if turn_output.calls.is_empty() {
-            if !fresh && job_completion.defer(
-                authority,
-                request.outer_invocation_id,
-                turn,
-                &turn_output.assistant_content,
-                &mut exchanges,
-                &mut pending_runtime_notice,
-            ) {
+            if !fresh
+                && job_completion::can_manage_jobs(&request.definitions)
+                && job_completion.defer(
+                    authority,
+                    request.outer_invocation_id,
+                    turn,
+                    &turn_output.assistant_content,
+                    &mut exchanges,
+                    &mut pending_runtime_notice,
+                )
+            {
                 turn = turn.saturating_add(1);
                 continue;
             }
@@ -1846,7 +1859,9 @@ fn run_model_tool_loop_resume_v1(
             }
         }
         let mut results = Vec::with_capacity(turn_output.calls.len());
-        job_completion.progressed();
+        if job_completion::has_job_progress_call(&turn_output.calls) {
+            job_completion.progressed();
+        }
         for call in &turn_output.calls {
             if cancellation.is_cancelled() {
                 results.push(approval_turn::not_executed_after_stop(call));

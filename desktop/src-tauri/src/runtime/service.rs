@@ -1720,6 +1720,11 @@ impl DesktopRuntime {
                         &created_at,
                     ),
                 ));
+                let stopped_node = if manual {
+                    None
+                } else {
+                    self.pipeline.stopped_node(&result.request_id)?
+                };
                 facts.push((
                     if manual {
                         "context.manual-failed"
@@ -1746,7 +1751,9 @@ impl DesktopRuntime {
                         "outcomeHash": result.outcome_hash,
                         "modelTurns": result.model_turns,
                         "toolCalls": result.tool_calls,
-                        "automaticReplayAllowed": false
+                        "automaticReplayAllowed": false,
+                        "continuationRequestId": stopped_node.as_ref().map(|_| result.request_id.to_string()),
+                        "nodeId": stopped_node,
                     }),
                 ));
             }

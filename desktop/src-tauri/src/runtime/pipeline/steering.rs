@@ -46,10 +46,29 @@ impl PipelineRecordStore {
         let Some(state) = state else {
             return Ok(());
         };
+        if self.stopped_pass(request_id)?.as_ref() == Some(state) {
+            return Ok(());
+        }
+        let record = json!({"requestId": request_id, "state": state});
+        let dedup_key = digest_id(
+            "record.stopped-pass",
+            &format!("{}:{}", request_id.as_str(), canonical_hash(&record)?),
+        )?;
+        self.append_record("pipeline.stopped-pass", &dedup_key, record)
+    }
+
+    /// Clears any live progress checkpoint once a pass completes cleanly.
+    pub(super) fn clear_stopped_pass(
+        &self,
+        request_id: &StableId,
+    ) -> Result<(), WorkflowPipelineError> {
+        if self.stopped_pass(request_id)?.is_none() {
+            return Ok(());
+        }
         self.append_record(
             "pipeline.stopped-pass",
-            &digest_id("record.stopped-pass", request_id.as_str())?,
-            json!({"requestId":request_id,"state":state}),
+            &digest_id("record.stopped-pass.cleared", request_id.as_str())?,
+            json!({"requestId": request_id, "state": Value::Null}),
         )
     }
 
@@ -57,13 +76,21 @@ impl PipelineRecordStore {
         &self,
         request_id: &StableId,
     ) -> Result<Option<StoppedGraphPassV1>, WorkflowPipelineError> {
-        self.events_matching("pipeline.stopped-pass", |record| {
-            record["requestId"] == request_id.as_str()
-        })?
-        .into_iter()
-        .last()
-        .map(|record| serde_json::from_value(record["state"].clone()).map_err(json_error))
-        .transpose()
+        let Some(record) = self
+            .events_matching("pipeline.stopped-pass", |record| {
+                record["requestId"] == request_id.as_str()
+            })?
+            .into_iter()
+            .last()
+        else {
+            return Ok(None);
+        };
+        if record["state"].is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value(record["state"].clone())
+            .map(Some)
+            .map_err(json_error)
     }
 
     /// The proposal is core-authored and already validated before admission.

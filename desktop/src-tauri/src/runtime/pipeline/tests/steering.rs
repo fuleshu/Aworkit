@@ -352,3 +352,112 @@ fn stopped_agent_dispatches_with_the_current_provider_and_its_credential() {
     );
     assert!(prepared.secret.is_none());
 }
+
+#[test]
+fn mid_graph_failure_preserves_live_node_checkpoint_for_resume_without_replanning() {
+    struct FailSecondNodeProvider {
+        binding: String,
+        version: String,
+        calls: Arc<AtomicUsize>,
+        fail_on_call: Arc<AtomicUsize>,
+    }
+    struct FailSecondNodeFactory {
+        calls: Arc<AtomicUsize>,
+        fail_on_call: Arc<AtomicUsize>,
+    }
+    impl ProviderFactoryV1 for FailSecondNodeFactory {
+        fn create(
+            &self,
+            descriptor: &CapabilityDescriptor,
+            _provider: &StoredProviderBindingV1,
+            _api_key: Option<Zeroizing<String>>,
+        ) -> Result<Box<dyn ProviderEnginePortV1>, String> {
+            Ok(Box::new(FailSecondNodeProvider {
+                binding: descriptor.capability_id.clone(),
+                version: descriptor.version_hash.clone(),
+                calls: self.calls.clone(),
+                fail_on_call: self.fail_on_call.clone(),
+            }))
+        }
+    }
+    impl ProviderEnginePortV1 for FailSecondNodeProvider {
+        fn binding_id(&self) -> &str {
+            &self.binding
+        }
+        fn version_hash(&self) -> &str {
+            &self.version
+        }
+        fn execute(
+            &self,
+            _request: &ModelRequestV1,
+            emit: &mut dyn FnMut(ModelEventV1) -> Result<(), ProviderError>,
+        ) -> Result<ProviderAcceptanceV1, ProviderError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == self.fail_on_call.load(Ordering::SeqCst) {
+                return Err(ProviderError::AcceptanceAmbiguous);
+            }
+            emit(ModelEventV1::AssistantOutput(format!("answer-{n}")))?;
+            emit(ModelEventV1::Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache: Default::default(),
+            })?;
+            Ok(ProviderAcceptanceV1::Accepted)
+        }
+    }
+
+    let root = TempDir::new().unwrap();
+    let (initial, credentials, metadata, _, _) = setup(&root, ScriptedBehavior::Succeed);
+    let events = initial.event_committer.clone();
+    drop(initial);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fail_on_call = Arc::new(AtomicUsize::new(2));
+    let factory = Arc::new(FailSecondNodeFactory {
+        calls: calls.clone(),
+        fail_on_call: fail_on_call.clone(),
+    });
+    let pipeline = WorkflowExecutionPipeline::compose(root.path(), credentials, factory)
+        .unwrap()
+        .with_chat_events(events.clone());
+
+    let first = graph_request(metadata);
+    record_message(&events, &first.messages[0].content);
+    let failed = pipeline.execute(first.clone()).unwrap();
+    assert_ne!(failed.status, WorkflowExecutionStatusV1::Succeeded);
+    // Live checkpoint persisted right before `agent.1` started, preserving `plan.1`.
+    assert_eq!(
+        pipeline.stopped_node(&first.request_id).unwrap().as_deref(),
+        Some("agent.1")
+    );
+    let saved = pipeline
+        .records
+        .stopped_pass(&first.request_id)
+        .unwrap()
+        .unwrap();
+    assert!(saved.completed.contains(&"plan.1".into()));
+
+    // Next pass steers from the failed request and resumes directly at `agent.1`
+    // without re-running `plan.1`.
+    fail_on_call.store(0, Ordering::SeqCst);
+    let mut resume = first.clone();
+    resume.request_id = stable("command.resume-after-crash").unwrap();
+    resume.steer_from_request_id = Some(first.request_id.clone());
+    resume.messages.push(WorkflowMessageV1 {
+        role: "user".into(),
+        content: "Continue from checkpoint".into(),
+        images: vec![],
+    });
+    record_message(&events, "Continue from checkpoint");
+    let resumed = pipeline.execute(resume.clone()).unwrap();
+    assert_eq!(resumed.status, WorkflowExecutionStatusV1::Succeeded);
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "plan.1 + failed agent.1 + resumed agent.1");
+    assert!(!resumed.node_activity.iter().any(|a| a.node_id == "plan.1"));
+    assert!(
+        resumed
+            .node_activity
+            .iter()
+            .any(|a| a.node_id == "agent.1" && a.status == "completed")
+    );
+    // Clean completion clears the live checkpoint for the finished pass.
+    assert_eq!(pipeline.stopped_node(&resume.request_id).unwrap(), None);
+}

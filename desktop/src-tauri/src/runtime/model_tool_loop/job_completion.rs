@@ -1,6 +1,27 @@
 //! Runtime-owned completion barrier for asynchronous jobs, shared by all loop entry paths.
 use super::*;
 
+/// Whether this node declares any job control capability (`tool.job.*`).
+///
+/// An Agent node without job control tools cannot inspect, release, keep, or
+/// stop background jobs created by another node in the same Chat; blocking it
+/// with a job-resolution barrier traps it in an unresolvable loop.
+pub(super) fn can_manage_jobs(tools: &[ModelToolDefinitionV1]) -> bool {
+    tools
+        .iter()
+        .any(|tool| tool.capability_id.starts_with("tool.job."))
+}
+
+/// Whether any tool call in this turn actually acted on a background job.
+///
+/// Unrelated tool calls (for example reading files or checking context stats)
+/// must not reset the job-barrier refusal counter.
+pub(super) fn has_job_progress_call(calls: &[ModelToolCallV1]) -> bool {
+    calls
+        .iter()
+        .any(|call| call.capability_id.starts_with("tool.job."))
+}
+
 #[derive(Default)]
 pub(super) struct CompletionGuard {
     ignored: usize,

@@ -21,7 +21,7 @@ impl DesktopRuntime {
         }
         for event in events.iter().rev() {
             match event.kind.as_str() {
-                "chat.turn_stopped" => {
+                "chat.turn_stopped" | "execution.failed" => {
                     return event.payload["continuationRequestId"]
                         .as_str()
                         .map(|id| StableId::parse(id.to_owned()).map_err(|error| error.to_string()))

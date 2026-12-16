@@ -1,7 +1,7 @@
 //! A stopped pass retains graph progress; the next input resumes with fresh calls.
 use super::*;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct StoppedGraphPassV1 {
     pub schema_version: u16,
@@ -58,6 +58,18 @@ impl PassMachine<'_> {
         Ok(())
     }
 
+    pub(super) fn checkpoint_for(&self, node: &CompiledGraphNodeV1) -> StoppedGraphPassV1 {
+        StoppedGraphPassV1 {
+            schema_version: 1,
+            node_id: node.id.clone(),
+            values: self.values.clone(),
+            completed: self.completed.clone(),
+            active_edges: self.active_edges.clone(),
+            loop_frames: self.persisted_loop_frames(),
+            malformed_call_reason: self.stopped_agent_malformed_call.clone(),
+        }
+    }
+
     pub(super) fn stopped_outcome(
         &mut self,
         node: &CompiledGraphNodeV1,
@@ -72,15 +84,9 @@ impl PassMachine<'_> {
             self.completed.push(node.id.clone());
         }
         let mut outcome = self.failed_outcome(error);
-        outcome.stopped_state = Some(StoppedGraphPassV1 {
-            schema_version: 1,
-            node_id: node.id.clone(),
-            values: self.values.clone(),
-            completed: self.completed.clone(),
-            active_edges: self.active_edges.clone(),
-            loop_frames: self.persisted_loop_frames(),
-            malformed_call_reason: self.stopped_agent_malformed_call.take(),
-        });
+        let mut checkpoint = self.checkpoint_for(node);
+        checkpoint.malformed_call_reason = self.stopped_agent_malformed_call.take();
+        outcome.stopped_state = Some(checkpoint);
         outcome
     }
 }

@@ -66,7 +66,8 @@ use super::{
     documents::{analyze_loop_regions, declared_edge_route, validate_v1_executable_catalog},
     graph_pass::{
         GraphApprovalRequestV1, GraphNodeActivityV1, GraphPassBudgetV1, GraphPassStatusV1,
-        PendingGraphPassStateV1, compile_graph_pass, execute_graph_pass_observed,
+        PendingGraphPassStateV1, StoppedGraphPassV1, compile_graph_pass,
+        execute_graph_pass_with_checkpoints,
     },
     mcp_tools::{MCP_CAPABILITY_PREFIX, McpRunServerPreparationV1},
     model_tool_loop::PROVIDER_TIMEOUT_RECOVERIES_V1,
@@ -1059,7 +1060,12 @@ impl WorkflowExecutionPipeline {
         // while it runs, so a hung Run cannot sit open with zero events. Reporting
         // never ends the pass.
         let stall_monitor = run_events.start_stall_monitor();
-        let pass = execute_graph_pass_observed(
+        let checkpoint_observer = |checkpoint: &StoppedGraphPassV1| {
+            let _ = self
+                .records
+                .store_stopped_pass(&prepared.request_id, Some(checkpoint));
+        };
+        let pass = execute_graph_pass_with_checkpoints(
             &compiled,
             &pending.conversation,
             GraphPassBudgetV1 {
@@ -1081,9 +1087,14 @@ impl WorkflowExecutionPipeline {
             None,
             &cancellation,
             Some(&graph_observer),
+            Some(&checkpoint_observer),
         );
-        self.records
-            .store_stopped_pass(&prepared.request_id, pass.stopped_state.as_ref())?;
+        if pass.stopped_state.is_some() {
+            self.records
+                .store_stopped_pass(&prepared.request_id, pass.stopped_state.as_ref())?;
+        } else if pass.status == GraphPassStatusV1::Succeeded {
+            self.records.clear_stopped_pass(&prepared.request_id)?;
+        }
         drop(stall_monitor);
         model_observer.settle(graph_pass_live_status(pass.status));
         run_events
@@ -2493,7 +2504,12 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                     cancellation,
                 )
             } else {
-                execute_graph_pass_observed(
+                let checkpoint_observer = |checkpoint: &StoppedGraphPassV1| {
+                    let _ = self
+                        .records
+                        .store_stopped_pass(&self.prepared.request_id, Some(checkpoint));
+                };
+                execute_graph_pass_with_checkpoints(
                     &compiled,
                     &conversation,
                     GraphPassBudgetV1 {
@@ -2515,10 +2531,15 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                     stopped.as_ref(),
                     cancellation,
                     Some(&graph_observer),
+                    Some(&checkpoint_observer),
                 )
             };
-            self.records
-                .store_stopped_pass(&self.prepared.request_id, pass.stopped_state.as_ref())?;
+            if pass.stopped_state.is_some() {
+                self.records
+                    .store_stopped_pass(&self.prepared.request_id, pass.stopped_state.as_ref())?;
+            } else if pass.status == GraphPassStatusV1::Succeeded {
+                self.records.clear_stopped_pass(&self.prepared.request_id)?;
+            }
             drop(stall_monitor);
             model_observer.settle(graph_pass_live_status(pass.status));
             run_events

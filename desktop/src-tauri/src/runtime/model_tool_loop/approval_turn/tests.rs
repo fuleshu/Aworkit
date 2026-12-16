@@ -342,6 +342,17 @@ fn older_single_call_checkpoints_still_resume() {
     assert_eq!(checkpoint.exchanges[0].results[0].call_id, "shell");
 }
 
+fn request_with_job_controls(id: &StableId) -> ModelToolLoopRequestV1<'_> {
+    let mut req = request(id);
+    req.definitions.push(ModelToolDefinitionV1 {
+        capability_id: "tool.job.output".into(),
+        name: "job_output".into(),
+        description: "job_output".into(),
+        input_schema: json!({"type":"object"}),
+    });
+    req
+}
+
 #[test]
 fn completion_guard_survives_approval_resume_and_stops_unkept_jobs_without_ending_the_node() {
     let observed = Arc::new(Mutex::new(Vec::new()));
@@ -353,14 +364,19 @@ fn completion_guard_survives_approval_resume_and_stops_unkept_jobs_without_endin
     let id = StableId::parse("outer.job-resume").unwrap();
     let cancellation = CancellationToken::default();
     let checkpoint = pending(
-        execute_model_tool_loop_approval_v1(&gateway, request(&id), &authority, &cancellation)
-            .unwrap(),
+        execute_model_tool_loop_approval_v1(
+            &gateway,
+            request_with_job_controls(&id),
+            &authority,
+            &cancellation,
+        )
+        .unwrap(),
     );
     // The barrier asks repeatedly and then stops the unkept jobs. It never ends
     // the node: the model's answer stands after cleanup.
     let run = resume_model_tool_loop_v1(
         &gateway,
-        request(&id),
+        request_with_job_controls(&id),
         &authority,
         &checkpoint,
         true,
@@ -401,13 +417,36 @@ fn legacy_loop_stops_unkept_jobs_without_ending_the_node() {
     // never a node failure.
     let outcome = execute_model_tool_loop_v1(
         &gateway,
-        request(&id),
+        request_with_job_controls(&id),
         &authority,
         &CancellationToken::default(),
     )
     .expect("the completion barrier never ends the node");
     assert_eq!(outcome.assistant_text, "Adashi remains available.");
     assert!(*authority.cleanup_requested.lock().unwrap());
+}
+
+#[test]
+fn completion_guard_does_not_trap_nodes_without_job_control_tools() {
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let gateway = FrozenModelGateway::new(vec![Box::new(Provider(observed.clone()))]);
+    let authority = Authority {
+        unresolved_jobs: true,
+        ..Default::default()
+    };
+    let id = StableId::parse("outer.job-no-controls").unwrap();
+    // Node has no `tool.job.*` declarations, so it cannot resolve jobs owned by
+    // another node and must finish cleanly without deferring in a loop.
+    let outcome = execute_model_tool_loop_v1(
+        &gateway,
+        request(&id),
+        &authority,
+        &CancellationToken::default(),
+    )
+    .expect("node without job tools completes immediately");
+    assert_eq!(outcome.assistant_text, "Adashi remains available.");
+    assert!(!*authority.cleanup_requested.lock().unwrap());
+    assert_eq!(observed.lock().unwrap().len(), 2);
 }
 
 
