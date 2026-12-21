@@ -104,6 +104,38 @@ it("preserves old partial selections until the user selects the whole server", (
   expect(latest()).toEqual(["mcp://missing/keep", "mcp:Adashi"]);
 });
 
+it("shows the running task state with Restart and End task controls", async () => {
+  let latest = server;
+  let statuses: import("./configuration").McpServerRuntimeStatus[] = [{
+    serverId: "adashi",
+    state: "running",
+    running: true,
+    inFlight: 2,
+    toolCount: 2,
+    protocolVersion: "2025-06-18",
+    startedAtMillis: 1,
+  }];
+  const onRestart = vi.fn(async () => undefined);
+  const onStop = vi.fn(async () => undefined);
+  function Editor() {
+    const [servers, setServers] = useState([server]);
+    latest = servers[0];
+    return <McpServersSection servers={servers} credentials={[]} onPickCommand={async () => null} onProbe={async () => success}
+      onChange={next => setServers([...next])} runtimeStatuses={statuses}
+      onRestartServer={onRestart} onStopServer={onStop} />;
+  }
+  const view = render(<Editor />);
+  expect(screen.getByText(/Task state:/)).toBeVisible();
+  expect(screen.getByText("Running")).toBeVisible();
+  expect(screen.getByText(/2 calls in flight/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+  await waitFor(() => expect(onRestart).toHaveBeenCalledWith("adashi"));
+  fireEvent.click(screen.getByRole("button", { name: "End task" }));
+  await waitFor(() => expect(onStop).toHaveBeenCalledWith("adashi"));
+  expect(latest).toBeDefined();
+  view.rerender(<Editor />);
+});
+
 it("shows unavailable servers with a setup hint, while allowing old bindings to be removed", () => {
   const latest = agent(["mcp:adashi"], [{ ...server, enabled: false, tools: [] }]);
   const checkbox = screen.getByRole("checkbox", { name: /Adashi/ });

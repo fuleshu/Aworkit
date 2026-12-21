@@ -169,7 +169,7 @@ pub(crate) fn openai_tool_request(
                 "function": {
                     "name": tool.name,
                     "description": tool.description,
-                    "parameters": tool.input_schema,
+                    "parameters": super::provider_tool_schema(&tool.input_schema),
                 }
             })
         })

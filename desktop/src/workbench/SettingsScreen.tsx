@@ -12,6 +12,7 @@ import { SettingsLeaveDialog } from "./settings-v2/SettingsLeaveDialog";
 import { projectAppearancePreference } from "./appearance";
 import type {
   ExtensionConfiguration,
+  McpServerRuntimeStatus,
   SettingsConfigurationV2,
   SettingsV2Snapshot,
 } from "./configuration";
@@ -121,6 +122,7 @@ export function SettingsScreen({
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [snapshot, setSnapshot] = useState<SettingsV2Snapshot | null>(null);
   const [draft, setDraft] = useState<SettingsConfigurationV2 | null>(null);
+  const [mcpRuntime, setMcpRuntime] = useState<readonly McpServerRuntimeStatus[]>([]);
   /** Why the last canonical load failed, shown instead of a generic message. */
   const [loadError, setLoadError] = useState<string | null>(null);
   const [jsonErrors, setJsonErrors] = useState<
@@ -222,6 +224,7 @@ export function SettingsScreen({
       draftRef.current = nextDraft;
       setSnapshot(latest);
       setDraft(nextDraft);
+      setMcpRuntime(latest.mcpRuntime ?? []);
       if (!preserveDraft) {
         draftGenerationRef.current += 1;
         setJsonErrors({});
@@ -289,6 +292,46 @@ export function SettingsScreen({
       current = false;
     };
   }, [applySnapshot, port, setBanner, visit, active]);
+
+  useEffect(() => {
+    if (!active || !port.mcpStatus) return undefined;
+    if (section !== "mcp" && section !== "tool_plugins") return undefined;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const statuses = await port.mcpStatus!();
+        if (!cancelled) setMcpRuntime(statuses);
+      } catch {
+        // Keep the last known task state; the next poll retries.
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1_500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [active, port, section]);
+
+  const restartMcpServer = useCallback(async (serverId: string): Promise<void> => {
+    if (!port.mcpRestart) return;
+    try {
+      setMcpRuntime(await port.mcpRestart(serverId));
+    } catch (failure) {
+      setBanner({ tone: "error", message: failureMessage(failure) });
+      throw failure;
+    }
+  }, [port, setBanner]);
+
+  const stopMcpServer = useCallback(async (serverId: string): Promise<void> => {
+    if (!port.mcpStop) return;
+    try {
+      setMcpRuntime(await port.mcpStop(serverId));
+    } catch (failure) {
+      setBanner({ tone: "error", message: failureMessage(failure) });
+      throw failure;
+    }
+  }, [port, setBanner]);
 
   const dirtySections = useMemo(
     () =>
@@ -1043,6 +1086,9 @@ export function SettingsScreen({
                     applySnapshot(latest, false);
                   }}
                   onAdd={server => updateRenderedDraft(current => ({ ...current, mcpServers: [...current.mcpServers.filter(entry => entry.id !== server.id), server] }))}
+                  runtimeStatuses={mcpRuntime}
+                  onRestartServer={restartMcpServer}
+                  onStopServer={stopMcpServer}
                 />
               </SettingsPanel>
               <SettingsPanel id="extensions" selected={section}>
@@ -1116,6 +1162,9 @@ export function SettingsScreen({
                       ],
                     };
                   })}
+                  runtimeStatuses={mcpRuntime}
+                  onRestartServer={restartMcpServer}
+                  onStopServer={stopMcpServer}
                 />
               </SettingsPanel>
               <SettingsPanel id="external_agents" selected={section}>

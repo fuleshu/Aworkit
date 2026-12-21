@@ -591,7 +591,7 @@ fn a_changed_mcp_tool_interface_is_adopted_for_the_chat() {
 #[test]
 fn an_mcp_tool_the_server_no_longer_provides_warns_and_stays_offered() {
     let root = TempDir::new().unwrap();
-    let (mut core, pipeline, frozen, _) = started_mcp_chat(&root);
+    let (mut core, pipeline, frozen, capability) = started_mcp_chat(&root);
     *pipeline.mcp_tool_name.lock().unwrap() = "echo.renamed".into();
     // A call opened a session that provides a differently named tool.
     pipeline.open_mcp_session();
@@ -606,8 +606,229 @@ fn an_mcp_tool_the_server_no_longer_provides_warns_and_stays_offered() {
             .any(|w| w.contains("no longer provides"))
     );
     assert!(
-        restored.definitions.is_empty(),
-        "no live interface was discovered for the vanished tool"
+        restored.definitions.contains_key(&capability),
+        "the tool stays offered from the catalog saved in current Settings"
+    );
+    assert_eq!(
+        restored.definitions[&capability].input_schema,
+        fixture_mcp_saved_schema(),
+        "a call reports the changed interface instead of locking the Chat out"
+    );
+}
+
+/// A live snapshot of an unchanged MCP server must replace the saved catalog
+/// interface with byte-identical definitions, so opening a session does not
+/// break the provider's cached prompt prefix.
+#[test]
+fn unchanged_live_mcp_snapshot_keeps_saved_definition_bytes() {
+    let root = TempDir::new().unwrap();
+    let provider = Arc::new(FixtureProvider::new());
+    let mut core = runtime(&root, provider.clone());
+    configure(&mut core);
+    let pipeline = Arc::new(QuestionPipeline::new(provider));
+    core.pipeline = pipeline.clone();
+    configure_mcp_chat(&mut core);
+    // Make the saved catalog match what the fixture server advertises live.
+    let mut settings = core.settings_v2_snapshot().settings;
+    settings.mcp_servers[0].tools[0].input_schema = fixture_mcp_input_schema();
+    core.settings_v2_commit(SettingsV2CommitInput {
+        command_id: "settings.mcp-live-identical".into(),
+        expected_version: core.settings_v2_snapshot().version,
+        settings,
+    })
+    .unwrap();
+    core.command(send("mcp.identical-start", 0, "Ask me"))
+        .unwrap();
+    let frozen = core.history.current_frozen_context().unwrap().unwrap();
+    let capability = "mcp://mcp.question-fixture/echo";
+    let saved = core
+        .restore_frozen_mcp(&frozen.context)
+        .expect("saved definition")
+        .definitions[capability]
+        .clone();
+    pipeline.open_mcp_session();
+    let live = core
+        .restore_frozen_mcp(&frozen.context)
+        .expect("live definition")
+        .definitions[capability]
+        .clone();
+    assert_eq!(
+        serde_json::to_vec(&saved).unwrap(),
+        serde_json::to_vec(&live).unwrap(),
+        "an unchanged live catalog must not alter definition bytes or order"
+    );
+}
+
+/// Unchanged MCP servers and tool catalogs must render the exact same tool
+/// definitions in the exact same order on every pass, so the provider's
+/// prompt-prefix cache still hits between turns.
+#[test]
+fn unchanged_mcp_tools_keep_identical_definitions_and_order_across_passes() {
+    let root = TempDir::new().unwrap();
+    let provider = Arc::new(FixtureProvider::new());
+    let mut runtime = runtime(&root, provider.clone());
+    configure(&mut runtime);
+    let mut settings = runtime.settings_v2_snapshot().settings;
+    let server = |id: &str, name: &str, tools: &[&str]| McpServerConfigurationV2 {
+        id: id.into(),
+        name: name.into(),
+        enabled: true,
+        auto_connect: false,
+        plugin: None,
+        transport: IntegrationTransportV2::Stdio {
+            command: "fixture-mcp".into(),
+            args: vec![],
+            cwd: None,
+            env: vec![],
+            environment: Default::default(),
+        },
+        tools: tools
+            .iter()
+            .map(|tool| crate::runtime::tool_registry::McpToolConfiguration {
+                annotations: None,
+                name: (*tool).into(),
+                description: format!("Run {tool}"),
+                input_schema: fixture_mcp_saved_schema(),
+                enabled: true,
+                options: Default::default(),
+            })
+            .collect(),
+    };
+    settings
+        .mcp_servers
+        .push(server("mcp.beta", "Beta", &["beta"]));
+    settings
+        .mcp_servers
+        .push(server("mcp.alpha", "Alpha", &["zeta", "alpha"]));
+    runtime
+        .settings_v2_commit(SettingsV2CommitInput {
+            command_id: "settings.mcp-stable".into(),
+            expected_version: runtime.settings_v2_snapshot().version,
+            settings,
+        })
+        .unwrap();
+    runtime.command(send("chat.mcp-stable.start", 0, "hello")).unwrap();
+    let first = runtime.snapshot(0).unwrap().chat;
+    runtime
+        .command(UiCommandInput {
+            schema_version: 1,
+            command_id: "chat.mcp-stable.follow-up".into(),
+            expected_version: runtime.snapshot(0).unwrap().version,
+            action: "enqueue".into(),
+            target_id: Some(first.chat_id.clone()),
+            payload: json!({"input":"again"}),
+        })
+        .unwrap();
+    let requests = provider.execution_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        serde_json::to_vec(&requests[0].tools).unwrap(),
+        serde_json::to_vec(&requests[1].tools).unwrap(),
+        "unchanged MCP tools must keep byte-identical definitions and order"
+    );
+    let ordered = requests[1]
+        .tools
+        .iter()
+        .map(|tool| tool.capability_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ordered,
+        vec![
+            "mcp://mcp.beta/beta",
+            "mcp://mcp.alpha/zeta",
+            "mcp://mcp.alpha/alpha"
+        ],
+        "the stable Settings order must not be re-sorted between passes"
+    );
+    assert_eq!(
+        requests[0].workflow_snapshot, requests[1].workflow_snapshot,
+        "unchanged workflow and MCP selection produce the same system-prompt input"
+    );
+}
+
+/// A server added and enabled after the Chat started is usable in that same
+/// Chat even though its workflow was frozen without any MCP selection: the
+/// next pass resolves enabled Settings servers dynamically, without a New Chat.
+#[test]
+fn enabling_an_mcp_server_mid_chat_reaches_the_same_chat() {
+    let root = TempDir::new().unwrap();
+    let provider = Arc::new(FixtureProvider::new());
+    let mut runtime = runtime(&root, provider.clone());
+    configure(&mut runtime);
+    runtime
+        .command(send("chat.mcp-late.start", 0, "hello"))
+        .unwrap();
+    let first = runtime.snapshot(0).unwrap().chat;
+    assert!(
+        provider.execution_requests.lock().unwrap()[0]
+            .tools
+            .is_empty(),
+        "the server did not exist when the Chat started"
+    );
+
+    let mut settings = runtime.settings_v2_snapshot().settings;
+    settings.mcp_servers.push(McpServerConfigurationV2 {
+        id: "mcp.question-fixture".into(),
+        name: "Question fixture".into(),
+        enabled: true,
+        auto_connect: false,
+        plugin: None,
+        transport: IntegrationTransportV2::Stdio {
+            command: "fixture-mcp".into(),
+            args: vec![],
+            cwd: None,
+            env: vec![],
+            environment: Default::default(),
+        },
+        tools: vec![crate::runtime::tool_registry::McpToolConfiguration {
+            annotations: None,
+            name: "echo".into(),
+            description: "Echo".into(),
+            input_schema: fixture_mcp_saved_schema(),
+            enabled: true,
+            options: Default::default(),
+        }],
+    });
+    runtime
+        .settings_v2_commit(SettingsV2CommitInput {
+            command_id: "settings.mcp-late-enable".into(),
+            expected_version: runtime.settings_v2_snapshot().version,
+            settings,
+        })
+        .unwrap();
+
+    runtime
+        .command(UiCommandInput {
+            schema_version: 1,
+            command_id: "chat.mcp-late.follow-up".into(),
+            expected_version: runtime.snapshot(0).unwrap().version,
+            action: "enqueue".into(),
+            target_id: Some(first.chat_id.clone()),
+            payload: json!({"input":"again"}),
+        })
+        .unwrap();
+    let requests = provider.execution_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let mcp_tool = requests[1]
+        .tools
+        .iter()
+        .find(|tool| tool.capability_id == "mcp://mcp.question-fixture/echo")
+        .expect("the newly enabled MCP function reaches the same Chat");
+    assert_eq!(
+        mcp_tool.definition.as_ref().unwrap().input_schema,
+        fixture_mcp_saved_schema()
+    );
+    assert!(
+        requests[1].workflow_snapshot["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["type"] == "agent")
+            .unwrap()["configuration"]["toolIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "mcp://mcp.question-fixture/echo")
     );
 }
 

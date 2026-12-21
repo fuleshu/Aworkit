@@ -124,6 +124,55 @@ pub(crate) fn warn(document: &mut Value, message: impl Into<String>) {
     }
 }
 
+/// Adds every enabled MCP function of every enabled Settings server to each
+/// Agent node. MCP configuration is live Settings state: enabling a server
+/// makes its functions available in already running Chats on the next pass
+/// (or immediately through Reload tools), without editing a frozen workflow or
+/// starting a new Chat. Explicit workflow selections remain valid and are
+/// de-duplicated against this set.
+pub(crate) fn include_enabled_mcp_tools(
+    document: &mut Value,
+    settings: &SettingsConfigurationV2,
+) -> Result<(), String> {
+    let enabled = settings
+        .mcp_servers
+        .iter()
+        .filter(|server| server.enabled)
+        .flat_map(|server| {
+            server
+                .tools
+                .iter()
+                .filter(|tool| tool.enabled)
+                .map(move |tool| format!("mcp://{}/{}", server.id, tool.name))
+        })
+        .collect::<Vec<_>>();
+    if enabled.is_empty() {
+        return Ok(());
+    }
+    let nodes = document
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .ok_or("workflow nodes are missing")?;
+    for node in nodes {
+        if node.get("type").and_then(Value::as_str) != Some("agent") {
+            continue;
+        }
+        let Some(ids) = node
+            .get_mut("configuration")
+            .and_then(|config| config.get_mut("toolIds"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for capability in &enabled {
+            if !ids.iter().any(|id| id.as_str() == Some(capability.as_str())) {
+                ids.push(json!(capability));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Prune only Agent tool offers. Tool nodes retain their position and report an
 /// unavailable result so their downstream edges can still execute.
 pub(crate) fn retain_available(document: &mut Value, available: &[String]) {

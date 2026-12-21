@@ -1249,20 +1249,36 @@ impl WorkflowExecutionPipeline {
         run_id: &StableId,
         servers: &mut [McpRunServerPreparationV1],
     ) -> Result<(Vec<McpCapabilitySnapshotV1>, Vec<String>), String> {
-        self.file_tool_authority
-            .mcp
-            .prepare_production_run(run_id, servers)?;
         for server in servers.iter_mut() {
             // This service-owned preparation is attested for the actual live
             // host generation, not the one-shot Settings probe generation.
             server.manifest.host_generation = self.generation;
         }
+        let (_, warnings) = self.file_tool_authority.mcp.sync_servers(servers)?;
         // Opening a session is retried on each call and each later pass, so a
         // server that is down now costs the pass nothing.
         Ok((
             self.file_tool_authority.mcp.cached_snapshots(run_id),
-            Vec::new(),
+            warnings,
         ))
+    }
+
+    pub(crate) fn mcp_server_sync_keys(&self) -> BTreeMap<String, String> {
+        self.file_tool_authority.mcp.sync_keys()
+    }
+
+    pub(crate) fn restart_mcp_server(&self, server_id: &StableId) -> Result<(), String> {
+        self.file_tool_authority.mcp.restart_server(server_id)
+    }
+
+    pub(crate) fn stop_mcp_server(&self, server_id: &StableId) -> Result<(), String> {
+        self.file_tool_authority.mcp.stop_server(server_id)
+    }
+
+    pub(crate) fn mcp_server_statuses(
+        &self,
+    ) -> Vec<crate::runtime::mcp_tools::McpServerRuntimeStatusV1> {
+        self.file_tool_authority.mcp.server_statuses()
     }
 
     fn prepare_pending_leases(
@@ -6769,6 +6785,8 @@ mod tests {
 
     #[derive(Clone, Copy)]
     enum ScriptedMcpBehavior {
+        ImageResult,
+        ImagePlaceholder,
         Echo,
         CallFailure,
         OversizedResult,
@@ -6842,6 +6860,29 @@ mod tests {
                 .expect("observed mcp arguments")
                 .push(call.arguments.clone());
             match self.behavior {
+                ScriptedMcpBehavior::ImageResult => {
+                    let data = mcp_test_image_base64();
+                    Ok(McpPeerCallResultV1 {
+                        result: json!({
+                            "isError": false,
+                            "content": [
+                                {"type": "text", "text": "Chart attached."},
+                                {"type": "image", "mimeType": "image/png", "data": data}
+                            ]
+                        }),
+                        progress: Vec::new(),
+                    })
+                }
+                ScriptedMcpBehavior::ImagePlaceholder => Ok(McpPeerCallResultV1 {
+                    result: json!({
+                        "isError": false,
+                        "content": [
+                            {"type": "text", "text": "Bad image attached."},
+                            {"type": "image", "mimeType": "image/png", "data": "not-base64!!"}
+                        ]
+                    }),
+                    progress: Vec::new(),
+                }),
                 ScriptedMcpBehavior::Echo => {
                     let text = call.arguments["text"].as_str().unwrap_or_default();
                     Ok(McpPeerCallResultV1 {
@@ -6904,6 +6945,7 @@ mod tests {
     struct McpToolProviderFactoryV1 {
         calls: Arc<AtomicUsize>,
         observed_results: Arc<Mutex<Vec<Value>>>,
+        observed_contexts: Arc<Mutex<Vec<Value>>>,
     }
 
     impl ProviderFactoryV1 for McpToolProviderFactoryV1 {
@@ -6916,6 +6958,7 @@ mod tests {
             Ok(Box::new(McpToolProvider {
                 calls: self.calls.clone(),
                 observed_results: self.observed_results.clone(),
+                observed_contexts: self.observed_contexts.clone(),
                 binding: descriptor.capability_id.clone(),
                 version: descriptor.version_hash.clone(),
             }))
@@ -6925,6 +6968,7 @@ mod tests {
     struct McpToolProvider {
         calls: Arc<AtomicUsize>,
         observed_results: Arc<Mutex<Vec<Value>>>,
+        observed_contexts: Arc<Mutex<Vec<Value>>>,
         binding: String,
         version: String,
     }
@@ -6988,6 +7032,10 @@ mod tests {
                 })?;
                 return Ok(ProviderAcceptanceV1::Accepted);
             }
+            self.observed_contexts
+                .lock()
+                .expect("observed mcp contexts")
+                .push(serde_json::to_value(&request.context_messages).unwrap_or(Value::Null));
             let results = request
                 .exchanges
                 .last()
@@ -7051,7 +7099,7 @@ mod tests {
         Arc<Mutex<Vec<Value>>>,
         Arc<Mutex<Vec<Value>>>,
     ) {
-        let (pipeline, metadata, peer_calls, observed_arguments, observed_results, _) =
+        let (pipeline, metadata, peer_calls, observed_arguments, observed_results, _, _) =
             setup_mcp_pipeline_counting(root, behavior, Arc::new(AtomicUsize::new(0)));
         (
             pipeline,
@@ -7075,6 +7123,7 @@ mod tests {
         Arc<Mutex<Vec<Value>>>,
         Arc<Mutex<Vec<Value>>>,
         Arc<AtomicUsize>,
+        Arc<Mutex<Vec<Value>>>,
     ) {
         let credential_store = Arc::new(MemoryCredentialStore::default());
         let mut secret_broker = SecretBroker::with_store(credential_store.clone());
@@ -7086,12 +7135,14 @@ mod tests {
             .expect("credential");
         let calls = Arc::new(AtomicUsize::new(0));
         let observed_results = Arc::new(Mutex::new(Vec::new()));
+        let observed_contexts = Arc::new(Mutex::new(Vec::new()));
         let pipeline = WorkflowExecutionPipeline::compose(
             root.path(),
             credential_store,
             Arc::new(McpToolProviderFactoryV1 {
                 calls: calls.clone(),
                 observed_results: observed_results.clone(),
+                observed_contexts: observed_contexts.clone(),
             }),
         )
         .expect("mcp pipeline");
@@ -7112,7 +7163,36 @@ mod tests {
             observed_arguments,
             observed_results,
             initializations,
+            observed_contexts,
         )
+    }
+
+    /// A real PNG whose base64 is well over the 64 KiB tool-output guard, so an
+    /// image block cannot fit if it were treated as transcript text.
+    fn mcp_test_image_base64() -> String {
+        use base64::Engine;
+        use std::sync::OnceLock;
+        static ENCODED: OnceLock<String> = OnceLock::new();
+        ENCODED
+            .get_or_init(|| {
+                let mut seed = 42_u32;
+                let bitmap = image::RgbImage::from_fn(320, 320, |_, _| {
+                    let mut rgb = [0_u8; 3];
+                    for byte in &mut rgb {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        *byte = (seed >> 24) as u8;
+                    }
+                    image::Rgb(rgb)
+                });
+                let mut encoded = std::io::Cursor::new(Vec::new());
+                bitmap
+                    .write_to(&mut encoded, image::ImageFormat::Png)
+                    .expect("encode png");
+                let bytes = encoded.into_inner();
+                assert!(bytes.len() * 4 / 3 > 64 * 1024);
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            })
+            .clone()
     }
 
     /// Assembling a Chat's MCP transports is local work and must stay that way:
@@ -7124,7 +7204,7 @@ mod tests {
     fn assembling_mcp_transports_never_contacts_the_server() {
         let root = TempDir::new().expect("temporary directory");
         let initializations = Arc::new(AtomicUsize::new(0));
-        let (pipeline, metadata, peer_calls, _arguments, _results, initializations) =
+        let (pipeline, metadata, peer_calls, _arguments, _results, initializations, _contexts) =
             setup_mcp_pipeline_counting(&root, ScriptedMcpBehavior::Echo, initializations);
         let request = mcp_graph_request(&pipeline, metadata);
         let run_id = request.run_id.clone();
@@ -7142,6 +7222,7 @@ mod tests {
                     },
                 ),
                 materialization: None,
+                sync_key: manifest.binding_hash.clone(),
             })
             .collect::<Vec<_>>();
 

@@ -6,6 +6,7 @@ import type {
   ExternalAgentPermissionMode,
   ExtensionConfiguration,
   McpServerConfiguration,
+  McpServerRuntimeStatus,
 } from "../configuration";
 import {
   EXTERNAL_AGENT_CLAUDE_REASONING_EFFORTS,
@@ -47,6 +48,9 @@ export function McpServersSection({
   onPickCommand,
   onChange,
   onProbe,
+  runtimeStatuses,
+  onRestartServer,
+  onStopServer,
   allowAdd = true,
   allowRemove = true,
   intro = "Enable a server to connect and load its functions, then save configuration. Select the server once in an Agent node to use all its enabled functions.",
@@ -57,6 +61,9 @@ export function McpServersSection({
   readonly onPickCommand: () => Promise<string | null>;
   readonly onChange: (servers: readonly McpServerConfiguration[]) => void;
   readonly onProbe: (server: McpServerConfiguration) => Promise<IntegrationProbeResult>;
+  readonly runtimeStatuses?: readonly McpServerRuntimeStatus[];
+  readonly onRestartServer?: (serverId: string) => Promise<void> | void;
+  readonly onStopServer?: (serverId: string) => Promise<void> | void;
   /** Plugin-backed connections are added from the plugin library, not here. */
   readonly allowAdd?: boolean;
   /** A plugin package is removed from the library, so its editor hides Remove. */
@@ -143,7 +150,14 @@ export function McpServersSection({
                   })
                 }
               />
-              <McpServerSetup server={server} onChange={updateServer} onProbe={onProbe} />
+              <McpServerSetup
+                server={server}
+                onChange={updateServer}
+                onProbe={onProbe}
+                runtimeStatus={runtimeStatuses?.find((status) => status.serverId === server.id)}
+                onRestartServer={onRestartServer}
+                onStopServer={onStopServer}
+              />
             </section>
             );
           })}

@@ -1,20 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import type { McpServerConfiguration } from "../configuration";
+import type {
+  McpServerConfiguration,
+  McpServerRuntimeStatus,
+} from "../configuration";
 import type { IntegrationProbeResult } from "./IntegrationSections";
 import { McpToolOptions } from "./McpToolOptions";
 import { mcpDraftFingerprint } from "./settingsDraft";
 
+const TASK_STATE_LABEL: Readonly<Record<McpServerRuntimeStatus["state"], string>> = {
+  stopped: "Stopped",
+  starting: "Starting…",
+  running: "Running",
+  degraded: "Degraded",
+  failed: "Failed",
+};
+
 /** Enabling a server connects and loads its catalog as one explicit action. */
-export function McpServerSetup({ server, onChange, onProbe }: {
+export function McpServerSetup({ server, onChange, onProbe, runtimeStatus, onRestartServer, onStopServer }: {
   readonly server: McpServerConfiguration;
   readonly onChange: (server: McpServerConfiguration) => void;
   readonly onProbe: (server: McpServerConfiguration) => Promise<IntegrationProbeResult>;
+  readonly runtimeStatus?: McpServerRuntimeStatus;
+  readonly onRestartServer?: (serverId: string) => Promise<void> | void;
+  readonly onStopServer?: (serverId: string) => Promise<void> | void;
 }): React.JSX.Element {
   const latest = useRef({ server, onChange });
   latest.current = { server, onChange };
   const sequence = useRef(0);
   useEffect(() => () => { sequence.current += 1; }, []);
   const [busy, setBusy] = useState(false);
+  const [taskBusy, setTaskBusy] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
   const [result, setResult] = useState<{ fingerprint: string; message: string; ok: boolean }>();
   const tools = server.tools ?? [];
   const enabledCount = tools.filter(tool => tool.enabled).length;
@@ -53,6 +69,25 @@ export function McpServerSetup({ server, onChange, onProbe }: {
     }
   };
 
+  const runTaskAction = async (action?: (serverId: string) => Promise<void> | void) => {
+    if (!action || taskBusy) return;
+    setTaskBusy(true);
+    setTaskError(null);
+    try {
+      await action(server.id);
+    } catch (error) {
+      setTaskError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTaskBusy(false);
+    }
+  };
+  const status = runtimeStatus;
+  const statusDetail = status === undefined ? undefined : [
+    status.inFlight > 0 ? `${status.inFlight} call${status.inFlight === 1 ? "" : "s"} in flight` : null,
+    status.toolCount > 0 ? `${status.toolCount} tool${status.toolCount === 1 ? "" : "s"}` : null,
+    status.protocolVersion ? `MCP ${status.protocolVersion}` : null,
+  ].filter((part): part is string => part !== null).join(" · ");
+
   return <div className="settings-section-stack">
     <label className="checkbox-row">
       <input type="checkbox" checked={ready} disabled={busy}
@@ -67,6 +102,22 @@ export function McpServerSetup({ server, onChange, onProbe }: {
       : !server.enabled ? "Disabled — enable this server to use it in workflows."
       : enabledCount === 0 ? "No functions enabled — enable functions below to use this server."
       : `Available to workflows · ${enabledCount} ${enabledCount === 1 ? "function" : "functions"}`}</p>
+    {status !== undefined && <div className="settings-section-stack" aria-label={`${server.name} task state`}>
+      <p className="settings-field-help" role="status">
+        Task state: <strong>{TASK_STATE_LABEL[status.state]}</strong>
+        {statusDetail ? ` · ${statusDetail}` : ""}
+        {status.detail ? ` — ${status.detail}` : ""}
+      </p>
+      <div className="provider-actions">
+        <button type="button" disabled={busy || taskBusy || onRestartServer === undefined || status.detail === "Disabled in Settings"}
+          title="Restart this MCP server with its saved configuration"
+          onClick={() => void runTaskAction(onRestartServer)}>{taskBusy ? "Working…" : "Restart"}</button>
+        <button type="button" disabled={busy || taskBusy || !status.running || onStopServer === undefined}
+          title="End the running MCP server task"
+          onClick={() => void runTaskAction(onStopServer)}>End task</button>
+      </div>
+      {taskError && <p className="provider-detail error" role="status">{taskError}</p>}
+    </div>}
     <div className="provider-actions">
       <button type="button" disabled={busy}
         title={ready ? "Reconnect and refresh the function catalog, preserving function settings" : "Connect, load functions, and enable this MCP server in one step"}

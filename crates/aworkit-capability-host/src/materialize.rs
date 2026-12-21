@@ -74,11 +74,27 @@ pub struct SecretMaterializationPlanV1 {
     pub fields: Vec<SecretFieldPlanV1>,
 }
 
-/// Materialized values remain in memory and are zeroized when the invocation ends.
+/// Materialized values remain in memory and zeroized when the invocation ends.
 pub struct SecretMaterializationV1 {
     values: BTreeMap<String, Zeroizing<Vec<u8>>>,
     targets: BTreeMap<String, InjectionTargetV1>,
     redactor: Redactor,
+}
+
+impl Clone for SecretMaterializationV1 {
+    fn clone(&self) -> Self {
+        Self {
+            values: self
+                .values
+                .iter()
+                .map(|(name, value)| {
+                    (name.clone(), Zeroizing::new(value.as_slice().to_vec()))
+                })
+                .collect(),
+            targets: self.targets.clone(),
+            redactor: self.redactor.clone(),
+        }
+    }
 }
 
 impl SecretMaterializationV1 {

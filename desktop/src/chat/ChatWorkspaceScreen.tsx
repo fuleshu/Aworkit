@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatBusy } from "./ChatBusy";
 import { ChatNoticeCard } from "./ChatNoticeCard";
+import { ChatMcpDialog } from "./ChatMcpDialog";
 import { ChatRecoveryCard } from "./ChatRecoveryCard";
 import { conversationFeed } from "./conversationFeed";
 import "./chatLoading.css";
@@ -293,6 +294,9 @@ export function ChatWorkspaceScreen({
     string | null
   >(null);
   const [stopPending, setStopPending] = useState(false);
+  const [reloadToolsPending, setReloadToolsPending] = useState(false);
+  const [toolsReloadNotice, setToolsReloadNotice] = useState<string | null>(null);
+  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   // The question dialog is a focused surface over the durable question card:
   // dismissing it never answers the question and never hides the card.
   const [openQuestionId, setOpenQuestionId] = useState<string | null>(null);
@@ -895,6 +899,22 @@ export function ChatWorkspaceScreen({
     setStopPending(true);
     void runtime.dispatch(commandIds.createIntent("cancel", chat.chatId)).finally(() => setStopPending(false));
   };
+  const reloadTools = async () => {
+    if (reloadToolsPending || runtime.port.reloadTools === undefined) return;
+    setReloadToolsPending(true);
+    setToolsReloadNotice(null);
+    try {
+      const message = await runtime.port.reloadTools(chat.chatId);
+      await runtime.resynchronize();
+      setToolsReloadNotice(message);
+    } catch (failure) {
+      setToolsReloadNotice(
+        `Could not reload tools: ${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+    } finally {
+      setReloadToolsPending(false);
+    }
+  };
   const cardAction = (
     action: NonNullable<TimelineItem["action"]>,
     targetId: string,
@@ -967,6 +987,21 @@ export function ChatWorkspaceScreen({
             )}
             <ChatOutputFilter value={outputFilter} onChange={setOutputFilter} />
             <button
+              type="button"
+              title="Add or change MCP servers and enable them directly in this Chat"
+              onClick={() => setMcpDialogOpen(true)}
+            >
+              MCP servers
+            </button>
+            <button
+              type="button"
+              disabled={reloadToolsPending || runtime.stale || runtime.port.reloadTools === undefined}
+              title="Reload MCP tools and server state from current Settings and workflow for this Chat"
+              onClick={() => void reloadTools()}
+            >
+              {reloadToolsPending ? "Reloading tools…" : "Reload tools"}
+            </button>
+            <button
               aria-pressed={inspectorOpen}
               title="Show or hide Run details"
               type="button"
@@ -976,6 +1011,33 @@ export function ChatWorkspaceScreen({
             </button>
           </div>
         </header>
+        {toolsReloadNotice !== null && (
+          <div className="chat-tool-reload-status" role="status">
+            <span>{toolsReloadNotice}</span>
+            <button type="button" onClick={() => setToolsReloadNotice(null)}>Dismiss</button>
+          </div>
+        )}
+        {mcpDialogOpen && (
+          <ChatMcpDialog
+            pickCommand={pickPath ? () => pickPath("file", []) : undefined}
+            onCancel={() => setMcpDialogOpen(false)}
+            onSaved={async () => {
+              try {
+                const message = await runtime.port.reloadTools?.(chat.chatId);
+                await runtime.resynchronize();
+                setToolsReloadNotice(
+                  message ?? "MCP servers saved and enabled for this Chat.",
+                );
+              } catch (failure) {
+                setToolsReloadNotice(
+                  `MCP servers saved, but tools could not be reloaded: ${
+                    failure instanceof Error ? failure.message : String(failure)
+                  }`,
+                );
+              }
+            }}
+          />
+        )}
         {isResident && (
           <ResidentHeader
             confirm={confirm}

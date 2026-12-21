@@ -1,21 +1,31 @@
-//! Frozen per-Run MCP tool runtime used by the desktop Agent tool loop.
+//! Shared, settings-driven MCP tool runtime used by the desktop Agent tool loop.
 //!
-//! Each production Run owns a transport set from its frozen Settings. New Chats
-//! can use updated plugins while existing Chats retain their exact connections
-//! and discovery snapshots. Tests may install a single scripted peer.
+//! One live runtime per application generation serves every Chat. A server's
+//! connection configuration is never frozen into a Chat: each pass and every
+//! Settings change resolves the current Settings document, so a changed command,
+//! endpoint, credential, tool catalog or enabled state reaches every Chat
+//! immediately. Running servers stay running; a changed configuration restarts
+//! that server, and ending a task stops its process until it is started again.
+//! Tests may install a single scripted peer.
 
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use aworkit_capability_host::{
     CancellationToken, McpCallOutcomeV1, McpCallV1, McpCancellationReceiptV1,
-    McpCapabilitySnapshotV1, McpPeerPort, McpServerManifestV1, McpSessionError, McpSessionManager,
-    McpTransportEndpointV1, ProductionMcpPeer, SecretMaterializationV1,
+    McpCapabilitySnapshotV1, McpPeerPort, McpPeerTransportConfigV1, McpServerManifestV1,
+    McpSessionError, McpSessionManager, McpTransportEndpointV1, ProductionMcpPeer,
+    SecretMaterializationV1,
 };
 use aworkit_protocol::{ProcessGeneration, StableId};
-use std::sync::Arc;
 
+mod media;
 mod names;
 mod result;
+pub(crate) use media::{project_image_blocks, result_attachments as mcp_result_images};
 pub(crate) use names::{mcp_fallback_label, mcp_provider_name, portable_frozen_name};
 pub(crate) use result::model_result;
 
@@ -38,22 +48,84 @@ pub(crate) fn split_mcp_capability(capability_id: &str) -> Result<(&str, &str), 
     Ok((server, tool))
 }
 
-/// One frozen-Run server preparation handed from the owning service to the
-/// pipeline: the core-attested manifest, the exact transport endpoint used to
-/// build the production peer, and the already-materialized credential slots.
-/// No secret values leave this struct.
+/// One current-Settings server preparation handed from the owning service to
+/// the shared runtime: the core-attested manifest, the exact transport endpoint
+/// and the already-materialized credential slots. No secret values leave the
+/// runtime.
 pub(crate) struct McpRunServerPreparationV1 {
     pub manifest: McpServerManifestV1,
     pub endpoint: McpTransportEndpointV1,
     pub materialization: Option<SecretMaterializationV1>,
+    /// Everything that must restart a running server when it changes: the
+    /// attested transport/credential binding plus the saved server catalog and
+    /// options. The runtime keeps the live session while this key is stable.
+    pub sync_key: String,
+}
+
+/// Bounded, secret-free status of one configured MCP server task.
+#[derive(Clone, Debug)]
+pub(crate) struct McpServerRuntimeStatusV1 {
+    pub server_id: String,
+    pub state: &'static str,
+    pub running: bool,
+    pub detail: Option<String>,
+    pub in_flight: usize,
+    pub tool_count: usize,
+    pub protocol_version: Option<u16>,
+    pub started_at_millis: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerTaskStateV1 {
+    Stopped,
+    Starting,
+    Running,
+    Degraded,
+    Failed,
+}
+
+impl ServerTaskStateV1 {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Degraded => "degraded",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn is_running(self) -> bool {
+        matches!(self, Self::Running | Self::Degraded)
+    }
+}
+
+#[derive(Clone)]
+struct ServerSessionV1 {
+    manager: Arc<McpSessionManager>,
+}
+
+struct ProductionServerV1 {
+    manifest: McpServerManifestV1,
+    endpoint: McpTransportEndpointV1,
+    sync_key: String,
+    materialization: Option<SecretMaterializationV1>,
+    session: Option<ServerSessionV1>,
+    snapshot: Option<McpCapabilitySnapshotV1>,
+    state: ServerTaskStateV1,
+    detail: Option<String>,
+    started_at_millis: Option<u64>,
+    desired_running: bool,
+    launch: u64,
+    cancellation: Option<CancellationToken>,
 }
 
 #[derive(Default)]
 struct McpToolRuntimeStateV1 {
-    peer: Option<Arc<dyn McpPeerPort>>,
-    manager: Option<Arc<McpSessionManager>>,
-    production_runs: BTreeMap<String, Arc<McpSessionManager>>,
-    /// Run-frozen discovery snapshots: run id -> server id -> snapshot.
+    scripted_peer: Option<Arc<dyn McpPeerPort>>,
+    scripted_manager: Option<Arc<McpSessionManager>>,
+    production: BTreeMap<String, ProductionServerV1>,
+    /// Scripted-run discovery snapshots: run id -> server id -> snapshot.
     frozen: BTreeMap<String, BTreeMap<String, McpCapabilitySnapshotV1>>,
     /// Dispatch-scoped cancellation tokens keyed by the broker's scoped token
     /// id. One entry per admitted MCP dispatch; removed once settled.
@@ -88,10 +160,11 @@ impl McpDispatchErrorV1 {
     }
 }
 
-/// Per-Run production sessions and frozen catalog state, plus a scripted test port.
+/// Shared production MCP sessions and task state, plus a scripted test port.
 pub(crate) struct McpToolRuntimeV1 {
     generation: ProcessGeneration,
-    state: Mutex<McpToolRuntimeStateV1>,
+    state: Arc<Mutex<McpToolRuntimeStateV1>>,
+    changed: Arc<Condvar>,
 }
 
 impl McpToolRuntimeV1 {
@@ -101,7 +174,8 @@ impl McpToolRuntimeV1 {
     pub(crate) fn new(generation: ProcessGeneration) -> Self {
         Self {
             generation,
-            state: Mutex::new(McpToolRuntimeStateV1::default()),
+            state: Arc::new(Mutex::new(McpToolRuntimeStateV1::default())),
+            changed: Arc::new(Condvar::new()),
         }
     }
 
@@ -117,7 +191,7 @@ impl McpToolRuntimeV1 {
             .state
             .lock()
             .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?
-            .peer
+            .scripted_peer
             .is_none())
     }
 
@@ -126,66 +200,452 @@ impl McpToolRuntimeV1 {
             .state
             .lock()
             .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
-        if state.peer.is_some() {
+        if state.scripted_peer.is_some() {
             return Err(
                 "an MCP transport peer is already installed for this application generation".into(),
             );
         }
         let manager = Arc::new(McpSessionManager::new(self.generation, peer.clone()));
-        state.peer = Some(peer);
-        state.manager = Some(manager);
+        state.scripted_peer = Some(peer);
+        state.scripted_manager = Some(manager);
         Ok(())
     }
 
-    /// A new Chat gets its own transport set, so edited Settings cannot replace
-    /// sessions belonging to another frozen Chat. Scripted peers remain test-only.
-    pub(crate) fn prepare_production_run(
-        &self,
-        run_id: &StableId,
-        servers: &mut [McpRunServerPreparationV1],
-    ) -> Result<(), String> {
-        let mut state = self
+    pub(crate) fn uses_scripted_peer(&self) -> Result<bool, String> {
+        Ok(self
             .state
             .lock()
-            .map_err(|_| "MCP tool runtime lock poisoned")?;
-        if state.peer.is_some() || state.production_runs.contains_key(run_id.as_str()) {
-            return Ok(());
-        }
-        let configs = servers
-            .iter()
-            .map(|server| aworkit_capability_host::McpPeerTransportConfigV1 {
-                server_id: server.manifest.server_id.clone(),
-                binding_hash: server.manifest.binding_hash.clone(),
-                endpoint: server.endpoint.clone(),
-            })
-            .collect();
-        let peer = Arc::new(
-            ProductionMcpPeer::with_limits(configs, super::mcp::production_peer_limits())
-                .map_err(|e| e.to_string())?,
-        );
-        for server in servers {
-            if let Some(materialization) = server.materialization.take() {
-                peer.stage_materialized_secrets(&server.manifest.server_id, materialization)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        state.production_runs.insert(
-            run_id.to_string(),
-            Arc::new(McpSessionManager::new(self.generation, peer)),
-        );
-        Ok(())
+            .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?
+            .scripted_manager
+            .is_some())
     }
 
-    /// Opens or reuses the exact attested session for a frozen Run and records
-    /// the discovery snapshot in that Run's freeze map. A changed manifest
-    /// fails closed with binding drift.
+    fn build_session(
+        generation: ProcessGeneration,
+        manifest: &McpServerManifestV1,
+        endpoint: &McpTransportEndpointV1,
+        materialization: Option<SecretMaterializationV1>,
+    ) -> Result<ServerSessionV1, String> {
+        let config = McpPeerTransportConfigV1 {
+            server_id: manifest.server_id.clone(),
+            binding_hash: manifest.binding_hash.clone(),
+            endpoint: endpoint.clone(),
+        };
+        let peer = Arc::new(
+            ProductionMcpPeer::with_limits(vec![config], super::mcp::production_peer_limits())
+                .map_err(|error| error.to_string())?,
+        );
+        if let Some(materialization) = materialization {
+            peer.stage_materialized_secrets(&manifest.server_id, materialization)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(ServerSessionV1 {
+            manager: Arc::new(McpSessionManager::new(generation, peer)),
+        })
+    }
+
+    fn spawn_start(
+        &self,
+        server_id: String,
+        manifest: McpServerManifestV1,
+        session: ServerSessionV1,
+        launch: u64,
+        cancellation: CancellationToken,
+    ) {
+        let state = Arc::clone(&self.state);
+        let changed = Arc::clone(&self.changed);
+        let thread_server_id = server_id.clone();
+        let result = std::thread::Builder::new()
+            .name(format!("aworkit-mcp-{server_id}"))
+            .spawn(move || {
+                let opened = session.manager.open_cancellable(manifest, &cancellation);
+                let mut close_unused = false;
+                if let Ok(mut guard) = state.lock() {
+                    let still_current = guard
+                        .production
+                        .get(&thread_server_id)
+                        .is_some_and(|entry| {
+                            entry.launch == launch && entry.desired_running
+                        });
+                    match opened {
+                        Ok(snapshot) if still_current => {
+                            if let Some(entry) = guard.production.get_mut(&thread_server_id) {
+                                entry.snapshot = Some(snapshot);
+                                entry.state = ServerTaskStateV1::Running;
+                                entry.detail = None;
+                                entry.started_at_millis = Some(now_millis());
+                                entry.cancellation = None;
+                            }
+                        }
+                        Ok(_) => close_unused = true,
+                        Err(error) if still_current => {
+                            if let Some(entry) = guard.production.get_mut(&thread_server_id) {
+                                entry.snapshot = None;
+                                entry.state = ServerTaskStateV1::Failed;
+                                entry.detail = Some(error.to_string());
+                                entry.cancellation = None;
+                                entry.started_at_millis = None;
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                } else {
+                    close_unused = true;
+                }
+                if close_unused
+                    && let Ok(id) = StableId::parse(thread_server_id)
+                {
+                    let _ = session.manager.close(&id);
+                }
+                changed.notify_all();
+            });
+        if result.is_err() {
+            if let Ok(mut guard) = self.state.lock()
+                && let Some(entry) = guard.production.get_mut(&server_id)
+                && entry.launch == launch
+            {
+                entry.state = ServerTaskStateV1::Failed;
+                entry.detail = Some("MCP server start task could not be created".to_owned());
+                entry.cancellation = None;
+            }
+            self.changed.notify_all();
+        }
+    }
+
+    /// Reconciles the shared runtime with the current Settings servers.
+    ///
+    /// Unchanged servers keep their live session untouched. Servers that were
+    /// added or whose command/endpoint/credential binding changed are rebuilt
+    /// and restarted immediately. Removed or disabled servers are stopped and
+    /// their process is released. Every enabled server ends up running (or
+    /// starting/failed) after this call.
+    pub(crate) fn sync_servers(
+        &self,
+        servers: &mut [McpRunServerPreparationV1],
+    ) -> Result<(Vec<McpCapabilitySnapshotV1>, Vec<String>), String> {
+        if self.uses_scripted_peer()? {
+            return Ok((self.cached_snapshots_for_production(), Vec::new()));
+        }
+        let mut warnings = Vec::new();
+        let mut incoming = BTreeMap::new();
+        for server in servers.iter_mut() {
+            let mut manifest = server.manifest.clone();
+            manifest.host_generation = self.generation;
+            incoming.insert(
+                manifest.server_id.as_str().to_owned(),
+                (
+                    manifest,
+                    server.endpoint.clone(),
+                    server.materialization.take(),
+                    server.sync_key.clone(),
+                ),
+            );
+        }
+        let mut pending_starts = Vec::new();
+        let mut removed = Vec::new();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+            let existing_ids = state.production.keys().cloned().collect::<Vec<_>>();
+            for id in existing_ids {
+                if !incoming.contains_key(&id)
+                    && let Some(old) = state.production.remove(&id)
+                {
+                    removed.push(old);
+                }
+            }
+            for (id, (manifest, endpoint, materialization, sync_key)) in incoming {
+                let unchanged = state.production.get(&id).is_some_and(|entry| {
+                    entry.sync_key == sync_key
+                        && entry.manifest.binding_hash == manifest.binding_hash
+                        && entry.manifest.transport == manifest.transport
+                        && entry.endpoint == endpoint
+                });
+                if unchanged {
+                    if let Some(entry) = state.production.get_mut(&id) {
+                        entry.manifest = manifest;
+                    }
+                    continue;
+                }
+                if let Some(old) = state.production.remove(&id) {
+                    removed.push(old);
+                }
+                let mut entry = ProductionServerV1 {
+                    manifest: manifest.clone(),
+                    endpoint: endpoint.clone(),
+                    sync_key,
+                    materialization: materialization.clone(),
+                    session: None,
+                    snapshot: None,
+                    state: ServerTaskStateV1::Stopped,
+                    detail: None,
+                    started_at_millis: None,
+                    desired_running: true,
+                    launch: 1,
+                    cancellation: None,
+                };
+                match Self::build_session(self.generation, &manifest, &endpoint, materialization) {
+                    Ok(session) => {
+                        let cancel = CancellationToken::default();
+                        entry.session = Some(session.clone());
+                        entry.state = ServerTaskStateV1::Starting;
+                        entry.cancellation = Some(cancel.clone());
+                        let launch = entry.launch;
+                        state.production.insert(id.clone(), entry);
+                        pending_starts.push((id, manifest, session, launch, cancel));
+                    }
+                    Err(error) => {
+                        entry.state = ServerTaskStateV1::Failed;
+                        entry.detail = Some(error.clone());
+                        entry.desired_running = false;
+                        warnings.push(format!(
+                            "MCP server '{id}' could not be configured: {error}"
+                        ));
+                        state.production.insert(id, entry);
+                    }
+                }
+            }
+        }
+        drop(removed_into_cleanup(removed));
+        for (id, manifest, session, launch, cancel) in pending_starts {
+            self.spawn_start(id, manifest, session, launch, cancel);
+        }
+        self.changed.notify_all();
+        Ok((self.cached_snapshots_for_production(), warnings))
+    }
+
+    fn cached_snapshots_for_production(&self) -> Vec<McpCapabilitySnapshotV1> {
+        self.state
+            .lock()
+            .ok()
+            .map(|state| {
+                state
+                    .production
+                    .values()
+                    .filter_map(|entry| entry.snapshot.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Installs/refreshes the current Settings servers for the shared runtime.
+    /// Existing live sessions of unchanged servers stay untouched; the
+    /// currently cached snapshots are returned.
+    #[cfg(test)]
+    pub(crate) fn prepare_production_run(
+        &self,
+        _run_id: &StableId,
+        servers: &mut [McpRunServerPreparationV1],
+    ) -> Result<(), String> {
+        self.sync_servers(servers).map(|_| ())
+    }
+
+    /// Current binding hashes of the live production servers, keyed by server id.
+    #[cfg(test)]
+    pub(crate) fn binding_hashes(&self) -> BTreeMap<String, String> {
+        self.state
+            .lock()
+            .ok()
+            .map(|state| {
+                state
+                    .production
+                    .iter()
+                    .map(|(id, entry)| (id.clone(), entry.manifest.binding_hash.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Current sync keys (transport binding plus Settings catalog/options) of
+    /// the live production servers, keyed by server id.
+    pub(crate) fn sync_keys(&self) -> BTreeMap<String, String> {
+        self.state
+            .lock()
+            .ok()
+            .map(|state| {
+                state
+                    .production
+                    .iter()
+                    .map(|(id, entry)| (id.clone(), entry.sync_key.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Opens the server from the current Settings binding. A server that is
+    /// starting is awaited; a stopped or failed server is started on demand.
+    pub(crate) fn open_current(
+        &self,
+        server_id: &StableId,
+        cancellation: &CancellationToken,
+    ) -> Result<McpCapabilitySnapshotV1, String> {
+        loop {
+            if cancellation.is_cancelled() {
+                return Err("MCP initialization cancelled".to_owned());
+            }
+            enum Action {
+                Return(McpCapabilitySnapshotV1),
+                Wait,
+                Start {
+                    session: ServerSessionV1,
+                    manifest: McpServerManifestV1,
+                    launch: u64,
+                    cancel: CancellationToken,
+                },
+            }
+            let action = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+                let Some(entry) = state.production.get_mut(server_id.as_str()) else {
+                    return Err(format!(
+                        "MCP server '{server_id}' is not configured or enabled in Settings → MCP"
+                    ));
+                };
+                match entry.state {
+                    ServerTaskStateV1::Running | ServerTaskStateV1::Degraded => {
+                        if let Some(snapshot) = &entry.snapshot {
+                            Action::Return(snapshot.clone())
+                        } else {
+                            let old = entry.session.take();
+                            drop(old);
+                            let session = Self::build_session(
+                                self.generation,
+                                &entry.manifest,
+                                &entry.endpoint,
+                                entry.materialization.clone(),
+                            )?;
+                            let cancel = CancellationToken::default();
+                            entry.launch = entry.launch.wrapping_add(1);
+                            let launch = entry.launch;
+                            entry.session = Some(session.clone());
+                            entry.cancellation = Some(cancel.clone());
+                            entry.state = ServerTaskStateV1::Starting;
+                            entry.detail = None;
+                            entry.desired_running = true;
+                            Action::Start {
+                                session,
+                                manifest: entry.manifest.clone(),
+                                launch,
+                                cancel,
+                            }
+                        }
+                    }
+                    ServerTaskStateV1::Starting => Action::Wait,
+                    ServerTaskStateV1::Stopped | ServerTaskStateV1::Failed => {
+                        let old = entry.session.take();
+                        drop(old);
+                        let session = Self::build_session(
+                            self.generation,
+                            &entry.manifest,
+                            &entry.endpoint,
+                            entry.materialization.clone(),
+                        )?;
+                        let cancel = CancellationToken::default();
+                        entry.launch = entry.launch.wrapping_add(1);
+                        let launch = entry.launch;
+                        entry.session = Some(session.clone());
+                        entry.cancellation = Some(cancel.clone());
+                        entry.state = ServerTaskStateV1::Starting;
+                        entry.detail = None;
+                        entry.desired_running = true;
+                        Action::Start {
+                            session,
+                            manifest: entry.manifest.clone(),
+                            launch,
+                            cancel,
+                        }
+                    }
+                }
+            };
+            match action {
+                Action::Return(snapshot) => return Ok(snapshot),
+                Action::Wait => {
+                    let guard = self
+                        .state
+                        .lock()
+                        .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+                    let _ = self
+                        .changed
+                        .wait_timeout(guard, Duration::from_millis(100))
+                        .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+                }
+                Action::Start {
+                    session,
+                    manifest,
+                    launch,
+                    cancel,
+                } => {
+                    let opened = session.manager.open_cancellable(manifest, &cancel);
+                    let mut state = self
+                        .state
+                        .lock()
+                        .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+                    let still_current = state
+                        .production
+                        .get(server_id.as_str())
+                        .is_some_and(|entry| entry.launch == launch);
+                    match opened {
+                        Ok(snapshot) => {
+                            if still_current {
+                                if let Some(entry) = state.production.get_mut(server_id.as_str()) {
+                                    entry.snapshot = Some(snapshot.clone());
+                                    entry.state = ServerTaskStateV1::Running;
+                                    entry.detail = None;
+                                    entry.started_at_millis = Some(now_millis());
+                                    entry.cancellation = None;
+                                }
+                                drop(state);
+                                self.changed.notify_all();
+                                return Ok(snapshot);
+                            }
+                            drop(state);
+                            let _ = session.manager.close(server_id);
+                        }
+                        Err(error) => {
+                            let message = format!(
+                                "MCP server '{server_id}' could not be started: {error}"
+                            );
+                            if still_current {
+                                if let Some(entry) = state.production.get_mut(server_id.as_str()) {
+                                    entry.snapshot = None;
+                                    entry.state = ServerTaskStateV1::Failed;
+                                    entry.detail = Some(message.clone());
+                                    entry.cancellation = None;
+                                }
+                            }
+                            drop(state);
+                            self.changed.notify_all();
+                            return Err(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens or reuses the current server session. Scripted tests keep their
+    /// run-keyed manifest behavior; production always uses current Settings.
     pub(crate) fn open_frozen(
         &self,
         run_id: &StableId,
         manifest: &McpServerManifestV1,
         cancellation: &CancellationToken,
     ) -> Result<McpCapabilitySnapshotV1, String> {
-        let mut state = self
+        let scripted = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+            state.scripted_manager.is_some()
+        };
+        if !scripted {
+            return self.open_current(&manifest.server_id, cancellation);
+        }
+        let state = self
             .state
             .lock()
             .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
@@ -204,16 +664,19 @@ impl McpToolRuntimeV1 {
             return Ok(snapshot.clone());
         }
         let manager = state
-            .production_runs
-            .get(&run_key)
-            .or(state.manager.as_ref())
-            .cloned()
+            .scripted_manager
+            .clone()
             .ok_or_else(|| {
                 "no MCP transport peer is installed for this application generation".to_owned()
             })?;
+        drop(state);
         let snapshot = manager
             .open_cancellable(manifest.clone(), cancellation)
             .map_err(|error| format!("MCP session for '{server_key}' failed: {error}"))?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
         state
             .frozen
             .entry(run_key)
@@ -222,45 +685,42 @@ impl McpToolRuntimeV1 {
         Ok(snapshot)
     }
 
-    /// The discovery snapshots this Run already holds, without contacting any
-    /// server.
-    ///
-    /// Freezing a Chat and assembling a pass have to be immediate, so they read
-    /// whatever an earlier call already opened instead of opening anything:
-    /// opening a session spawns a process or a socket and may wait for a server
-    /// that is slow, asleep or gone, and a development server such as an editor
-    /// is started and stopped all day. A server that has not been called yet
-    /// therefore contributes no live interface, and the Chat describes it from
-    /// the catalog saved in Settings until one exists.
+    /// The discovery snapshots the live runtime already holds, without
+    /// contacting any server.
     pub(crate) fn cached_snapshots(&self, run_id: &StableId) -> Vec<McpCapabilitySnapshotV1> {
-        self.state
+        let scripted = self
+            .state
             .lock()
             .ok()
-            .and_then(|state| {
-                state
-                    .frozen
-                    .get(run_id.as_str())
-                    .map(|sessions| sessions.values().cloned().collect())
-            })
-            .unwrap_or_default()
+            .map(|state| state.scripted_manager.is_some())
+            .unwrap_or(false);
+        if scripted {
+            return self
+                .state
+                .lock()
+                .ok()
+                .and_then(|state| {
+                    state
+                        .frozen
+                        .get(run_id.as_str())
+                        .map(|sessions| sessions.values().cloned().collect())
+                })
+                .unwrap_or_default();
+        }
+        self.cached_snapshots_for_production()
     }
 
     /// The schema hash the session for one server advertises for one tool, or
     /// `None` when that session does not provide the tool.
-    ///
-    /// Read after `open_frozen`, so it names the session that will answer the
-    /// call. The interface a call is dispatched against is the one the server
-    /// advertises now: a server this Chat had not reached yet, or one whose tool
-    /// changed while the Chat lived, is called with its current schema instead of
-    /// being refused for differing from a stored copy.
     pub(crate) fn advertised_schema_hash(
         &self,
         run_id: &StableId,
         server_id: &StableId,
         tool_name: &str,
     ) -> Option<String> {
-        self.state.lock().ok().and_then(|state| {
-            state
+        let state = self.state.lock().ok()?;
+        if state.scripted_manager.is_some() {
+            return state
                 .frozen
                 .get(run_id.as_str())
                 .and_then(|sessions| sessions.get(server_id.as_str()))
@@ -271,11 +731,23 @@ impl McpToolRuntimeV1 {
                         .iter()
                         .find(|tool| tool.name == tool_name)
                 })
-                .map(|tool| tool.input_schema_hash.clone())
-        })
+                .map(|tool| tool.input_schema_hash.clone());
+        }
+        state
+            .production
+            .get(server_id.as_str())
+            .and_then(|entry| entry.snapshot.as_ref())
+            .and_then(|snapshot| {
+                snapshot
+                    .catalog
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name == tool_name)
+            })
+            .map(|tool| tool.input_schema_hash.clone())
     }
 
-    /// Invokes exactly one discovered operation on the frozen session.
+    /// Invokes exactly one discovered operation on the live session.
     pub(crate) fn invoke(
         &self,
         run_id: &StableId,
@@ -283,39 +755,68 @@ impl McpToolRuntimeV1 {
         call: &McpCallV1,
         cancellation: &CancellationToken,
     ) -> Result<McpCallOutcomeV1, McpDispatchErrorV1> {
-        let state = self.state.lock().map_err(|_| {
-            McpDispatchErrorV1::Rejected("MCP tool runtime lock poisoned".to_owned())
-        })?;
-        let manager = state
-            .production_runs
-            .get(run_id.as_str())
-            .or(state.manager.as_ref())
-            .cloned()
-            .ok_or_else(|| {
-                McpDispatchErrorV1::Rejected(
-                    "no MCP transport peer is installed for this Run".to_owned(),
-                )
+        let manager = {
+            let state = self.state.lock().map_err(|_| {
+                McpDispatchErrorV1::Rejected("MCP tool runtime lock poisoned".to_owned())
             })?;
-        drop(state);
+            if let Some(manager) = &state.scripted_manager {
+                manager.clone()
+            } else {
+                let entry = state.production.get(server_id.as_str()).ok_or_else(|| {
+                    McpDispatchErrorV1::Rejected(format!(
+                        "MCP server '{server_id}' is not configured or enabled in Settings → MCP"
+                    ))
+                })?;
+                entry
+                    .session
+                    .as_ref()
+                    .map(|session| session.manager.clone())
+                    .ok_or_else(|| {
+                        McpDispatchErrorV1::Unreachable(format!(
+                            "MCP server '{server_id}' is not running"
+                        ))
+                    })?
+            }
+        };
+        let _ = run_id;
         match manager.invoke_cancellable(server_id, call, cancellation) {
             Ok(outcome) => Ok(outcome),
             // A transport loss degrades the session, and a degraded session
             // refuses every later call before dispatch. Recover it once here
             // and retry this call, which had not started, so one slow or flaky
-            // server cannot brick the Run until the application restarts. The
+            // server cannot brick the Chat until the application restarts. The
             // call that lost the transport is never replayed.
             Err(McpSessionError::SessionDegraded) if !cancellation.is_cancelled() => {
                 match manager.reconnect_cancellable(server_id, cancellation) {
-                    Ok(_) => manager
-                        .invoke_cancellable(server_id, call, cancellation)
-                        .map_err(|error| {
-                            McpDispatchErrorV1::Rejected(format!("MCP call failed: {error}"))
-                        }),
+                    Ok(snapshot) => {
+                        if let Ok(mut state) = self.state.lock()
+                            && let Some(entry) = state.production.get_mut(server_id.as_str())
+                        {
+                            entry.snapshot = Some(snapshot);
+                            entry.state = ServerTaskStateV1::Running;
+                            entry.detail = None;
+                        }
+                        self.changed.notify_all();
+                        manager
+                            .invoke_cancellable(server_id, call, cancellation)
+                            .map_err(|error| {
+                                McpDispatchErrorV1::Rejected(format!("MCP call failed: {error}"))
+                            })
+                    }
                     // The server went away and could not be brought back: it is not
                     // reachable right now, which the model can act on by starting it.
-                    Err(error) => Err(McpDispatchErrorV1::Unreachable(format!(
-                        "MCP reconnect failed: {error}"
-                    ))),
+                    Err(error) => {
+                        if let Ok(mut state) = self.state.lock()
+                            && let Some(entry) = state.production.get_mut(server_id.as_str())
+                        {
+                            entry.state = ServerTaskStateV1::Degraded;
+                            entry.detail = Some(error.to_string());
+                        }
+                        self.changed.notify_all();
+                        Err(McpDispatchErrorV1::Unreachable(format!(
+                            "MCP reconnect failed: {error}"
+                        )))
+                    }
                 }
             }
             Err(error) => Err(McpDispatchErrorV1::Rejected(format!(
@@ -324,37 +825,203 @@ impl McpToolRuntimeV1 {
         }
     }
 
-    /// Reconnects the degraded sessions for one server across every live Run,
-    /// so a Settings reconnect recovers a Chat without restarting the app.
-    /// Healthy sessions, and Runs that never opened this server, are untouched.
-    /// Returns how many sessions were reconnected.
+    /// Reconnects degraded sessions for one server. Healthy or stopped servers
+    /// are untouched. Returns how many sessions were reconnected.
     pub(crate) fn reconnect(&self, server_id: &StableId) -> Result<usize, String> {
-        let managers: Vec<Arc<McpSessionManager>> = {
+        let manager = {
             let state = self
                 .state
                 .lock()
                 .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
-            state
-                .production_runs
-                .values()
-                .cloned()
-                .chain(state.manager.iter().cloned())
-                .collect()
-        };
-        let mut reconnected = 0usize;
-        for manager in managers {
-            match manager.is_degraded(server_id) {
-                Ok(true) => {
-                    manager
-                        .reconnect(server_id)
-                        .map_err(|error| format!("MCP reconnect failed: {error}"))?;
-                    reconnected = reconnected.saturating_add(1);
-                }
-                Ok(false) => {}
-                Err(error) => return Err(format!("MCP reconnect failed: {error}")),
+            if let Some(manager) = &state.scripted_manager {
+                Some(manager.clone())
+            } else {
+                state
+                    .production
+                    .get(server_id.as_str())
+                    .and_then(|entry| entry.session.as_ref())
+                    .map(|session| session.manager.clone())
             }
+        };
+        let Some(manager) = manager else {
+            return Ok(0);
+        };
+        match manager.is_degraded(server_id) {
+            Ok(true) => {
+                let snapshot = manager
+                    .reconnect(server_id)
+                    .map_err(|error| format!("MCP reconnect failed: {error}"))?;
+                if let Ok(mut state) = self.state.lock()
+                    && let Some(entry) = state.production.get_mut(server_id.as_str())
+                {
+                    entry.snapshot = Some(snapshot);
+                    entry.state = ServerTaskStateV1::Running;
+                    entry.detail = None;
+                }
+                self.changed.notify_all();
+                Ok(1)
+            }
+            Ok(false) => Ok(0),
+            Err(error) => Err(format!("MCP reconnect failed: {error}")),
         }
-        Ok(reconnected)
+    }
+
+    /// Restarts one server from its current Settings binding, releasing its
+    /// previous process. The start runs in the background; status reports
+    /// `starting` until initialization settles.
+    pub(crate) fn restart_server(&self, server_id: &StableId) -> Result<(), String> {
+        let (manifest, endpoint, materialization, launch, old) = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+            let Some(entry) = state.production.get_mut(server_id.as_str()) else {
+                return Err(format!(
+                    "MCP server '{server_id}' is not configured or enabled in Settings → MCP"
+                ));
+            };
+            entry.launch = entry.launch.wrapping_add(1);
+            if let Some(cancellation) = entry.cancellation.take() {
+                cancellation.cancel();
+            }
+            entry.snapshot = None;
+            entry.state = ServerTaskStateV1::Starting;
+            entry.detail = None;
+            entry.started_at_millis = None;
+            entry.desired_running = true;
+            (
+                entry.manifest.clone(),
+                entry.endpoint.clone(),
+                entry.materialization.clone(),
+                entry.launch,
+                entry.session.take(),
+            )
+        };
+        if let Some(old) = old {
+            release_session(old, server_id.as_str().to_owned());
+        }
+        let session = match Self::build_session(
+            self.generation,
+            &manifest,
+            &endpoint,
+            materialization,
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                if let Ok(mut state) = self.state.lock()
+                    && let Some(entry) = state.production.get_mut(server_id.as_str())
+                    && entry.launch == launch
+                {
+                    entry.state = ServerTaskStateV1::Failed;
+                    entry.detail = Some(error.clone());
+                    entry.desired_running = false;
+                }
+                self.changed.notify_all();
+                return Err(format!(
+                    "MCP server '{server_id}' could not be restarted: {error}"
+                ));
+            }
+        };
+        let cancellation = CancellationToken::default();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+            let Some(entry) = state.production.get_mut(server_id.as_str()) else {
+                return Err(format!(
+                    "MCP server '{server_id}' is no longer configured in Settings → MCP"
+                ));
+            };
+            if entry.launch != launch {
+                return Ok(());
+            }
+            entry.session = Some(session.clone());
+            entry.cancellation = Some(cancellation.clone());
+            entry.state = ServerTaskStateV1::Starting;
+        }
+        self.changed.notify_all();
+        self.spawn_start(
+            server_id.as_str().to_owned(),
+            manifest,
+            session,
+            launch,
+            cancellation,
+        );
+        Ok(())
+    }
+
+    /// Ends one server task, releasing its process. The next call or Restart
+    /// starts it again with the current Settings binding.
+    pub(crate) fn stop_server(&self, server_id: &StableId) -> Result<(), String> {
+        let old = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
+            let Some(entry) = state.production.get_mut(server_id.as_str()) else {
+                return Ok(());
+            };
+            entry.launch = entry.launch.wrapping_add(1);
+            if let Some(cancellation) = entry.cancellation.take() {
+                cancellation.cancel();
+            }
+            entry.desired_running = false;
+            entry.snapshot = None;
+            entry.state = ServerTaskStateV1::Stopped;
+            entry.detail = None;
+            entry.started_at_millis = None;
+            entry.session.take()
+        };
+        if let Some(old) = old {
+            release_session(old, server_id.as_str().to_owned());
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Bounded lifecycle statuses for every server in the shared runtime.
+    pub(crate) fn server_statuses(&self) -> Vec<McpServerRuntimeStatusV1> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state
+            .production
+            .iter()
+            .map(|(id, entry)| {
+                let health = entry.session.as_ref().and_then(|session| {
+                    StableId::parse(id.clone())
+                        .ok()
+                        .and_then(|stable| session.manager.health(&stable).ok())
+                });
+                let degraded = health.as_ref().is_some_and(|health| health.degraded);
+                let task_state = if degraded {
+                    ServerTaskStateV1::Degraded
+                } else {
+                    entry.state
+                };
+                McpServerRuntimeStatusV1 {
+                    server_id: id.clone(),
+                    state: task_state.label(),
+                    running: task_state.is_running(),
+                    detail: if degraded {
+                        Some("Connection degraded; reconnect or restart the server.".to_owned())
+                    } else {
+                        entry.detail.clone()
+                    },
+                    in_flight: health.map_or(0, |health| health.in_flight),
+                    tool_count: entry
+                        .snapshot
+                        .as_ref()
+                        .map_or(0, |snapshot| snapshot.catalog.tools.len()),
+                    protocol_version: entry
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.protocol_version),
+                    started_at_millis: entry.started_at_millis,
+                }
+            })
+            .collect()
     }
 
     /// Registers the dispatch-scoped cancellation token for one admitted MCP
@@ -399,28 +1066,57 @@ impl McpToolRuntimeV1 {
                 .state
                 .lock()
                 .map_err(|_| "MCP tool runtime lock poisoned".to_owned())?;
-            (
+            let manager = if let Some(manager) = &state.scripted_manager {
+                manager.clone()
+            } else {
                 state
-                    .production_runs
-                    .get(run_id.as_str())
-                    .or(state.manager.as_ref())
-                    .cloned()
+                    .production
+                    .get(server_id.as_str())
+                    .and_then(|entry| entry.session.as_ref())
+                    .map(|session| session.manager.clone())
                     .ok_or_else(|| {
-                        "no MCP transport peer is installed for this application generation"
-                            .to_owned()
-                    })?,
-                state
-                    .dispatch_tokens
-                    .get(token_id.as_str())
-                    .cloned()
-                    .ok_or_else(|| "unknown MCP dispatch cancellation scope".to_owned())?,
-            )
+                        format!("MCP server '{server_id}' is not configured or running")
+                    })?
+            };
+            let token = state
+                .dispatch_tokens
+                .get(token_id.as_str())
+                .cloned()
+                .ok_or_else(|| "unknown MCP dispatch cancellation scope".to_owned())?;
+            let _ = run_id;
+            (manager, token)
         };
         token.cancel();
         manager
             .cancel(server_id, invocation_id)
             .map_err(|error| format!("MCP cancellation failed: {error}"))
     }
+}
+
+fn release_session(session: ServerSessionV1, server_id: String) {
+    let _ = std::thread::Builder::new()
+        .name("aworkit-mcp-stop".to_owned())
+        .spawn(move || {
+            if let Ok(id) = StableId::parse(server_id) {
+                let _ = session.manager.close(&id);
+            }
+        });
+}
+
+fn removed_into_cleanup(mut removed: Vec<ProductionServerV1>) -> Vec<ProductionServerV1> {
+    for entry in &mut removed {
+        if let Some(session) = entry.session.take() {
+            release_session(session, entry.manifest.server_id.as_str().to_owned());
+        }
+    }
+    removed
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -667,5 +1363,67 @@ mod tests {
             0,
             "a healthy session is never reconnected again"
         );
+    }
+
+    #[test]
+    fn production_runtime_tracks_task_state_and_can_restart_and_stop() {
+        use aworkit_capability_host::McpStdioTransportConfigV1;
+        use std::path::PathBuf;
+        use std::time::{Duration, Instant};
+
+        let generation = ProcessGeneration(11);
+        let runtime = McpToolRuntimeV1::new(generation);
+        let manifest = manifest(generation);
+        let server_id = manifest.server_id.clone();
+        let endpoint = McpTransportEndpointV1::Stdio(McpStdioTransportConfigV1 {
+            executable: PathBuf::from("aworkit-nonexistent-mcp-fixture-command"),
+            arguments: Vec::new(),
+            working_directory: None,
+            public_environment: Default::default(),
+        });
+        let mut servers = vec![McpRunServerPreparationV1 {
+            manifest: manifest.clone(),
+            endpoint,
+            materialization: None,
+            sync_key: manifest.binding_hash.clone(),
+        }];
+        runtime.sync_servers(&mut servers).expect("sync servers");
+        let wait_for = |expected: &str| {
+            let started = Instant::now();
+            loop {
+                let statuses = runtime.server_statuses();
+                let status = statuses
+                    .iter()
+                    .find(|status| status.server_id == server_id.as_str())
+                    .expect("server status exists");
+                if status.state == expected {
+                    return status.clone();
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "server state stayed '{}' instead of '{expected}'",
+                    status.state
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let failed = wait_for("failed");
+        assert!(!failed.running);
+        assert!(failed.detail.is_some());
+        assert_eq!(
+            runtime
+                .binding_hashes()
+                .get(server_id.as_str())
+                .map(String::as_str),
+            Some(manifest.binding_hash.as_str())
+        );
+
+        runtime.restart_server(&server_id).expect("restart");
+        let restarted = wait_for("failed");
+        assert!(!restarted.running);
+
+        runtime.stop_server(&server_id).expect("stop");
+        let stopped = wait_for("stopped");
+        assert!(!stopped.running);
     }
 }

@@ -4322,30 +4322,34 @@ impl FileToolDispatcherV1 {
             return Err("MCP call was cancelled before execution".to_owned());
         }
         let server = stable(server_id).map_err(|error| error.to_string())?;
-        let manifest = self.context.mcp_manifests.get(server_id).ok_or_else(|| {
-            format!(
-                "MCP server '{server_id}' has no frozen connection in this Chat, so '{tool_name}' cannot be called. Enable that server in Settings → MCP, then start a New Chat so it is frozen with the Chat."
-            )
-        })?;
-        // Approval checkpoints retain the original host generation. The core
-        // has restored the exact frozen transport in the current generation;
-        // rebind only this ephemeral host identity, keeping its binding hash.
-        let mut manifest = manifest.clone();
-        manifest.host_generation = self.runtime.generation;
         // The Chat does not contact a server while preparing a pass, so this is
-        // the moment it is reached: the session opens here, retried on every
-        // later call.
-        self.runtime
-            .mcp
-            .open_frozen(&self.record.proposal.run_id, &manifest, cancellation)
-            .map_err(|error| {
-                // Opening is the step that reaches the server: a closed editor
-                // or bridge fails here, and the same manifest opens on the next
-                // call, so the model is told to start the server and retry.
+        // the moment it is reached. Production always opens the server from the
+        // current Settings binding, never a command frozen into the Chat; a
+        // scripted test peer keeps its exact manifest behavior.
+        let opened = if self.runtime.mcp.uses_scripted_peer().unwrap_or(false) {
+            let manifest = self.context.mcp_manifests.get(server_id).ok_or_else(|| {
                 format!(
-                    "MCP server '{server_id}' is not currently reachable, so '{tool_name}' was not called ({error}). If that server is not running, start it (open the application it belongs to) and call this tool again; the Chat keeps the tool and reconnects automatically."
+                    "MCP server '{server_id}' has no connection in this test Chat, so '{tool_name}' cannot be called"
                 )
             })?;
+            // Approval checkpoints retain the original host generation. Rebind
+            // only this ephemeral host identity, keeping its binding hash.
+            let mut manifest = manifest.clone();
+            manifest.host_generation = self.runtime.generation;
+            self.runtime
+                .mcp
+                .open_frozen(&self.record.proposal.run_id, &manifest, cancellation)
+        } else {
+            self.runtime.mcp.open_current(&server, cancellation)
+        };
+        opened.map_err(|error| {
+            // Opening is the step that reaches the server: a closed editor,
+            // bridge or misconfigured server fails here, and the next call
+            // retries from current Settings, so the model is told what happened.
+            format!(
+                "MCP server '{server_id}' is not currently reachable, so '{tool_name}' was not called ({error}). Check Settings → MCP, or if that server is not running, start it (open the application it belongs to) and call this tool again; the Chat keeps the tool and reconnects automatically."
+            )
+        })?;
         // Dispatch against the interface the session advertises now. A server
         // the Chat had not reached until this call, or one whose tool changed
         // while the Chat lived, is called with its current schema instead of
@@ -4390,10 +4394,16 @@ impl FileToolDispatcherV1 {
             })?;
         match outcome.result {
             Some(result) => {
+                let mut result = super::mcp_tools::model_result(result);
+                // MCP image blocks are binary attachments, not transcript text:
+                // store them in the profile image store, replace each block with
+                // its attachment handle or an explicit omission placeholder, so
+                // base64 never reaches the durable result or the output bound.
+                super::mcp_tools::project_image_blocks(&mut result, &self.runtime.images);
                 let value = json!({
                     "server": server_id,
                     "tool": tool_name,
-                    "result": super::mcp_tools::model_result(result),
+                    "result": result,
                     "progress": outcome.progress,
                 });
                 let status = if value["result"]["isError"] == true {

@@ -9,6 +9,7 @@
 import type {
   CredentialMetadataConfiguration,
   McpServerConfiguration,
+  McpServerRuntimeStatus,
   SettingsV2Snapshot,
 } from "../configuration";
 import { McpServersSection, type IntegrationProbeResult } from "./IntegrationSections";
@@ -26,6 +27,9 @@ export function ToolPluginsSection({
   onInstall,
   onOpenFolder,
   onRemove,
+  runtimeStatuses,
+  onRestartServer,
+  onStopServer,
 }: {
   readonly snapshot: SettingsV2Snapshot;
   /** Every saved MCP connection; plugin-backed ones are edited here. */
@@ -40,6 +44,9 @@ export function ToolPluginsSection({
   readonly onInstall?: () => Promise<void>;
   readonly onOpenFolder?: () => Promise<void>;
   readonly onRemove?: (key: string) => Promise<void>;
+  readonly runtimeStatuses?: readonly McpServerRuntimeStatus[];
+  readonly onRestartServer?: (serverId: string) => Promise<void> | void;
+  readonly onStopServer?: (serverId: string) => Promise<void> | void;
 }): React.JSX.Element {
   const plugins = servers.filter((server) => server.plugin !== undefined);
   return (
@@ -60,6 +67,9 @@ export function ToolPluginsSection({
           onPickCommand={onPickCommand}
           onChange={onChange}
           onProbe={onProbe}
+          runtimeStatuses={runtimeStatuses}
+          onRestartServer={onRestartServer}
+          onStopServer={onStopServer}
           allowAdd={false}
           allowRemove={false}
           emptyText=""

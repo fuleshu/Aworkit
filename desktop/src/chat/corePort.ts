@@ -185,6 +185,8 @@ export interface ChatCorePort {
     throughSequence: number,
   ): Promise<ChatEventPage>;
   contextModel?(chatId: string, workflowId: string | null): Promise<import("./contextProjection").ContextModel | null>;
+  /** Refreshes the Chat's MCP tools from current Settings and workflow. */
+  reloadTools?(chatId: string): Promise<string>;
   /** The Resident read model; ordinary Chats have none. */
   residentSnapshot?(chatId: string): Promise<ResidentSnapshot>;
   snapshot(afterSequence: number, chatId?: string): Promise<RuntimeSnapshot>;
@@ -349,6 +351,9 @@ export class TauriChatCorePort implements ChatCorePort {
     return z.object({ name: z.string(), contextWindow: z.number().positive().nullable() }).nullable()
       .parse(await invoke("desktop_context_model", { chatId, workflowId }));
   }
+  public async reloadTools(chatId: string): Promise<string> {
+    return z.string().parse(await invoke("chat_reload_tools", { chatId }));
+  }
   /**
    * The Resident read model. It is read-only: every mutation still crosses
    * `desktop_command`, so the snapshot never becomes a second command path.
@@ -486,6 +491,9 @@ export class PreviewChatCorePort implements ChatCorePort {
       events: this.events.filter((event) => event.sequence > afterSequence),
       subagents: [],
     };
+  }
+  public async reloadTools(_chatId: string): Promise<string> {
+    return "Tools reloaded in browser preview.";
   }
   /**
    * Browser Preview has no Resident store. A caller that still asks for one

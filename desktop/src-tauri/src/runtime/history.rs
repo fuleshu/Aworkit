@@ -175,6 +175,11 @@ pub(crate) struct FrozenChatExecutionContextV1 {
     pub workflow_version: u64,
     pub workflow_snapshot_hash: String,
     pub workflow_snapshot: Value,
+    /// The workflow document before MCP server selectors were expanded. It
+    /// keeps portable `mcp:<server>` selections so a server enabled after the
+    /// Chat started can still resolve on a later pass of the same Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_source_snapshot: Option<Value>,
     /// Compatibility sinks for contexts frozen before Agent model turn caps
     /// were removed. New contexts omit both obsolete fields.
     #[serde(default, rename = "agentMaximumTurns", skip_serializing)]

@@ -1,156 +1,207 @@
-//! Reconnect persisted MCP Chats using their own immutable connection snapshots.
+//! Current-Settings MCP sync and per-pass interface resolution.
+//!
+//! MCP connections are never frozen into a Chat: every pass and every Settings
+//! change resolves the current Settings document, so a changed command,
+//! endpoint, credential or tool catalog reaches every Chat immediately and a
+//! server added after the Chat started becomes usable in the same Chat.
 use super::*;
 
-/// One frozen Chat's MCP connections plus the live model-facing definitions for
-/// the MCP capabilities it holds.
-///
-/// A connection is restored, never re-decided: the Chat offers every MCP tool it
-/// froze. `definitions` therefore only ever *refreshes* an interface — a tool
-/// whose server is closed keeps the definition it was frozen with, and a
-/// restored server replaces it with what the live session advertises.
+/// Current Settings MCP servers after synchronizing the shared runtime.
+pub(super) struct SyncedMcpV1 {
+    pub manifests: BTreeMap<String, McpManifestKeyV1>,
+    pub snapshots: Vec<McpCapabilitySnapshotV1>,
+    pub warnings: Vec<String>,
+}
+
+pub(super) type McpManifestKeyV1 = aworkit_capability_host::McpServerManifestV1;
+
+/// One Chat's current MCP interfaces for the requested tools.
 #[derive(Debug)]
 pub(super) struct RestoredFrozenMcpV1 {
-    /// The core-attested manifests opened for this Run.
+    /// The core-attested manifests resolved for this pass.
     pub manifests: Vec<aworkit_capability_host::McpServerManifestV1>,
-    /// The interface each bound MCP tool actually advertises in the session this
-    /// application generation opened, keyed by `mcp://<server>/<tool>` id.
-    /// Absent for a tool whose server is not running right now.
+    /// The interface each requested MCP tool advertises now, keyed by
+    /// `mcp://<server>/<tool>` id.
     pub definitions: BTreeMap<String, ModelToolDefinitionV1>,
     pub warnings: Vec<String>,
 }
 
 impl DesktopRuntime {
-    /// Resolves the Chat's frozen MCP endpoints and the interfaces of the MCP
-    /// tools it holds.
+    /// Builds preparations from the current Settings and synchronizes the
+    /// shared runtime. Unchanged running servers keep their live session;
+    /// changed or newly enabled servers are (re)started, and removed or
+    /// disabled servers are stopped.
+    pub(super) fn sync_mcp_servers(&mut self, run_id: &StableId) -> Result<SyncedMcpV1, String> {
+        let settings = self.documents.settings().clone();
+        let current_keys = self.pipeline.mcp_server_sync_keys();
+        let mut preparations = Vec::new();
+        let mut manifests = BTreeMap::new();
+        let mut warnings = Vec::new();
+        for server in settings.mcp_servers.iter().filter(|server| server.enabled) {
+            let result = (|| {
+                let prepared = prepare_mcp_server(server, &settings.credentials)?;
+                let binding_hash = prepared.manifest.binding_hash.clone();
+                let sync_key = format!("{binding_hash}:{}", canonical_hash(server)?);
+                let materialization = if current_keys.get(&server.id) == Some(&sync_key) {
+                    None
+                } else {
+                    materialize_bindings(&mut self.credentials, &prepared.secret_bindings)?
+                };
+                Ok::<_, String>((prepared, materialization, sync_key))
+            })();
+            match result {
+                Ok((prepared, materialization, sync_key)) => {
+                    manifests.insert(
+                        prepared.manifest.server_id.as_str().to_owned(),
+                        prepared.manifest.clone(),
+                    );
+                    preparations.push(McpRunServerPreparationV1 {
+                        manifest: prepared.manifest,
+                        endpoint: prepared.endpoint,
+                        materialization,
+                        sync_key,
+                    });
+                }
+                Err(error) => warnings.push(format!(
+                    "MCP server '{}' is unavailable: {error}",
+                    server.name
+                )),
+            }
+        }
+        let (snapshots, notices) = self
+            .pipeline
+            .prepare_mcp_sessions(run_id, &mut preparations)?;
+        warnings.extend(notices);
+        Ok(SyncedMcpV1 {
+            manifests,
+            snapshots,
+            warnings,
+        })
+    }
+
+    /// Resolves the current Settings servers and the interfaces of the MCP
+    /// tools this pass requested.
     ///
-    /// Authority stays frozen: only the servers and tool identities the Chat was
-    /// authorised with are installed. Their metadata comes from this
-    /// generation's live sessions, so an improved server reaches a later pass
-    /// instead of locking the Chat out (`snapshot_freezer`, "Existing Chat
-    /// continuation").
-    ///
-    /// **This never contacts a server**, and reachability is not authority. A
-    /// pass has to be immediate, so a session that an earlier call opened is read
-    /// from the Run's cache and a server nobody has called yet simply contributes
-    /// no live interface — the caller keeps the definition the Chat froze with or
-    /// the one saved in Settings. A server that is closed right now — an editor
-    /// or bridge the user starts and stops during development — therefore costs
-    /// the pass nothing, and the call that actually needs it reports the outage
-    /// and reconnects.
+    /// **This never waits for a server to wake up.** Servers start in the
+    /// background when they are enabled or changed, and the call that actually
+    /// needs one waits for or opens it. Definitions come from a live session
+    /// when one is open, otherwise from the catalog saved with the current
+    /// Settings server.
+    #[cfg(test)]
     pub(super) fn restore_frozen_mcp(
         &mut self,
         context: &FrozenChatExecutionContextV1,
     ) -> Result<RestoredFrozenMcpV1, String> {
-        if context.mcp_configurations.is_empty() {
-            return Ok(RestoredFrozenMcpV1 {
-                manifests: context.mcp_manifests.values().cloned().collect(),
-                definitions: BTreeMap::new(),
-                warnings: Vec::new(),
-            });
-        }
-        let mut preparations = Vec::new();
-        let mut warnings = Vec::new();
-        for frozen in &context.mcp_configurations {
-            let result = (|| {
-                let prepared = prepare_mcp_server(&frozen.server, &frozen.credentials)?;
-                let expected = context
-                    .mcp_manifests
-                    .get(&frozen.server.id)
-                    .ok_or("Frozen MCP connection has no matching manifest")?;
-                if prepared.manifest.binding_hash != expected.binding_hash {
-                    return Err(format!(
-                        "Frozen MCP connection '{}' changed",
-                        frozen.server.name
-                    ));
-                }
-                Ok::<_, String>(McpRunServerPreparationV1 {
-                    manifest: expected.clone(),
-                    endpoint: prepared.endpoint,
-                    materialization: materialize_bindings(
-                        &mut self.credentials,
-                        &prepared.secret_bindings,
-                    )?,
-                })
-            })();
-            match result {
-                Ok(preparation) => preparations.push(preparation),
-                Err(error) => warnings.push(error),
-            }
-        }
-        let snapshots = if preparations.is_empty() {
-            Vec::new()
-        } else {
-            match self
-                .pipeline
-                .prepare_mcp_sessions(&context.identity.run_id, &mut preparations)
-            {
-                Ok((snapshots, notices)) => {
-                    warnings.extend(notices);
-                    snapshots
-                }
-                Err(error) => {
-                    warnings.push(format!("MCP connections unavailable: {error}"));
-                    Vec::new()
-                }
-            }
-        };
-        let mut definitions = BTreeMap::new();
-        for tool in context
+        let requested = context
             .tools
             .iter()
             .filter(|tool| tool.tool_id.starts_with(MCP_CAPABILITY_PREFIX))
+            .map(|tool| tool.tool_id.clone())
+            .collect::<Vec<_>>();
+        self.resolve_pass_mcp(context, &requested)
+    }
+
+    pub(super) fn resolve_pass_mcp(
+        &mut self,
+        context: &FrozenChatExecutionContextV1,
+        requested_tool_ids: &[String],
+    ) -> Result<RestoredFrozenMcpV1, String> {
+        let synced = self.sync_mcp_servers(&context.identity.run_id)?;
+        let settings = self.documents.settings().clone();
+        let mut definitions = BTreeMap::new();
+        let mut warnings = synced.warnings;
+        for capability_id in requested_tool_ids
+            .iter()
+            .filter(|id| id.starts_with(MCP_CAPABILITY_PREFIX))
         {
-            let (server, name) = split_mcp_capability(&tool.tool_id)?;
-            let descriptor = snapshots
-                .iter()
-                .find(|snapshot| snapshot.server_id.as_str() == server)
-                .and_then(|snapshot| snapshot.catalog.tools.iter().find(|tool| tool.name == name));
-            let Some(descriptor) = descriptor else {
-                // No live interface this pass. The tool is *kept*: the caller
-                // falls back to the definition the Chat froze with, and a call
-                // reports why it could not run. Only a session an earlier call
-                // opened can report that the server dropped the tool.
-                if snapshots
-                    .iter()
-                    .any(|snapshot| snapshot.server_id.as_str() == server)
-                {
-                    warnings.push(format!(
-                        "MCP server '{server}' no longer provides tool '{name}'; the tool stays offered and a call reports the error"
-                    ));
-                }
+            let Ok((server_id, name)) = split_mcp_capability(capability_id) else {
                 continue;
             };
-            // The alias is rebuilt from the Chat's own frozen server label, so
-            // this build's provider naming reaches the model without letting an
-            // echoed server field rename the tool.
-            let label = context
-                .mcp_configurations
+            let configured = settings
+                .mcp_servers
                 .iter()
-                .find(|frozen| frozen.server.id.as_str() == server)
-                .map(|frozen| frozen.server.name.clone())
-                .unwrap_or_else(|| mcp_fallback_label(server));
-            definitions.insert(
-                tool.tool_id.clone(),
-                ModelToolDefinitionV1 {
-                    capability_id: tool.tool_id.clone(),
-                    name: mcp_provider_name(server, &label, name),
-                    description: if descriptor.description.is_empty() {
-                        format!("Call MCP tool '{name}' on server '{server}'.")
+                .find(|server| server.id == server_id && server.enabled);
+            let label = configured
+                .map(|server| server.name.clone())
+                .unwrap_or_else(|| mcp_fallback_label(server_id));
+            let live_snapshot = synced
+                .snapshots
+                .iter()
+                .find(|snapshot| snapshot.server_id.as_str() == server_id);
+            let descriptor = live_snapshot
+                .and_then(|snapshot| snapshot.catalog.tools.iter().find(|tool| tool.name == name));
+            let saved_tool = configured.and_then(|server| {
+                server
+                    .tools
+                    .iter()
+                    .find(|entry| entry.name == name && entry.enabled)
+            });
+            let (description, input_schema) = if let Some(descriptor) = descriptor {
+                (
+                    if descriptor.description.is_empty() {
+                        format!("Call MCP tool '{name}' on server '{server_id}'.")
                     } else {
                         descriptor.description.clone()
                     },
-                    input_schema: descriptor.input_schema.clone(),
+                    descriptor.input_schema.clone(),
+                )
+            } else if let Some(saved) = saved_tool {
+                if live_snapshot.is_some() {
+                    let warning = format!(
+                        "MCP server '{server_id}' no longer provides tool '{name}'; the tool stays offered and a call reports the error"
+                    );
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                (
+                    if saved.description.is_empty() {
+                        format!("Call MCP tool '{name}' on server '{server_id}'.")
+                    } else {
+                        saved.description.clone()
+                    },
+                    saved.input_schema.clone(),
+                )
+            } else {
+                continue;
+            };
+            definitions.insert(
+                capability_id.clone(),
+                ModelToolDefinitionV1 {
+                    capability_id: capability_id.clone(),
+                    name: mcp_provider_name(server_id, &label, name),
+                    description,
+                    input_schema,
                 },
             );
         }
         Ok(RestoredFrozenMcpV1 {
-            manifests: preparations
-                .into_iter()
-                .map(|prepared| prepared.manifest)
-                .collect(),
+            manifests: synced.manifests.into_values().collect(),
             definitions,
             warnings,
         })
+    }
+
+    /// Synchronizes the shared MCP runtime with current Settings without
+    /// building a pass. Used before resuming a suspended approval/question and
+    /// after Settings, credential or plugin changes.
+    pub(super) fn reconcile_mcp_runtime(&mut self, run_id: &StableId) -> Result<Vec<String>, String> {
+        Ok(self.sync_mcp_servers(run_id)?.warnings)
+    }
+
+    /// Synchronizes the shared MCP runtime after any Settings, credential or
+    /// plugin write that can change MCP servers. Returns one bounded warning
+    /// string when a server could not be prepared; the Settings save itself
+    /// never fails because an MCP server is unavailable.
+    pub(super) fn sync_mcp_after_settings_change(&mut self) -> Option<String> {
+        let Ok(run_id) = StableId::parse("run.mcp-settings-sync".to_owned()) else {
+            return None;
+        };
+        match self.reconcile_mcp_runtime(&run_id) {
+            Ok(warnings) if warnings.is_empty() => None,
+            Ok(warnings) => Some(warnings.join(" ")),
+            Err(error) => Some(format!("MCP runtime could not be synchronized: {error}")),
+        }
     }
 }
 

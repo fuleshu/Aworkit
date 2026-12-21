@@ -12,6 +12,9 @@ mod prompt_prefix_tests;
 mod reasoning_passback_tests;
 #[cfg(test)]
 mod recorded_prefix_tests;
+mod schema;
+#[cfg(test)]
+mod schema_tests;
 #[cfg(test)]
 mod wire_size_tests;
 
@@ -21,6 +24,7 @@ pub(crate) use gemini::{
 };
 pub(crate) use openai::{OpenAiRequestParametersV1, openai_tool_request_body, prompt_first_body};
 pub(crate) use openai_stream::consume_openai_stream;
+pub(crate) use schema::provider_tool_schema;
 
 /// Render positioned context with the same role/image mapping as base messages.
 fn context_message(

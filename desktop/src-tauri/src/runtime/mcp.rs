@@ -587,7 +587,7 @@ pub(crate) fn binding_hash(
     Ok(format!("sha256:{:x}", Sha256::digest(canonical)))
 }
 
-fn protocol_label(version: u16) -> Option<&'static str> {
+pub(crate) fn protocol_label(version: u16) -> Option<&'static str> {
     match version {
         MCP_PROTOCOL_2024_11_05 => Some("2024-11-05"),
         MCP_PROTOCOL_2025_03_26 => Some("2025-03-26"),

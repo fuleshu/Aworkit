@@ -9,6 +9,14 @@
   display: grid;
   gap: 10px;
 }
+.workbench-dialog.chat-mcp-dialog {
+  max-width: 860px;
+  width: min(860px, 92vw);
+}
+.chat-mcp-dialog form {
+  max-height: 80vh;
+  overflow: auto;
+}
 .create-project-heading h2 {
   font-size: var(--aw-font-ui);
   margin: 2px 0 0;

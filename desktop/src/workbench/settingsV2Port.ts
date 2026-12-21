@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   comfyUiWorkflowToolSchema,
   mcpServerConfigurationSchema,
+  mcpServerRuntimeStatusSchema,
   mcpToolConfigurationSchema,
 } from "./configuration";
 import { createDurableCommandId } from "../commandId";
@@ -17,6 +18,7 @@ import {
   type ExternalAgentConfiguration,
   type ExtensionConfiguration,
   type McpServerConfiguration,
+  type McpServerRuntimeStatus,
   type ProjectConfiguration,
   type ProviderConfiguration,
   type SettingsConfigurationV2,
@@ -492,6 +494,12 @@ export interface SettingsV2CorePort {
   testProvider(request: ProviderProbeRequest): Promise<ProviderProbeResult>;
   discoverModels(request: ModelDiscoveryRequest): Promise<ModelDiscoveryResult>;
   probeMcp(request: McpProbeRequest): Promise<McpProbeResult>;
+  /** Live task state of configured MCP servers, when the host exposes it. */
+  mcpStatus?(): Promise<readonly McpServerRuntimeStatus[]>;
+  /** Restarts one configured MCP server from current Settings. */
+  mcpRestart?(serverId: string): Promise<readonly McpServerRuntimeStatus[]>;
+  /** Ends one MCP server task. */
+  mcpStop?(serverId: string): Promise<readonly McpServerRuntimeStatus[]>;
   probeProject(request: ProjectProbeRequest): Promise<ProjectProbeResult>;
   probeTool(request: ToolProbeRequest): Promise<ToolProbeResult>;
   probeExternalAgent(
@@ -576,6 +584,28 @@ export class TauriSettingsV2CorePort implements SettingsV2CorePort {
     return mcpProbeSchema.parse(
       await invoke("settings_v2_probe_mcp", { request }),
     );
+  }
+
+  public async mcpStatus(): Promise<readonly McpServerRuntimeStatus[]> {
+    return z
+      .array(mcpServerRuntimeStatusSchema)
+      .parse(await invoke("settings_v2_mcp_status"));
+  }
+
+  public async mcpRestart(
+    serverId: string,
+  ): Promise<readonly McpServerRuntimeStatus[]> {
+    return z
+      .array(mcpServerRuntimeStatusSchema)
+      .parse(await invoke("settings_v2_mcp_restart", { serverId }));
+  }
+
+  public async mcpStop(
+    serverId: string,
+  ): Promise<readonly McpServerRuntimeStatus[]> {
+    return z
+      .array(mcpServerRuntimeStatusSchema)
+      .parse(await invoke("settings_v2_mcp_stop", { serverId }));
   }
 
   public async probeProject(

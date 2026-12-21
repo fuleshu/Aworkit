@@ -710,6 +710,17 @@ pre {
   overflow-x: auto;
   white-space: nowrap;
 }
+.chat-tool-reload-status {
+  align-items: center;
+  background: var(--aw-panel);
+  border-bottom: 1px solid var(--aw-divider);
+  color: var(--aw-secondary);
+  display: flex;
+  font-size: var(--aw-font-ui);
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px;
+}
 .toolbar-actions > span {
   color: var(--aw-secondary);
   font-size: var(--aw-font-ui);

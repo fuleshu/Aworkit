@@ -119,7 +119,7 @@ pub(crate) fn anthropic_tool_request(
             json!({
                 "name": tool.name,
                 "description": tool.description,
-                "input_schema": tool.input_schema,
+                "input_schema": super::provider_tool_schema(&tool.input_schema),
             })
         })
         .collect::<Vec<_>>();

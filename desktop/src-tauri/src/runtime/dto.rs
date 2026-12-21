@@ -266,6 +266,27 @@ pub struct SettingsV2Snapshot {
     pub schema_version: u16,
     pub settings: SettingsConfigurationV2,
     pub provider_health: Vec<ProviderHealthSnapshotV2>,
+    /// Live task state of the configured MCP servers (running/starting/failed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_runtime: Vec<McpServerRuntimeStatusV2>,
+}
+
+/// Secret-free live task state for one configured MCP server.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpServerRuntimeStatusV2 {
+    pub server_id: String,
+    /// stopped, starting, running, degraded or failed.
+    pub state: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub in_flight: u32,
+    pub tool_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_millis: Option<u64>,
 }
 
 /// Version-checked full-document Settings v2 save command.

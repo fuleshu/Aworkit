@@ -47,6 +47,12 @@ pub(super) fn result_images(
     content: &Value,
     failed: bool,
 ) -> Result<Vec<ImageAttachmentV1>, WorkflowPipelineError> {
+    if id.starts_with(crate::runtime::mcp_tools::MCP_CAPABILITY_PREFIX) {
+        // MCP image blocks are already sanitized into attachment handles when
+        // the call settles. Attach them even on a reported tool error, so the
+        // model can inspect an image that explains the failure.
+        return Ok(crate::runtime::mcp_tools::mcp_result_images(content));
+    }
     if failed
         || !(matches!(id, READ | SCREENSHOT) || crate::runtime::comfyui::is_comfyui_capability(id))
     {

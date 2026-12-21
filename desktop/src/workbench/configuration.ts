@@ -722,6 +722,19 @@ export const providerHealthSnapshotV2Schema = z
   })
   .strict();
 
+export const mcpServerRuntimeStatusSchema = z
+  .object({
+    serverId: z.string().min(1),
+    state: z.enum(["stopped", "starting", "running", "degraded", "failed"]),
+    running: z.boolean(),
+    detail: z.string().nullable().optional(),
+    inFlight: z.number().int().nonnegative(),
+    toolCount: z.number().int().nonnegative(),
+    protocolVersion: z.string().nullable().optional(),
+    startedAtMillis: z.number().int().nonnegative().nullable().optional(),
+  })
+  .strict();
+
 export const settingsV2SnapshotSchema = z
   .object({
     toolPluginDirectory: z.string().optional(),
@@ -730,6 +743,7 @@ export const settingsV2SnapshotSchema = z
     schemaVersion: z.literal(2),
     settings: settingsConfigurationV2Schema,
     providerHealth: z.array(providerHealthSnapshotV2Schema),
+    mcpRuntime: z.array(mcpServerRuntimeStatusSchema).optional(),
   })
   .strict();
 
@@ -866,11 +880,24 @@ export function parseSettingsV2Snapshot(raw: unknown): SettingsV2SnapshotLoad {
     throw new Error("settings snapshot has no valid version");
   }
 
+  const recoveredMcpRuntime = (() => {
+    const value = envelope.mcpRuntime;
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) return [];
+    return value.flatMap((item) => {
+      const parsed = mcpServerRuntimeStatusSchema.safeParse(item);
+      return parsed.success ? [parsed.data] : [];
+    });
+  })();
+
   const snapshot: SettingsV2SnapshotLoad = {
     version,
     schemaVersion: 2,
     settings: settings.data,
     providerHealth: recoveredHealth as SettingsV2Snapshot["providerHealth"],
+    ...(recoveredMcpRuntime === undefined
+      ? {}
+      : { mcpRuntime: recoveredMcpRuntime as SettingsV2Snapshot["mcpRuntime"] }),
     ...(recoveredPlugins === undefined
       ? {}
       : { toolPlugins: recoveredPlugins as SettingsV2Snapshot["toolPlugins"] }),
@@ -950,6 +977,9 @@ export type TelegramConfiguration = z.infer<
 >;
 export type ProviderHealthSnapshotV2 = z.infer<
   typeof providerHealthSnapshotV2Schema
+>;
+export type McpServerRuntimeStatus = z.infer<
+  typeof mcpServerRuntimeStatusSchema
 >;
 export type SettingsV2Snapshot = z.infer<typeof settingsV2SnapshotSchema>;
 

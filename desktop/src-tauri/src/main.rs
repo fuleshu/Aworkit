@@ -17,7 +17,7 @@ use aworkit_desktop::runtime::{
     ComfyUiStartResultV2, CommittedChatEventPort, CoreEventEnvelope, CredentialDeleteInputV2,
     CredentialStoreInputV2, DesktopRuntime, ExtensionConfigurationV2, ExtensionRegisterInputV2,
     ExternalAgentProbeRequestV2, ExternalAgentProbeResultV2, McpProbeRequestV2, McpProbeResultV2,
-    ModelDiscoveryRequestV2, ModelDiscoveryResultV2, PathActionOutcomeV1, PathActionRequestV1,
+    McpServerRuntimeStatusV2, ModelDiscoveryRequestV2, ModelDiscoveryResultV2, PathActionOutcomeV1, PathActionRequestV1,
     ProjectProbeRequestV2, ProjectProbeResultV2, ProviderProbeRequestV2, ProviderProbeResultV2,
     ProviderTestInput, ProviderTestResult, SettingsCommitInput, SettingsSnapshot,
     SettingsV2CommitInput, SettingsV2Snapshot, TelegramBotHealth, TelegramVerifyInput,
@@ -642,6 +642,67 @@ async fn settings_v2_probe_mcp(
     .map_err(|error| format!("MCP-probe worker failed: {error}"))?
 }
 
+/// Live task state of every configured MCP server.
+#[tauri::command]
+async fn settings_v2_mcp_status(
+    runtime: tauri::State<'_, SharedRuntime>,
+) -> Result<Vec<McpServerRuntimeStatusV2>, String> {
+    runtime_worker(
+        Arc::clone(runtime.inner()),
+        "MCP status",
+        |runtime| Ok(runtime.mcp_runtime_statuses()),
+    )
+    .await
+}
+
+/// Restarts one MCP server from current Settings.
+#[tauri::command]
+async fn settings_v2_mcp_restart(
+    runtime: tauri::State<'_, SharedRuntime>,
+    server_id: String,
+) -> Result<Vec<McpServerRuntimeStatusV2>, String> {
+    runtime_worker(
+        Arc::clone(runtime.inner()),
+        "MCP restart",
+        move |runtime| {
+            runtime.mcp_server_restart(&server_id)?;
+            Ok(runtime.mcp_runtime_statuses())
+        },
+    )
+    .await
+}
+
+/// Ends one MCP server task.
+#[tauri::command]
+async fn settings_v2_mcp_stop(
+    runtime: tauri::State<'_, SharedRuntime>,
+    server_id: String,
+) -> Result<Vec<McpServerRuntimeStatusV2>, String> {
+    runtime_worker(
+        Arc::clone(runtime.inner()),
+        "MCP stop",
+        move |runtime| {
+            runtime.mcp_server_stop(&server_id)?;
+            Ok(runtime.mcp_runtime_statuses())
+        },
+    )
+    .await
+}
+
+/// Reloads the active Chat's MCP tools from current Settings and workflow.
+#[tauri::command]
+async fn chat_reload_tools(
+    runtime: tauri::State<'_, SharedRuntime>,
+    chat_id: String,
+) -> Result<String, String> {
+    runtime_worker(
+        Arc::clone(runtime.inner()),
+        "Chat tool reload",
+        move |runtime| runtime.reload_chat_tools(&chat_id),
+    )
+    .await
+}
+
 /// Acts on one file path a conversation showed, after an explicit user choice.
 #[tauri::command]
 async fn chat_path_action(
@@ -1209,6 +1270,10 @@ fn main() {
                 settings_v2_comfyui_inspect,
                 settings_v2_comfyui_autocreate,
                 settings_v2_probe_mcp,
+                settings_v2_mcp_status,
+                settings_v2_mcp_restart,
+                settings_v2_mcp_stop,
+                chat_reload_tools,
                 settings_v2_probe_external_agent,
                 chat_path_action,
                 settings_v2_probe_project,

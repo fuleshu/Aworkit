@@ -51,14 +51,19 @@ impl DesktopRuntime {
         } else {
             // The frozen snapshot was validated when the Chat froze it, and it
             // is the Chat's own committed evidence, so a later pass runs it.
-            // This is checked for a *usable* document, not as an upgrade gate.
+            // The pre-expansion selection source keeps `mcp:<server>` selectors
+            // so enabling a server later can resolve it in this same Chat.
+            let frozen_document = context
+                .workflow_source_snapshot
+                .clone()
+                .unwrap_or_else(|| context.workflow_snapshot.clone());
             let mut fallback = WorkflowSnapshot {
                 version: context.workflow_version,
-                document: context.workflow_snapshot.clone(),
+                document: frozen_document,
                 editable: true,
                 execution_verdict: None,
             };
-            if let Err(error) = validate_executable_snapshot(&context.workflow_snapshot) {
+            if let Err(error) = validate_executable_snapshot(&fallback.document) {
                 return Err(format!(
                     "frozen workflow '{}' is no longer executable: {error}",
                     context.workflow_id
@@ -91,6 +96,10 @@ impl DesktopRuntime {
                         context.workflow_id
                     )
                 })?;
+        super::super::workflow_capabilities::include_enabled_mcp_tools(
+            &mut workflow.document,
+            self.documents.settings(),
+        )?;
         // A saved workflow edited after the Resident existed can acquire an
         // approval node. Refuse the pass before it runs: no model can act on a
         // document the Resident may never execute, so this is a configuration
@@ -101,9 +110,13 @@ impl DesktopRuntime {
                 &workflow.document,
             )?;
         }
+        let mcp_definitions =
+            super::preview_mcp_definitions(&workflow.document, self.documents.settings())
+                .unwrap_or_default();
         let (tools, warnings) = freeze_current_tools(
             &workflow.document,
             self.documents.settings(),
+            &mcp_definitions,
             &context.tools,
             resident,
         );
@@ -175,6 +188,7 @@ impl DesktopRuntime {
 pub(super) fn freeze_current_tools(
     workflow: &Value,
     settings: &SettingsConfigurationV2,
+    mcp_definitions: &BTreeMap<String, DiscoveredMcpDefinition>,
     frozen: &[FrozenToolBindingV1],
     resident: bool,
 ) -> (Vec<FrozenToolBindingV1>, Vec<String>) {
@@ -194,6 +208,18 @@ pub(super) fn freeze_current_tools(
         if !seen.insert(tool_id.clone()) {
             continue;
         }
+        // MCP connections and their interfaces are current Settings state, not
+        // frozen per-Chat authority: a server, function, schema, instruction or
+        // approval change reaches this same Chat on its next pass. A tool that
+        // was never part of the Chat at start therefore becomes usable here
+        // immediately after it is enabled in Settings.
+        if tool_id.starts_with(MCP_CAPABILITY_PREFIX) {
+            match freeze_mcp_tool_binding(&tool_id, settings, mcp_definitions) {
+                Ok(tool) => tools.push(tool),
+                Err(error) => warnings.push(error),
+            }
+            continue;
+        }
         if let Some(binding) = frozen.iter().find(|tool| tool.tool_id == tool_id) {
             if crate::runtime::history::frozen_tool_binding_is_executable(binding) {
                 tools.push(binding.clone());
@@ -205,12 +231,6 @@ pub(super) fn freeze_current_tools(
                     "tool '{tool_id}' was frozen by this Chat in a shape this build cannot execute; the pass continues without it"
                 ));
             }
-            continue;
-        }
-        if tool_id.starts_with(MCP_CAPABILITY_PREFIX) {
-            warnings.push(format!(
-                "workflow binds MCP tool '{tool_id}', which this Chat never connected; start a New Chat to use it"
-            ));
             continue;
         }
         match super::freeze_builtin_tool(&tool_id, settings) {

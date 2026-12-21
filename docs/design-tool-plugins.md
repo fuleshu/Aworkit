@@ -37,13 +37,14 @@ reference plugin is the FFmpeg bridge under `desktop/tool-plugins/ffmpeg`,
 a real MCP server that exposes bounded FFmpeg operations as typed tools.
 
 The registry exposes the same tool identity/description/instructions contract
-for native and MCP tools. Agent nodes show one checkbox per MCP server. A saved
+for native and MCP tools. Agent nodes show one checkbox per MCP server, and an
+enabled server's enabled functions are also resolved dynamically for every
+Agent on each pass, so enabling or editing a server reaches an already running
+Chat without editing its frozen workflow or starting a New Chat. A saved
 `mcp:<server>` selection resolves to all enabled functions from the saved catalog
-at first input; the frozen workflow contains exact `mcp://<server>/<tool>` bindings.
-Later catalog edits affect only new Chats. Individual function bindings in older
-workflows remain unchanged until the user selects the whole server. Tool nodes
-still select one function because they execute one invocation. Unavailable
-references remain visible and fail explicitly instead of being dropped.
+and is de-duplicated against that live set. Tool nodes still select one function
+because they execute one invocation. Unavailable references remain visible and
+fail explicitly instead of being dropped.
 
 ## Settings
 
@@ -55,13 +56,27 @@ discovered tools, editable tool instructions, and per-tool enablement. A
 discovery refresh preserves user overrides while updating server descriptions
 and schemas. Secrets continue through the existing credential-reference path.
 
-Each Chat retains its own MCP transport and catalog snapshot. New Chats pick up
-saved transport changes immediately. Reopening a Chat reconnects its saved
-endpoint and credential references, checks the plugin binding and tool schemas,
-and preserves its prompts and approval choices. Pending tool approval can also
-resume after restart. A changed schema requires a New Chat; old Chats created
-before connection snapshots were introduced cannot reconstruct a missing MCP
-session from unrelated current Settings.
+MCP connections are live Settings state, not frozen per Chat. Every pass and
+every Settings, credential or plugin change resolves the current configuration:
+a changed command, endpoint, credential, function catalog, instruction or
+approval choice reaches every Chat immediately. Unchanged running servers keep
+their session; a changed server is restarted, a removed or disabled server is
+stopped, and a server enabled after a Chat started becomes usable in that same
+Chat on its next pass (or immediately through the Chat's Reload tools action).
+Settings shows each server's live task state with Restart and End task controls.
+Pending tool approval can also resume after restart; a changed schema is adopted
+on the next call instead of locking the Chat out.
+
+MCP image blocks are binary attachments, not transcript text. When a call
+settles, each `image` block (or embedded image resource) is decoded once into
+the profile image store and replaced in the durable result by its attachment
+handle (id, name, MIME type and byte size); base64 never enters the semantic
+transcript, the tool-output size bound or context accounting. The vision
+request gets the stored attachment through the existing image pipeline, which
+automatically prepares a reduced dispatch copy for oversized originals. An
+image that cannot be stored (oversized, corrupt or unsupported) becomes an
+explicit `image omitted: ...` placeholder while the surrounding tool result
+stays intact instead of being truncated.
 
 ## Prompt composition
 

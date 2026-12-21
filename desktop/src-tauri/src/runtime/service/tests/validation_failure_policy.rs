@@ -225,6 +225,7 @@ fn a_stored_binding_shape_mismatch_degrades_to_a_notice() {
     let (tools, warnings) = super::super::current_configuration::freeze_current_tools(
         &workflow,
         &settings,
+        &std::collections::BTreeMap::new(),
         &[binding],
         false,
     );

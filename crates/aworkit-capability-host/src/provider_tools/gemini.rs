@@ -333,7 +333,7 @@ pub(crate) fn gemini_tool_request(
             json!({
                 "name":tool.name,
                 "description":tool.description,
-                "parametersJsonSchema":tool.input_schema,
+                "parametersJsonSchema":super::provider_tool_schema(&tool.input_schema),
             })
         })
         .collect::<Vec<_>>();

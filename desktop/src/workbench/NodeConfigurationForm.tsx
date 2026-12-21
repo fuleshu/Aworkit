@@ -742,7 +742,7 @@ function ToolMultiField({
           </span>
         </label>
       ))}
-      {options.mcpConfigurations.length > 0 && <small className="config-help">Each server includes all functions enabled in Settings → MCP. Changes apply to new Chats.</small>}
+      {options.mcpConfigurations.length > 0 && <small className="config-help">Enabled MCP servers are offered to every Agent dynamically. Changes apply to this Chat on its next pass or Reload tools.</small>}
     </fieldset>
   );
 }

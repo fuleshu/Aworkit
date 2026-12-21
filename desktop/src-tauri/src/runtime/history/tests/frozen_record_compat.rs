@@ -84,6 +84,7 @@ fn fixture_context() -> FrozenChatExecutionContextV1 {
         workflow_version: 1,
         workflow_snapshot_hash: canonical_hash(&workflow_snapshot).unwrap(),
         workflow_snapshot,
+        workflow_source_snapshot: None,
         legacy_agent_maximum_turns: None,
         legacy_maximum_tool_calls: None,
         run_deadline_millis: 60_000,

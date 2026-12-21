@@ -208,6 +208,60 @@ pub(super) fn freeze_graph_bindings(
     })
 }
 
+/// Freezes one MCP function binding from the current Settings document and the
+/// discovered/saved interface catalog. Later passes call this for every MCP
+/// function in the current workflow, so a server, tool, instruction, schema or
+/// approval setting changed in Settings reaches the same Chat on its next pass.
+pub(super) fn freeze_mcp_tool_binding(
+    tool_id: &str,
+    settings: &SettingsConfigurationV2,
+    mcp_definitions: &BTreeMap<String, DiscoveredMcpDefinition>,
+) -> Result<FrozenToolBindingV1, String> {
+    let (server_id, tool) = split_mcp_capability(tool_id)?;
+    let configured_server = settings
+        .mcp_servers
+        .iter()
+        .find(|server| server.id == server_id)
+        .ok_or_else(|| format!("MCP server '{server_id}' is missing from Settings → MCP"))?;
+    if !configured_server.enabled {
+        return Err(format!(
+            "MCP server '{}' is disabled in Settings → MCP",
+            configured_server.name
+        ));
+    }
+    let saved_tool = configured_server
+        .tools
+        .iter()
+        .find(|entry| entry.name == tool)
+        .ok_or_else(|| format!("MCP tool '{tool_id}' is missing from Settings → MCP"))?;
+    if !saved_tool.enabled {
+        return Err(format!("MCP tool '{tool_id}' is disabled in Settings"));
+    }
+    let Some(discovered) = mcp_definitions.get(tool_id) else {
+        return Err(format!(
+            "MCP tool '{tool_id}' could not be prepared from Settings → MCP; the pass continues without it"
+        ));
+    };
+    let definition = discovered.definition.clone();
+    let snapshot = BuiltInToolConfigurationV2 {
+        options: saved_tool.options.clone(),
+        id: tool_id.to_owned(),
+        name: mcp_provider_name(server_id, &configured_server.name, tool),
+        enabled: true,
+        requires_project: false,
+        credential_bindings: Vec::new(),
+        configuration: discovered.configuration(server_id, tool)?,
+    };
+    let tool_hash = canonical_hash(&snapshot)?;
+    Ok(FrozenToolBindingV1 {
+        tool_id: tool_id.to_owned(),
+        tool_hash,
+        tool_snapshot: snapshot,
+        credentials: Vec::new(),
+        definition: Some(definition),
+    })
+}
+
 /// Explains why a ComfyUI workflow tool id produced no binding.
 ///
 /// Settings is the single enable decision and a Chat freezes its tools at the

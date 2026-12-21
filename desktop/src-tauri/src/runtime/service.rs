@@ -8,7 +8,7 @@ mod mcp_selection;
 mod recovery;
 mod steering;
 mod workflow_tools;
-use workflow_tools::freeze_graph_bindings;
+use workflow_tools::{freeze_graph_bindings, freeze_mcp_tool_binding};
 mod snapshot_page;
 pub use snapshot_page::ChatFeedReader;
 mod comfyui;
@@ -51,7 +51,7 @@ use super::{
     dto::{
         CredentialDeleteInputV2, CredentialMutationOperationV2, CredentialMutationOutcomeV2,
         CredentialStoreInputV2, DiscoveredModelV2, ExtensionRegisterInputV2, McpProbeRequestV2,
-        McpProbeResultV2, ModelDiscoveryRequestV2, ModelDiscoveryResultV2,
+        McpProbeResultV2, McpServerRuntimeStatusV2, ModelDiscoveryRequestV2, ModelDiscoveryResultV2,
         ProviderHealthSnapshotV2, ProviderProbeRequestV2, ProviderProbeResultV2, ProviderTestInput,
         ProviderTestResult, RuntimeSnapshot, SettingsCommitInput, SettingsSnapshot,
         SettingsV2CommitInput, SettingsV2Snapshot, UiCommandInput, UiCommandReceipt,
@@ -202,13 +202,29 @@ trait WorkflowPipelinePort: Send + Sync {
         _run_id: &StableId,
         _servers: &mut [McpRunServerPreparationV1],
     ) -> Result<(Vec<McpCapabilitySnapshotV1>, Vec<String>), String> {
-        Err("MCP session preparation is not available from this pipeline".into())
+        Ok((Vec::new(), Vec::new()))
     }
 
     /// Reconnects a degraded MCP session for one server across every live Run.
     /// Pipelines that own no MCP sessions report zero.
     fn reconnect_mcp_sessions(&self, _server_id: &StableId) -> Result<usize, String> {
         Ok(0)
+    }
+
+    fn mcp_server_sync_keys(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+
+    fn restart_mcp_server(&self, _server_id: &StableId) -> Result<(), String> {
+        Err("MCP server restart is not available from this pipeline".into())
+    }
+
+    fn stop_mcp_server(&self, _server_id: &StableId) -> Result<(), String> {
+        Err("MCP server stop is not available from this pipeline".into())
+    }
+
+    fn mcp_server_statuses(&self) -> Vec<super::mcp_tools::McpServerRuntimeStatusV1> {
+        Vec::new()
     }
 }
 
@@ -312,6 +328,22 @@ impl WorkflowPipelinePort for WorkflowExecutionPipeline {
 
     fn reconnect_mcp_sessions(&self, server_id: &StableId) -> Result<usize, String> {
         WorkflowExecutionPipeline::reconnect_mcp_sessions(self, server_id)
+    }
+
+    fn mcp_server_sync_keys(&self) -> BTreeMap<String, String> {
+        WorkflowExecutionPipeline::mcp_server_sync_keys(self)
+    }
+
+    fn restart_mcp_server(&self, server_id: &StableId) -> Result<(), String> {
+        WorkflowExecutionPipeline::restart_mcp_server(self, server_id)
+    }
+
+    fn stop_mcp_server(&self, server_id: &StableId) -> Result<(), String> {
+        WorkflowExecutionPipeline::stop_mcp_server(self, server_id)
+    }
+
+    fn mcp_server_statuses(&self) -> Vec<super::mcp_tools::McpServerRuntimeStatusV1> {
+        WorkflowExecutionPipeline::mcp_server_statuses(self)
     }
 }
 
@@ -513,6 +545,7 @@ impl DesktopRuntime {
             .collect::<Vec<_>>();
         warnings.extend(runtime.reconcile_pending_credential_operations());
         runtime.project_credential_warnings(&warnings);
+        let _ = runtime.sync_mcp_after_settings_change();
         Ok(runtime)
     }
 
@@ -684,6 +717,11 @@ impl DesktopRuntime {
                 "Fix the MCP selection in Settings → MCP, or remove the tool from the node.",
             )
         })?;
+        super::workflow_capabilities::include_enabled_mcp_tools(
+            &mut workflow.document,
+            self.documents.settings(),
+        )
+        .map_err(WorkflowStartRefusal::from_settings_rule)?;
         let mut resolved: Option<ResolvedWorkflowModel> = None;
         for tier_id in graph_model_tier_ids(&workflow.document) {
             let candidate = resolve_workflow_model(self.documents.settings(), &tier_id)
@@ -1424,7 +1462,12 @@ impl DesktopRuntime {
         };
         let (mut requested_tools, binding_warnings) = request_tool_bindings(pass_tools);
         let mut pass_warnings = binding_warnings;
-        let mcp = self.restore_frozen_mcp(context)?;
+        let requested_mcp_ids = requested_tools
+            .iter()
+            .filter(|tool| tool.capability_id.starts_with(MCP_CAPABILITY_PREFIX))
+            .map(|tool| tool.capability_id.clone())
+            .collect::<Vec<_>>();
+        let mcp = self.resolve_pass_mcp(context, &requested_mcp_ids)?;
         // Every MCP capability the Chat holds stays offered, whether or not its
         // server is running right now. A closed server is a transient transport
         // state, not a revoked capability: the tool keeps the frozen interface,
@@ -1831,10 +1874,10 @@ impl DesktopRuntime {
         }
         if approved {
             // A persisted approval may be resolved in a new app generation.
-            // Install only this Chat's frozen MCP transports before accepting
-            // work; no server is contacted here, so an approval never waits on
-            // one.
-            self.restore_frozen_mcp(&frozen.context)?;
+            // Synchronize the shared MCP runtime with current Settings before
+            // accepting work; no server is contacted here, so an approval never
+            // waits on one.
+            let _ = self.reconcile_mcp_runtime(&frozen.context.identity.run_id)?;
         }
         self.history.stage_effect_command(PendingChatCommandV1 {
             schema_version: 1,
@@ -1922,12 +1965,12 @@ impl DesktopRuntime {
             )?;
         }
         // A question answered in a new application generation resumes the pass
-        // in a process that never installed this Chat's frozen MCP transports —
+        // in a process that never installed this Chat's MCP transports —
         // exactly the case complete_approval already handles. The resumed pass
-        // can call any tool, so install them before accepting work; no server is
-        // contacted here, so answering a question never waits on one. A Chat
-        // without frozen MCP connections is untouched.
-        self.restore_frozen_mcp(&frozen.context)?;
+        // can call any tool, so synchronize them from current Settings before
+        // accepting work; no server is contacted here, so answering a question
+        // never waits on one.
+        let _ = self.reconcile_mcp_runtime(&frozen.context.identity.run_id)?;
         self.history.stage_effect_command(PendingChatCommandV1 {
             schema_version: 1,
             frozen_context_hash: frozen.context_hash.clone(),
@@ -2248,8 +2291,13 @@ impl DesktopRuntime {
             &self.documents.settings().projects,
             selected_project_id,
         )?;
+        let workflow_source_snapshot = workflow.document.clone();
         workflow.document =
             mcp_selection::expand_server_selections(&workflow.document, self.documents.settings())?;
+        super::workflow_capabilities::include_enabled_mcp_tools(
+            &mut workflow.document,
+            self.documents.settings(),
+        )?;
         let (mcp_definitions, mcp_manifests) =
             self.discover_workflow_mcp(&mut workflow.document, &identity.run_id);
         // v1 model resolution: every referenced tier must resolve to the same
@@ -2361,6 +2409,7 @@ impl DesktopRuntime {
             workflow_version: workflow.version,
             workflow_snapshot_hash: canonical_hash(&workflow.document)?,
             workflow_snapshot: workflow.document,
+            workflow_source_snapshot: Some(workflow_source_snapshot),
             legacy_agent_maximum_turns: None,
             legacy_maximum_tool_calls: None,
             run_deadline_millis: agent.run_deadline_millis,
@@ -2749,6 +2798,116 @@ impl DesktopRuntime {
             schema_version: SETTINGS_SCHEMA_VERSION_V2,
             settings: self.documents.settings().clone(),
             provider_health,
+            mcp_runtime: self.mcp_runtime_statuses(),
+        }
+    }
+
+    /// Live task state for every configured MCP server, in Settings order.
+    /// Servers disabled in Settings or not yet prepared report stopped.
+    #[must_use]
+    pub fn mcp_runtime_statuses(&self) -> Vec<McpServerRuntimeStatusV2> {
+        let runtime = self.pipeline.mcp_server_statuses();
+        let by_id = runtime
+            .into_iter()
+            .map(|status| (status.server_id.clone(), status))
+            .collect::<BTreeMap<_, _>>();
+        self.documents
+            .settings()
+            .mcp_servers
+            .iter()
+            .map(|server| {
+                if !server.enabled {
+                    return McpServerRuntimeStatusV2 {
+                        server_id: server.id.clone(),
+                        state: "stopped".into(),
+                        running: false,
+                        detail: Some("Disabled in Settings".into()),
+                        in_flight: 0,
+                        tool_count: server.tools.iter().filter(|tool| tool.enabled).count() as u32,
+                        protocol_version: None,
+                        started_at_millis: None,
+                    };
+                }
+                match by_id.get(&server.id) {
+                    Some(status) => McpServerRuntimeStatusV2 {
+                        server_id: server.id.clone(),
+                        state: status.state.into(),
+                        running: status.running,
+                        detail: status.detail.clone(),
+                        in_flight: u32::try_from(status.in_flight).unwrap_or(u32::MAX),
+                        tool_count: u32::try_from(status.tool_count).unwrap_or(u32::MAX),
+                        protocol_version: status
+                            .protocol_version
+                            .and_then(super::mcp::protocol_label)
+                            .map(str::to_owned),
+                        started_at_millis: status.started_at_millis,
+                    },
+                    None => McpServerRuntimeStatusV2 {
+                        server_id: server.id.clone(),
+                        state: "stopped".into(),
+                        running: false,
+                        detail: None,
+                        in_flight: 0,
+                        tool_count: server.tools.iter().filter(|tool| tool.enabled).count() as u32,
+                        protocol_version: None,
+                        started_at_millis: None,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Restarts one configured MCP server from current Settings.
+    pub fn mcp_server_restart(&mut self, server_id: &str) -> Result<(), String> {
+        let parsed = StableId::parse(server_id.to_owned())
+            .map_err(|_| format!("MCP server id '{server_id}' is invalid"))?;
+        if !self
+            .documents
+            .settings()
+            .mcp_servers
+            .iter()
+            .any(|server| server.id == server_id && server.enabled)
+        {
+            return Err(format!("MCP server '{server_id}' is not configured or enabled"));
+        }
+        // Ensure the runtime has the server's current binding, then restart it.
+        let warning = self.sync_mcp_after_settings_change();
+        if let Some(warning) = warning {
+            return Err(warning);
+        }
+        self.pipeline.restart_mcp_server(&parsed)
+    }
+
+    /// Ends one MCP server task, releasing its process.
+    pub fn mcp_server_stop(&mut self, server_id: &str) -> Result<(), String> {
+        let parsed = StableId::parse(server_id.to_owned())
+            .map_err(|_| format!("MCP server id '{server_id}' is invalid"))?;
+        self.pipeline.stop_mcp_server(&parsed)
+    }
+
+    /// Explicitly refreshes the Chat's MCP tools from current Settings and
+    /// workflow without starting a new Chat. The next pass already resolves
+    /// current configuration; this makes the action immediate and visible.
+    pub fn reload_chat_tools(&mut self, chat_id: &str) -> Result<String, String> {
+        let history = self.history.for_chat(chat_id)?;
+        let run_id = history
+            .current_frozen_context()?
+            .map(|record| record.context.identity.run_id.clone())
+            .or_else(|| {
+                history
+                    .identity(chat_id)
+                    .ok()
+                    .map(|identity| identity.run_id)
+            });
+        let run_id = run_id.ok_or_else(|| "the Chat has no identity".to_owned())?;
+        let warnings = self.reconcile_mcp_runtime(&run_id)?;
+        if warnings.is_empty() {
+            Ok("Tools reloaded from current Settings and workflow. They apply to the next message.".into())
+        } else {
+            Ok(format!(
+                "Tools reloaded with notices: {}",
+                warnings.join(" ")
+            ))
         }
     }
 
@@ -3038,7 +3197,8 @@ impl DesktopRuntime {
             None
         };
         let cleanup_warning = self.reconcile_credential_operation();
-        let receipt_warning = [retention_warning, cleanup_warning, provider_health_warning]
+        let mcp_warning = self.sync_mcp_after_settings_change();
+        let receipt_warning = [retention_warning, cleanup_warning, provider_health_warning, mcp_warning]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -3129,11 +3289,17 @@ impl DesktopRuntime {
             .documents
             .save_settings(input.expected_version, settings)?;
         let provider_health_warning = self.reconcile_provider_health();
+        let mcp_warning = self.sync_mcp_after_settings_change();
+        let receipt_warning = [provider_health_warning, mcp_warning]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
         let receipt = UiCommandReceipt {
             command_id: input.command_id.clone(),
             accepted: true,
             current_version: next_version,
-            reason: provider_health_warning,
+            reason: (!receipt_warning.is_empty()).then_some(receipt_warning),
             credential_mutation: None,
         };
         self.processed.insert(
@@ -3245,7 +3411,8 @@ impl DesktopRuntime {
             Some(_) => None,
         };
         let cleanup_warning = self.reconcile_credential_operation();
-        let receipt_warning = [retention_warning, cleanup_warning, provider_health_warning]
+        let mcp_warning = self.sync_mcp_after_settings_change();
+        let receipt_warning = [retention_warning, cleanup_warning, provider_health_warning, mcp_warning]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -3339,7 +3506,8 @@ impl DesktopRuntime {
             .fail_if(CredentialCrashPointV1::AfterDeleteMetadataBeforeStoreDelete)?;
         let provider_health_warning = self.reconcile_provider_health();
         let cleanup_warning = self.reconcile_credential_operation();
-        let receipt_warning = [cleanup_warning, provider_health_warning]
+        let mcp_warning = self.sync_mcp_after_settings_change();
+        let receipt_warning = [cleanup_warning, provider_health_warning, mcp_warning]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -3662,6 +3830,7 @@ impl DesktopRuntime {
         if settings.mcp_servers.len() != before {
             let version = self.settings_snapshot().version;
             self.documents.save_settings(version, settings)?;
+            let _ = self.sync_mcp_after_settings_change();
         }
         Ok(self.settings_v2_snapshot())
     }
