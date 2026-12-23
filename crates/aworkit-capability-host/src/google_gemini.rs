@@ -265,6 +265,7 @@ impl GoogleGeminiProvider {
             .content
             .parts
             .into_iter()
+            .filter(|part| part.thought != Some(true))
             .filter_map(|part| part.text)
             .collect::<String>();
         if text.trim().is_empty() {
@@ -509,6 +510,9 @@ struct GeminiContent {
 struct GeminiPart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    /// Output-only marker on a thinking model's thought-summary part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thought: Option<bool>,
     #[serde(
         default,
         rename = "inlineData",
@@ -576,6 +580,7 @@ fn normalize_messages(
         role: None,
         parts: vec![GeminiPart {
             text: Some(system.join("\n\n")),
+            thought: None,
             inline_data: None,
         }],
     });

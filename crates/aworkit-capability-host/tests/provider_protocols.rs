@@ -324,7 +324,7 @@ fn openai_anthropic_and_gemini_discover_and_complete_with_exact_usage() {
         response(
             200,
             json!({
-                "candidates":[{"content":{"role":"model","parts":[{"text":"hello gemini"}]}}],
+                "candidates":[{"content":{"role":"model","parts":[{"text":"hello gemini","thoughtSignature":"sig"},{"text":"internal thought","thought":true}]}}],
                 "usageMetadata":{
                     "promptTokenCount":12,
                     "candidatesTokenCount":5,

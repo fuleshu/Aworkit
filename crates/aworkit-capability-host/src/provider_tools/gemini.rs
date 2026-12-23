@@ -396,12 +396,20 @@ pub(crate) fn normalize_gemini_tool_response(
     let mut call_count = 0_usize;
     for part in parts {
         let part = part.as_object().ok_or_else(invalid_response)?;
+        // Gemini 3 and later attach an opaque `thoughtSignature` to answer and
+        // function-call parts, and may return thoughts as their own parts. A
+        // thought part is never assistant output, and a signature-only part
+        // carries nothing to render.
+        match part.get("thought") {
+            None | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => continue,
+            Some(_) => return Err(invalid_response()),
+        }
         match (part.get("text"), part.get("functionCall")) {
-            (Some(Value::String(text)), None) if !text.is_empty() => {
-                if part.contains_key("thoughtSignature") {
-                    return Err(invalid_response());
+            (Some(Value::String(text)), None) => {
+                if !text.is_empty() {
+                    events.push(ModelToolEventV1::AssistantOutput { text: text.clone() });
                 }
-                events.push(ModelToolEventV1::AssistantOutput { text: text.clone() });
             }
             (None, Some(Value::Object(function))) => {
                 let provider_call_id = function
@@ -438,6 +446,7 @@ pub(crate) fn normalize_gemini_tool_response(
                 call_count = call_count.saturating_add(1);
                 events.push(ModelToolEventV1::ToolCall { call });
             }
+            (None, None) if part.contains_key("thoughtSignature") => {}
             _ => return Err(invalid_response()),
         }
     }

@@ -237,6 +237,44 @@ fn gemini_rejects_malformed_function_arguments_without_partial_events() {
 }
 
 #[test]
+fn gemini_accepts_thought_signatures_on_text_and_skips_thought_parts() {
+    let (origin, server) = start_fixture(1, |_index, _request| {
+        FixtureResponse::json(json!({
+            "candidates":[{
+                "finishReason":"STOP",
+                "content":{"role":"model","parts":[
+                    {"text":"Thinking about the reply.","thought":true},
+                    {"text":"Hello there.","thoughtSignature":"opaque-text-signature"},
+                    {"text":"","thoughtSignature":"opaque-empty-signature"}
+                ]}
+            }],
+            "usageMetadata":{
+                "promptTokenCount":5,
+                "candidatesTokenCount":3,
+                "thoughtsTokenCount":7,
+                "totalTokenCount":15
+            }
+        }))
+    });
+    let provider = provider(&origin);
+    let events = execute(&provider, &request(Vec::new())).expect("signed Gemini text turn");
+    assert_eq!(
+        events,
+        vec![
+            ModelToolEventV1::AssistantOutput {
+                text: "Hello there.".to_owned()
+            },
+            ModelToolEventV1::Usage {
+                input_tokens: 5,
+                output_tokens: 10,
+                cache: Default::default(),
+            }
+        ]
+    );
+    server.join().expect("Gemini signed text fixture");
+}
+
+#[test]
 fn gemini_tool_turn_sends_reasoning_controls_as_thinking_config() {
     let (origin, server) = start_fixture(1, |_index, request| {
         let body: Value = serde_json::from_slice(&request.body).expect("Gemini request JSON");
