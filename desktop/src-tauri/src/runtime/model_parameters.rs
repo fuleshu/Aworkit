@@ -153,6 +153,138 @@ pub(super) fn reconcile(
     warnings
 }
 
+/// One tier's resolved provider/model together with its mutable model-level
+/// parameters for a pass.
+pub(super) struct RouteParametersV1 {
+    pub provider: ProviderConfigurationV2,
+    pub model: ModelConfigurationV2,
+    pub parameters: BTreeMap<String, Value>,
+}
+
+/// Applies the same adapter-control reconciliation independently to every model
+/// route in a graph. A node's controls are judged against the model that node's
+/// tier resolves to, not against one global binding, so mixed-tier workflows
+/// keep controls each provider can honour and drop only the ones it cannot.
+pub(super) fn reconcile_multi(
+    document: &mut Value,
+    routes: &mut BTreeMap<String, RouteParametersV1>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut omitted = 0_usize;
+    for route in routes.values_mut() {
+        let consumed = consumed_controls(&route.provider.kind);
+        let unsupported: Vec<String> = route
+            .parameters
+            .keys()
+            .filter(|key| !consumed.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        for key in unsupported {
+            route.parameters.remove(&key);
+            if warnings.len() < MAXIMUM_WARNINGS {
+                warnings.push(format!(
+                    "model '{}' sets '{key}', but the '{}' adapter has no consumer for it; this pass ignores it",
+                    route.model.name, route.provider.kind
+                ));
+            } else {
+                omitted = omitted.saturating_add(1);
+            }
+        }
+    }
+    let Some(nodes) = document.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return warnings;
+    };
+    for node in nodes {
+        if !matches!(
+            node.get("type").and_then(Value::as_str),
+            Some("agent" | "model_call")
+        ) {
+            continue;
+        }
+        let node_id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        let tier_id = node
+            .get("configuration")
+            .and_then(|configuration| configuration.get("modelTierId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let route_key = tier_id
+            .filter(|tier| routes.contains_key(tier))
+            .or_else(|| routes.keys().next().cloned());
+        let Some(route_key) = route_key else {
+            continue;
+        };
+        let route = routes
+            .get(&route_key)
+            .expect("route key was selected from the map");
+        let provider = &route.provider;
+        let model = &route.model;
+        let consumed = consumed_controls(&provider.kind);
+        let advertised = advertised_efforts(model);
+        let Some(configuration) = node.get_mut("configuration").and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let controls: Vec<&str> = ["reasoningEffort", "enableThinking", "preserveThinking"]
+            .into_iter()
+            .filter(|key| {
+                configuration
+                    .get(*key)
+                    .is_some_and(|value| !value.is_null())
+            })
+            .collect();
+        if controls.is_empty() {
+            continue;
+        }
+        let effort = configuration
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut messages = Vec::new();
+        let mut dropped: Vec<&str> = controls
+            .iter()
+            .copied()
+            .filter(|key| !consumed.contains(key))
+            .collect();
+        for key in &dropped {
+            messages.push(format!(
+                "workflow node '{node_id}' sets {key}, but the '{}' adapter has no consumer for it; this pass ignores it",
+                provider.kind
+            ));
+        }
+        if !dropped.contains(&"reasoningEffort")
+            && provider.kind == "openai_compatible"
+            && let Some(effort) = effort.as_deref()
+            && !advertised.is_empty()
+            && !advertised.iter().any(|value| *value == effort)
+        {
+            dropped.push("reasoningEffort");
+            messages.push(format!(
+                "workflow node '{node_id}' selects reasoningEffort '{effort}', but model '{}' advertises only {}; this pass uses the model default",
+                model.name,
+                advertised.join(", ")
+            ));
+        }
+        for key in dropped {
+            configuration.insert(key.to_owned(), Value::Null);
+        }
+        if warnings.len().saturating_add(messages.len()) > MAXIMUM_WARNINGS {
+            omitted = omitted.saturating_add(messages.len());
+        } else {
+            warnings.extend(messages);
+        }
+    }
+    if omitted > 0 {
+        warnings.push(format!(
+            "and {omitted} more node reasoning-control notice(s) omitted from this report"
+        ));
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

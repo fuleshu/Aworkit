@@ -392,6 +392,7 @@ mod tests {
             entry_node_id: "plan".into(),
             topological_order: Vec::new(),
             loops: BTreeMap::new(),
+            model_bindings: BTreeMap::new(),
         };
         assert_eq!(
             next_agents(&graph, "plan")

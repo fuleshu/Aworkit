@@ -78,7 +78,8 @@ use super::{
     model_tool_loop::PROVIDER_TIMEOUT_RECOVERIES_V1,
     pipeline::{
         WorkflowExecutionPipeline, WorkflowExecutionRequestV1, WorkflowExecutionResultV1,
-        WorkflowExecutionStatusV1, WorkflowMessageV1, WorkflowProviderBindingV1,
+        WorkflowExecutionStatusV1, WorkflowMessageV1, WorkflowModelBindingV1,
+        WorkflowProviderBindingV1,
     },
     project_scope::{resolve_project_scope, selectable_projects},
     provider::{ProviderPort, production_provider, provider_supports_tool_calls},
@@ -722,24 +723,8 @@ impl DesktopRuntime {
             self.documents.settings(),
         )
         .map_err(WorkflowStartRefusal::from_settings_rule)?;
-        let mut resolved: Option<ResolvedWorkflowModel> = None;
-        for tier_id in graph_model_tier_ids(&workflow.document) {
-            let candidate = resolve_workflow_model(self.documents.settings(), &tier_id)
-                .map_err(WorkflowStartRefusal::from_settings_rule)?;
-            match &resolved {
-                None => resolved = Some(candidate),
-                Some(previous)
-                    if previous.provider.id == candidate.provider.id
-                        && previous.model.id == candidate.model.id => {}
-                Some(_) => {
-                    return Err(WorkflowStartRefusal::new(
-                        "workflow model tiers resolve to different provider/model bindings"
-                            .to_owned(),
-                        "Bind every model tier this workflow uses to the same provider/model in Settings → Models.",
-                    ));
-                }
-            }
-        }
+        let resolved = resolve_workflow_models(self.documents.settings(), &workflow.document)
+            .map_err(WorkflowStartRefusal::from_settings_rule)?;
         let mcp_definitions =
             preview_mcp_definitions(&workflow.document, self.documents.settings())
                 .map_err(WorkflowStartRefusal::from_settings_rule)?;
@@ -752,21 +737,24 @@ impl DesktopRuntime {
             false,
         )
         .map_err(WorkflowStartRefusal::from_settings_rule)?;
-        let model = resolved.as_ref().ok_or_else(|| {
+        let resolved = resolved.ok_or_else(|| {
             WorkflowStartRefusal::new(
                 "workflow has no model-consuming node".to_owned(),
                 "Add an Agent or Model Call node bound to a model tier before starting a Chat.",
             )
         })?;
-        validate_model_capabilities(
-            &model.provider,
-            &model.model,
-            agent
-                .tools
-                .iter()
-                .any(|tool| super::tool_registry::is_callable(&tool.tool_snapshot.id)),
-        )
-        .map_err(WorkflowStartRefusal::from_settings_rule)?;
+        let has_callable_tool = agent
+            .tools
+            .iter()
+            .any(|tool| super::tool_registry::is_callable(&tool.tool_snapshot.id));
+        for (tier_id, model) in &resolved.by_tier {
+            validate_model_capabilities(
+                &model.provider,
+                &model.model,
+                tier_requires_tools(&workflow.document, tier_id, has_callable_tool),
+            )
+            .map_err(WorkflowStartRefusal::from_settings_rule)?;
+        }
         Ok(())
     }
 
@@ -1346,14 +1334,27 @@ impl DesktopRuntime {
         // it stays the evidence of what the Chat started with — and a tier this
         // build can no longer resolve leaves the pass on the binding the Chat
         // froze with a notice, rather than ending the Chat.
-        let mut pass_model: Option<ResolvedWorkflowModel> = None;
+        let mut resolved_models: Option<ResolvedWorkflowModels> = None;
         let mut pass_model_notice: Option<String> = None;
         if let Some(config) = pass.as_ref() {
-            match self.resolve_pass_model(context, &config.document, &config.tools) {
-                Ok(resolved) => pass_model = Some(resolved),
+            match self.resolve_pass_models(context, &config.document, &config.tools) {
+                Ok(resolved) => resolved_models = Some(resolved),
                 Err(reason) => {
                     pass_model_notice = Some(format!(
-                        "the model tier no longer resolves ({reason}); this pass keeps the provider and model the Chat froze"
+                        "the model tiers no longer resolve ({reason}); this pass keeps the provider and model the Chat froze"
+                    ));
+                }
+            }
+        } else {
+            match self.resolve_pass_models(
+                context,
+                &context.workflow_snapshot,
+                &context.tools,
+            ) {
+                Ok(resolved) => resolved_models = Some(resolved),
+                Err(reason) => {
+                    return Err(format!(
+                        "workflow model tiers could not resolve: {reason}"
                     ));
                 }
             }
@@ -1361,38 +1362,61 @@ impl DesktopRuntime {
         if let (Some(config), Some(notice)) = (pass.as_mut(), pass_model_notice) {
             super::workflow_capabilities::warn(&mut config.document, notice);
         }
-        let acting = match pass_model.as_ref() {
-            Some(resolved) => {
-                let mut acting = ActingModelV1::resolved(resolved);
-                // A key rotation on the same provider endpoint does not re-point
-                // a running Chat: it keeps the credential its frozen record names
-                // until a New Chat, which is what the credential journal's
-                // retention rule expects while this Chat is active. A tier that
-                // moves to a different provider takes that provider's own
-                // credential.
-                if acting.provider.id == context.provider_id
-                    && acting.provider.base_url == context.provider_base_url
-                    && acting.provider.kind == context.provider_kind
-                {
-                    acting.credential = ActingModelV1::frozen(context).credential;
+        let acting = if pass.is_none() {
+            ActingModelV1::frozen(context)
+        } else {
+            match resolved_models.as_ref().map(|models| &models.primary) {
+                Some(resolved) => {
+                    let mut acting = ActingModelV1::resolved(resolved);
+                    // A key rotation on the same provider endpoint does not re-point
+                    // a running Chat: it keeps the credential its frozen record names
+                    // until a New Chat, which is what the credential journal's
+                    // retention rule expects while this Chat is active. A tier that
+                    // moves to a different provider takes that provider's own
+                    // credential.
+                    if acting.provider.id == context.provider_id
+                        && acting.provider.base_url == context.provider_base_url
+                        && acting.provider.kind == context.provider_kind
+                    {
+                        acting.credential = ActingModelV1::frozen(context).credential;
+                    }
+                    acting
                 }
-                acting
+                None => ActingModelV1::frozen(context),
             }
-            None => ActingModelV1::frozen(context),
         };
         if conversation
             .iter()
             .any(|message| !message.images.is_empty())
-            && !acting
+        {
+            let models: Vec<&ResolvedWorkflowModel> = resolved_models
+                .as_ref()
+                .map(|models| models.by_tier.values().collect())
+                .unwrap_or_default();
+            for model in models {
+                if !model
+                    .model
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == "vision")
+                {
+                    return Err(format!(
+                        "Model '{}' is not configured for vision. Enable Vision for the model this Chat's tier resolves to in Settings → Models, then send again.",
+                        model.model.name
+                    ));
+                }
+            }
+            if !acting
                 .model
                 .capabilities
                 .iter()
                 .any(|capability| capability == "vision")
-        {
-            return Err(format!(
-                "Model '{}' is not configured for vision. Enable Vision for the model this Chat's tier resolves to in Settings → Models, then send again.",
-                acting.model.name
-            ));
+            {
+                return Err(format!(
+                    "Model '{}' is not configured for vision. Enable Vision for the model this Chat's tier resolves to in Settings → Models, then send again.",
+                    acting.model.name
+                ));
+            }
         }
         let provider_runtime_limits = acting.provider.runtime_limits()?;
         // Ordinary invocations retain their existing graph input. Oversized
@@ -1422,7 +1446,8 @@ impl DesktopRuntime {
             current_epoch_millis()?,
         );
         execution_request.frozen_context_hash = frozen.context_hash.clone();
-        execution_request.use_current_model_binding = pass_model.is_some();
+        execution_request.use_current_model_binding =
+            pass.is_some() && resolved_models.is_some();
         // The pass carries its own reply to "is a human available?": a Resident
         // is unattended, so its tool loop refuses a call that would suspend for
         // a user and its compaction never splits a pass.
@@ -1490,18 +1515,101 @@ impl DesktopRuntime {
             Some(pass) => pass.document.clone(),
             None => context.workflow_snapshot.clone(),
         };
-        // The acting binding decides which reasoning controls this pass can
-        // honour. Anything it cannot is dropped here, with a warning, rather
-        // than refusing the Chat: the saved workflow and Settings keep the
-        // user's intent, so remapping the tier restores it.
-        let mut model_parameters = acting.model.parameters.clone();
-        let parameter_warnings = super::model_parameters::reconcile(
-            &mut execution_request.workflow_snapshot,
-            &mut model_parameters,
-            &acting.provider,
-            &acting.model,
-        );
-        execution_request.model_parameters = model_parameters;
+        // Each tier's reasoning controls are reconciled against the provider and
+        // model that tier resolves to, so a mixed-provider workflow keeps every
+        // control its adapter can honour and drops only the unsupported ones.
+        let frozen_credential = ActingModelV1::frozen(context).credential;
+        let mut route_parameters = BTreeMap::new();
+        if let Some(models) = resolved_models.as_ref() {
+            for (tier_id, resolved) in &models.by_tier {
+                let limits = resolved.provider.runtime_limits()?;
+                let credential = if resolved.provider.id == context.provider_id
+                    && resolved.provider.base_url == context.provider_base_url
+                    && resolved.provider.kind == context.provider_kind
+                {
+                    frozen_credential.clone()
+                } else {
+                    resolved.credential.clone()
+                };
+                let is_primary = tier_id == &models.primary.tier.id;
+                let model_context = if is_primary {
+                    execution_request.model_context.clone()
+                } else if context.compaction_version.is_some() {
+                    json!({"imageInput":resolved.model.capabilities.iter().any(|c|c == "vision"),"contextWindow":resolved.model.context_window,"maxOutputTokens":resolved.model.max_output_tokens,"policy":resolved.model.compaction.clone().unwrap_or_else(||json!({})),"summaryTarget":context.summary_target})
+                } else {
+                    json!({})
+                };
+                let parameters = if is_primary {
+                    acting.model.parameters.clone()
+                } else {
+                    resolved.model.parameters.clone()
+                };
+                execution_request.model_bindings.insert(
+                    tier_id.clone(),
+                    WorkflowModelBindingV1 {
+                        provider: WorkflowProviderBindingV1 {
+                            kind: resolved.provider.kind.clone(),
+                            base_url: resolved.provider.base_url.clone(),
+                            model: resolved.model.remote_id.clone(),
+                            model_id: Some(resolved.model.id.clone()),
+                            request_timeout_seconds: limits.request_timeout_seconds,
+                            maximum_tool_output_bytes: limits.maximum_tool_output_bytes,
+                            credential,
+                        },
+                        model_parameters: parameters.clone(),
+                        model_context,
+                    },
+                );
+                route_parameters.insert(
+                    tier_id.clone(),
+                    super::model_parameters::RouteParametersV1 {
+                        provider: resolved.provider.clone(),
+                        model: resolved.model.clone(),
+                        parameters,
+                    },
+                );
+            }
+            // Keep the request's primary route identical to the acting binding
+            // so the single-route compatibility path and the route map agree.
+            if let Some(binding) = execution_request
+                .model_bindings
+                .get_mut(&models.primary.tier.id)
+            {
+                binding.provider = execution_request.provider.clone();
+                binding.model_context = execution_request.model_context.clone();
+            }
+        }
+        let parameter_warnings = if route_parameters.is_empty() {
+            let mut model_parameters = acting.model.parameters.clone();
+            let warnings = super::model_parameters::reconcile(
+                &mut execution_request.workflow_snapshot,
+                &mut model_parameters,
+                &acting.provider,
+                &acting.model,
+            );
+            execution_request.model_parameters = model_parameters;
+            warnings
+        } else {
+            let warnings = super::model_parameters::reconcile_multi(
+                &mut execution_request.workflow_snapshot,
+                &mut route_parameters,
+            );
+            for (tier_id, route) in &route_parameters {
+                if let Some(binding) = execution_request.model_bindings.get_mut(tier_id) {
+                    binding.model_parameters = route.parameters.clone();
+                }
+            }
+            let primary_tier = resolved_models
+                .as_ref()
+                .map(|models| models.primary.tier.id.clone())
+                .unwrap_or_default();
+            execution_request.model_parameters = execution_request
+                .model_bindings
+                .get(&primary_tier)
+                .map(|binding| binding.model_parameters.clone())
+                .unwrap_or_else(|| acting.model.parameters.clone());
+            warnings
+        };
         for warning in pass_warnings.into_iter().chain(parameter_warnings) {
             super::workflow_capabilities::warn(&mut execution_request.workflow_snapshot, warning);
         }
@@ -2300,10 +2408,10 @@ impl DesktopRuntime {
         )?;
         let (mcp_definitions, mcp_manifests) =
             self.discover_workflow_mcp(&mut workflow.document, &identity.run_id);
-        // v1 model resolution: every referenced tier must resolve to the same
-        // provider/model binding so the single frozen secret lease covers the
-        // whole pass.
-        let resolved = resolve_single_model_binding(self.documents.settings(), &workflow.document)
+        // Each referenced tier resolves independently: a graph may route different
+        // nodes through different providers/models, and each node dispatches
+        // through its own tier's binding.
+        let resolved = resolve_workflow_models(self.documents.settings(), &workflow.document)
             .map_err(|reason| format!("workflow '{workflow_id}' {reason}"))?;
         // A graph with no model-consuming node cannot run and is refused here
         // with the fix, exactly like the readiness verdict reports it: reaching
@@ -2313,19 +2421,28 @@ impl DesktopRuntime {
                 "workflow '{workflow_id}' has no model-consuming node: add an Agent or Model Call node bound to a model tier in Settings → Models, or select a workflow that has one"
             ));
         };
-        if resolved.model.context_window.is_none() {
-            resolved.model.context_window =
-                self.discover_context_window(&resolved.provider, &resolved.model.remote_id);
+        for route in resolved.by_tier.values_mut() {
+            if route.model.context_window.is_none() {
+                route.model.context_window =
+                    self.discover_context_window(&route.provider, &route.model.remote_id);
+            }
+            // Missing compression in old frozen Chats remains disabled. New Chats
+            // explicitly snapshot the default without changing the saved Settings.
+            let policy = route.model.compaction.get_or_insert_with(|| json!({}));
+            if policy.get("compression").is_none() {
+                policy["compression"] = serde_json::to_value(
+                    aworkit_capability_host::context_compression::Policy::default(),
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
-        // Missing compression in old frozen Chats remains disabled. New Chats
-        // explicitly snapshot the default without changing the saved Settings.
-        let policy = resolved.model.compaction.get_or_insert_with(|| json!({}));
-        if policy.get("compression").is_none() {
-            policy["compression"] = serde_json::to_value(
-                aworkit_capability_host::context_compression::Policy::default(),
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        let primary_tier_id = resolved.primary.tier.id.clone();
+        resolved.primary = resolved
+            .by_tier
+            .get(&primary_tier_id)
+            .cloned()
+            .expect("primary tier is in the resolved route map");
+        let resolved_primary = resolved.primary.clone();
         let workflow_name = workflow
             .document
             .get("name")
@@ -2349,14 +2466,18 @@ impl DesktopRuntime {
                 .map(|t| t.tool_id.clone())
                 .collect::<Vec<_>>(),
         );
-        validate_model_capabilities(
-            &resolved.provider,
-            &resolved.model,
-            agent
-                .tools
-                .iter()
-                .any(|tool| super::tool_registry::is_callable(&tool.tool_snapshot.id)),
-        )?;
+        let has_callable_tool = agent
+            .tools
+            .iter()
+            .any(|tool| super::tool_registry::is_callable(&tool.tool_snapshot.id));
+        for (tier_id, route) in &resolved.by_tier {
+            validate_model_capabilities(
+                &route.provider,
+                &route.model,
+                tier_requires_tools(&workflow.document, tier_id, has_callable_tool),
+            )?;
+        }
+        let resolved = resolved_primary;
         let credential = resolved
             .credential
             .as_ref()
@@ -4639,6 +4760,7 @@ fn validate_model_capabilities(
     Ok(())
 }
 
+#[derive(Clone)]
 struct ResolvedWorkflowModel {
     tier: ModelTierConfigurationV2,
     provider: ProviderConfigurationV2,
@@ -4646,11 +4768,18 @@ struct ResolvedWorkflowModel {
     credential: Option<CredentialMetadataV1>,
 }
 
-/// The provider and model one pass of a Chat actually runs with.
+struct ResolvedWorkflowModels {
+    primary: ResolvedWorkflowModel,
+    by_tier: BTreeMap<String, ResolvedWorkflowModel>,
+}
+
+/// The primary provider and model one pass of a Chat acts through.
 ///
-/// A first pass runs the binding the execution context froze. A later pass
-/// re-resolves the workflow's model tiers from saved Settings, exactly as it
-/// already re-resolves the graph and tool bindings, so remapping a tier in
+/// A graph may bind additional nodes to other tiers/providers; those routes are
+/// carried separately in the execution request's per-tier model bindings. A
+/// first pass runs the primary binding the execution context froze. A later
+/// pass re-resolves the workflow's model tiers from saved Settings, exactly as
+/// it already re-resolves the graph and tool bindings, so remapping a tier in
 /// Settings reaches the very next message of an existing Chat. The frozen
 /// record is never rewritten and committed turns keep the revision they ran
 /// under; only the acting binding of the next pass moves.
@@ -4690,35 +4819,60 @@ impl ActingModelV1 {
     }
 }
 
-/// Resolves the one provider/model binding a graph's model tiers name.
+/// Resolves every model tier the graph references to its own provider/model.
 ///
-/// v1 graph execution issues one secret lease per pass, so every referenced
-/// tier must resolve to the same provider/model. `Ok(None)` means the graph
-/// references no model-consuming node; the caller words that for its own path.
+/// Different nodes may bind different tiers and providers; each tier resolves
+/// independently, and the first (lowest tier id) is the Chat's primary binding
+/// for display and frozen-record evidence. `Ok(None)` means the graph
+/// references no model-consuming node.
+fn resolve_workflow_models(
+    settings: &SettingsDocument,
+    workflow: &Value,
+) -> Result<Option<ResolvedWorkflowModels>, String> {
+    let mut by_tier = BTreeMap::new();
+    let mut primary: Option<ResolvedWorkflowModel> = None;
+    for tier_id in graph_model_tier_ids(workflow) {
+        let resolved = resolve_workflow_model(settings, &tier_id)?;
+        if primary.is_none() {
+            primary = Some(resolved.clone());
+        }
+        by_tier.insert(tier_id, resolved);
+    }
+    Ok(primary.map(|primary| ResolvedWorkflowModels { primary, by_tier }))
+}
+
+/// Compatibility helper for paths that only need the primary binding.
 fn resolve_single_model_binding(
     settings: &SettingsDocument,
     workflow: &Value,
 ) -> Result<Option<ResolvedWorkflowModel>, String> {
-    let mut resolved: Option<ResolvedWorkflowModel> = None;
-    for tier_id in graph_model_tier_ids(workflow) {
-        let candidate = resolve_workflow_model(settings, &tier_id)?;
-        match &resolved {
-            None => resolved = Some(candidate),
-            Some(previous)
-                if previous.provider.id == candidate.provider.id
-                    && previous.model.id == candidate.model.id =>
-            {
-                resolved = Some(candidate);
-            }
-            Some(previous) => {
-                return Err(format!(
-                    "references model tiers resolving to different provider/model bindings ('{}' vs '{}'); v1 graph execution requires one resolved binding",
-                    previous.model.name, candidate.model.name
-                ));
-            }
-        }
+    Ok(resolve_workflow_models(settings, workflow)?.map(|models| models.primary))
+}
+
+/// Whether the agent node bound to `tier_id` can actually call a tool, so the
+/// model's tool transport is required for that tier only.
+fn tier_requires_tools(workflow: &Value, tier_id: &str, has_callable_tool: bool) -> bool {
+    if !has_callable_tool {
+        return false;
     }
-    Ok(resolved)
+    workflow
+        .get("nodes")
+        .and_then(Value::as_array)
+        .is_some_and(|nodes| {
+            nodes.iter().any(|node| {
+                node.get("type").and_then(Value::as_str) == Some("agent")
+                    && node
+                        .get("configuration")
+                        .and_then(|configuration| configuration.get("modelTierId"))
+                        .and_then(Value::as_str)
+                        == Some(tier_id)
+                    && node
+                        .get("configuration")
+                        .and_then(|configuration| configuration.get("toolIds"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|tools| !tools.is_empty())
+            })
+        })
 }
 
 fn resolve_workflow_model(
@@ -9724,6 +9878,131 @@ mod tests {
             runtime.snapshot(0).unwrap().chat.workflow_name.as_deref(),
             Some("Future Simple Chat")
         );
+    }
+
+    /// A workflow may bind different tiers to different providers/models. That
+    /// is the reason tiers exist: readiness must accept it and each node must
+    /// receive its own resolved provider route in the execution request.
+    #[test]
+    fn mixed_tier_providers_are_executable_and_resolve_per_node() {
+        let root = TempDir::new().unwrap();
+        let provider = Arc::new(FixtureProvider::new());
+        let mut runtime = runtime(&root, provider.clone());
+        configure(&mut runtime);
+        let mut settings = runtime.settings_v2_snapshot();
+        settings.settings.providers.push(ProviderConfigurationV2 {
+            id: "provider.second".into(),
+            name: "Second provider".into(),
+            kind: "openai_compatible".into(),
+            base_url: "http://127.0.0.1:9998/v1".into(),
+            enabled: true,
+            credential_ref: None,
+            models: vec![ModelConfigurationV2 {
+                id: "model.second".into(),
+                name: "Second model".into(),
+                remote_id: "second-model".into(),
+                enabled: true,
+                context_window: None,
+                max_output_tokens: None,
+                compaction: None,
+                input_usd_per_million: None,
+                output_usd_per_million: None,
+                capabilities: vec!["text".into(), "tools".into()],
+                parameters: BTreeMap::new(),
+            }],
+            configuration: BTreeMap::new(),
+        });
+        let primary_provider_id = settings.settings.providers[0].id.clone();
+        let primary_model_id = settings.settings.providers[0].models[0].id.clone();
+        for tier in &mut settings.settings.model_tiers {
+            tier.resolution = match tier.id.as_str() {
+                "tier:simple" => ModelTierResolutionV2::Exact {
+                    target: ModelTargetV2 {
+                        provider_id: primary_provider_id.clone(),
+                        model_id: primary_model_id.clone(),
+                    },
+                },
+                "tier:balanced" => ModelTierResolutionV2::Exact {
+                    target: ModelTargetV2 {
+                        provider_id: "provider.second".into(),
+                        model_id: "model.second".into(),
+                    },
+                },
+                _ => tier.resolution.clone(),
+            };
+        }
+        runtime
+            .settings_v2_commit(SettingsV2CommitInput {
+                command_id: "mixed.settings".into(),
+                expected_version: settings.version,
+                settings: settings.settings,
+            })
+            .unwrap();
+
+        let created = runtime
+            .workflow_create(WorkflowCreateInput {
+                command_id: "workflow.mixed.create".into(),
+                name: "Mixed tier workflow".into(),
+                template: Some("planer".into()),
+            })
+            .unwrap();
+        let workflow = runtime.workflow_snapshot_for(created.workflow_id.clone());
+        let mut document = workflow.document;
+        let model_call = document["nodes"]
+            .as_array_mut()
+            .expect("workflow nodes")
+            .iter_mut()
+            .find(|node| node["type"] == "model_call")
+            .expect("standard-agent has a model_call plan node");
+        model_call["configuration"]["modelTierId"] = json!("tier:simple");
+        let agent = document["nodes"]
+            .as_array_mut()
+            .expect("workflow nodes")
+            .iter_mut()
+            .find(|node| node["type"] == "agent")
+            .expect("standard-agent has an agent node");
+        agent["configuration"]["modelTierId"] = json!("tier:balanced");
+        runtime
+            .workflow_commit(WorkflowCommitInput {
+                command_id: "workflow.mixed.commit".into(),
+                expected_version: workflow.version,
+                document,
+                workflow_id: Some(created.workflow_id.clone()),
+            })
+            .unwrap();
+
+        let verdict = runtime.workflow_execution_verdict(&created.workflow_id);
+        assert!(verdict.executable, "mixed-tier workflow was refused: {verdict:?}");
+
+        runtime
+            .command(UiCommandInput {
+                schema_version: 1,
+                command_id: "chat.mixed.start".into(),
+                expected_version: 0,
+                action: "start".into(),
+                target_id: None,
+                payload: json!({
+                    "workflowId": created.workflow_id,
+                    "input": "route through both tiers",
+                    "attachments": [],
+                }),
+            })
+            .unwrap();
+
+        let requests = provider.execution_requests.lock().unwrap();
+        let request = requests.last().expect("execution request");
+        let simple = request
+            .model_bindings
+            .get("tier:simple")
+            .expect("simple tier route");
+        let balanced = request
+            .model_bindings
+            .get("tier:balanced")
+            .expect("balanced tier route");
+        assert_eq!(simple.provider.model, "fixture-model");
+        assert_eq!(simple.provider.base_url, "http://127.0.0.1:9999/v1");
+        assert_eq!(balanced.provider.model, "second-model");
+        assert_eq!(balanced.provider.base_url, "http://127.0.0.1:9998/v1");
     }
 
     /// Remapping a model tier in Settings reaches the next message of the same

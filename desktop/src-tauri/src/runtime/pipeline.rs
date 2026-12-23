@@ -30,7 +30,7 @@ use aworkit_capability_host::{
     ProviderEnginePortV1, RedeemLeaseRequestV1 as HostRedeemLeaseRequestV1,
     SecretDeliveryV1 as HostSecretDeliveryV1, SecretFieldPlanV1, SecretLeaseClientV1,
     SecretLeaseHandleV1, SecretMaterializationError, SecretMaterializationPlanV1,
-    SecretMaterializer, SideEffectClass,
+    SecretMaterializationV1, SecretMaterializer, SideEffectClass,
 };
 use aworkit_local_store::{
     CommitBatch, Deduplication, Event, LocalHistoryStore, OutboxEntry, StoreError,
@@ -84,6 +84,10 @@ use super::{
 };
 
 const MODEL_ADAPTER_VERSION: &str = "1.0.0";
+/// A graph has at most 64 nodes, so one model invocation can carry one lease
+/// per distinct route credential. The host admits at most one lease per secret
+/// slot, so the model descriptor attests that many route-credential slots.
+const MAXIMUM_MODEL_CREDENTIAL_SLOTS_V1: usize = 64;
 const API_KEY_FIELD: &str = "api_key";
 const MODEL_SCOPE: &str = "model.invoke";
 /// No application ceiling is imposed on a Chat turn, an Agent exchange set, or a
@@ -203,6 +207,14 @@ pub struct WorkflowProviderBindingV1 {
     pub credential: Option<CredentialMetadataV1>,
 }
 
+/// One model tier's resolved provider route for a workflow pass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkflowModelBindingV1 {
+    pub provider: WorkflowProviderBindingV1,
+    pub model_parameters: BTreeMap<String, Value>,
+    pub model_context: Value,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkflowExecutionRequestV1 {
     pub(crate) approvals: super::approvals::ApprovalContext,
@@ -212,6 +224,11 @@ pub struct WorkflowExecutionRequestV1 {
     pub chat_id: StableId,
     pub run_id: StableId,
     pub provider: WorkflowProviderBindingV1,
+    /// Per-tier model routes. A workflow node selects its route through its
+    /// `modelTierId`, so one graph can bind different tiers to different
+    /// providers/models. Empty keeps the single `provider` route for callers
+    /// that only supply one binding.
+    pub model_bindings: BTreeMap<String, WorkflowModelBindingV1>,
     /// Closed non-secret model parameters frozen from Settings.
     pub model_parameters: BTreeMap<String, Value>,
     pub model_context: Value,
@@ -264,6 +281,7 @@ impl WorkflowExecutionRequestV1 {
             chat_id,
             run_id,
             provider,
+            model_bindings: BTreeMap::new(),
             model_parameters: BTreeMap::new(),
             model_context: json!({}),
             compact_node: None,
@@ -679,7 +697,7 @@ impl WorkflowExecutionPipeline {
         ));
         let lease_port = Arc::new(PreparedLeaseIssuer {
             authority: lease_authority.clone(),
-            secret: prepared.secret.clone(),
+            secrets: prepared.unique_secrets(),
         });
         let broker = DurableInvocationBroker::new(self.ledger.clone(), APPROVAL_TTL_MILLIS)
             .with_lease_port(lease_port);
@@ -924,55 +942,6 @@ impl WorkflowExecutionPipeline {
             self.generation,
             self.credential_store.clone(),
         ));
-        let materialized = if let Some(secret) = prepared.secret.as_ref() {
-            let lease = lease_id(&broker_invocation_id, secret)?;
-            lease_authority.prepare(
-                Some(secret),
-                &broker_invocation_id,
-                &prepared.snapshot.run_id,
-                &[lease.clone()],
-            )?;
-            let materializer = SecretMaterializer::new(CoreSecretLeaseClient {
-                authority: lease_authority.clone(),
-            });
-            match materializer.materialize(&SecretMaterializationPlanV1 {
-                decision_id: broker_invocation_id.clone(),
-                invocation_id: broker_invocation_id.clone(),
-                host_generation: self.generation,
-                lease: SecretLeaseHandleV1 { lease_id: lease },
-                fields: vec![SecretFieldPlanV1 {
-                    field: API_KEY_FIELD.to_owned(),
-                    target: InjectionTargetV1::Header(protocol.api_key_header().to_owned()),
-                }],
-            }) {
-                Ok(materialized) => Some(materialized),
-                Err(error) => {
-                    return Err(WorkflowPipelineError::Store(format!(
-                        "credential lease materialization failed: {error}"
-                    )));
-                }
-            }
-        } else {
-            None
-        };
-        let api_key_bytes = materialized
-            .as_ref()
-            .and_then(|secret| secret.value(API_KEY_FIELD));
-        let api_key = match api_key_bytes {
-            Some(bytes) => match String::from_utf8(bytes.to_vec()) {
-                Ok(value) => Some(Zeroizing::new(value)),
-                Err(_) => {
-                    return Err(WorkflowPipelineError::Store(
-                        "credential API-key field is not valid UTF-8".to_owned(),
-                    ));
-                }
-            },
-            None => None,
-        };
-        let provider = self
-            .provider_factory
-            .create(descriptor, &prepared.provider, api_key)
-            .map_err(|error| WorkflowPipelineError::Store(redact_error(&materialized, &error)))?;
         let cancellation = CancellationToken::default();
         let _active_workflow = self
             .cancellation_controller
@@ -998,25 +967,26 @@ impl WorkflowExecutionPipeline {
             run_events.clone(),
             prepared.provider.model_id.clone(),
         ));
-        let gateway = Arc::new(
-            FrozenModelGateway::new(
-                compaction_provider::providers(
-                    provider,
-                    &prepared.provider.model_context,
-                    self.provider_factory.clone(),
-                    lease_authority,
-                    broker_invocation_id.clone(),
-                    prepared.snapshot.run_id.clone(),
-                )
-                .map_err(WorkflowPipelineError::InvalidInput)?,
-            )
-            .with_image_resolver(Arc::new(super::images::ChatImageStore::new(&self.root)))
-            .with_image_dispatch(
-                super::compaction::image_dispatch(&prepared.provider.model_context)
-                    .map_err(WorkflowPipelineError::InvalidInput)?,
-            )
-            .with_observer(model_observer.clone()),
-        );
+        let lease_ids = prepared.expected_lease_ids(&broker_invocation_id)?;
+        let lease_ids: Vec<StableId> = lease_ids.into_iter().collect();
+        lease_authority.prepare_all(
+            &prepared.unique_secrets(),
+            &broker_invocation_id,
+            &prepared.snapshot.run_id,
+            &lease_ids,
+        )?;
+        let gateway = model_binding::build_model_gateway(
+            &prepared,
+            descriptor,
+            protocol,
+            &lease_ids,
+            &broker_invocation_id,
+            &prepared.snapshot.run_id,
+            self.provider_factory.clone(),
+            lease_authority,
+            super::images::ChatImageStore::new(&self.root),
+            model_observer.clone(),
+        )?;
         let workflow = prepared
             .worker_proposal
             .payload
@@ -1024,8 +994,9 @@ impl WorkflowExecutionPipeline {
             .and_then(|config| config.get("workflow"))
             .cloned()
             .ok_or(WorkflowPipelineError::IncompleteEvidence)?;
-        let compiled = compile_graph_pass(&workflow, &prepared.tool_bindings)
+        let mut compiled = compile_graph_pass(&workflow, &prepared.tool_bindings)
             .map_err(WorkflowPipelineError::InvalidInput)?;
+        compiled.model_bindings = prepared.compiled_model_bindings();
         let authority = self.file_tool_authority.bind_with_run_events(
             FrozenFileToolAuthorityContextV1 {
                 delegation: None,
@@ -1295,8 +1266,8 @@ impl WorkflowExecutionPipeline {
                 .records
                 .execution_for_dispatch(&outbox.dispatch)?
                 .ok_or(WorkflowPipelineError::IncompleteEvidence)?;
-            authority.prepare(
-                record.secret.as_ref(),
+            authority.prepare_all(
+                &record.unique_secrets(),
                 &outbox.dispatch.invocation_id,
                 &record.snapshot.run_id,
                 &outbox.dispatch.lease_ids,
@@ -1314,6 +1285,8 @@ impl WorkflowExecutionPipeline {
     ) -> Result<PreparedExecutionRecordV1, WorkflowPipelineError> {
         let capability_id = stable(protocol.capability_id())?;
         let (provider, secret) = StoredProviderBindingV1::from_request(request)?;
+        let stored_bindings =
+            model_binding::stored_model_bindings(request, &provider, secret.as_ref(), &self.descriptors)?;
         let tool_bindings = frozen_tools::effective(
             &request.tools,
             existing_run.map(|existing| existing.tool_bindings.as_slice()),
@@ -1324,6 +1297,7 @@ impl WorkflowExecutionPipeline {
                 descriptor,
                 &provider,
                 secret.as_ref(),
+                &stored_bindings,
                 &tool_bindings,
             )?;
         let workflow_hash = workflow_graph_hash_v1(
@@ -1361,7 +1335,12 @@ impl WorkflowExecutionPipeline {
                 );
             }
         }
-        let mut capability_bindings = provider.capability_bindings(protocol, &self.descriptors)?;
+        let mut capability_bindings = model_binding::route_capability_bindings(
+            &provider,
+            protocol,
+            &stored_bindings,
+            &self.descriptors,
+        )?;
         for tool in &tool_bindings {
             let descriptor_key = if tool.capability_id.starts_with(MCP_CAPABILITY_PREFIX) {
                 &tool.internal_id
@@ -1500,6 +1479,7 @@ impl WorkflowExecutionPipeline {
             workspace: Some(workspace),
             project_branch: request.project_branch.clone(),
             provider,
+            model_bindings: stored_bindings,
             tool_bindings,
             legacy_maximum_turns: None,
             maximum_timeout_recoveries: request.maximum_timeout_recoveries,
@@ -1647,6 +1627,17 @@ impl StoredSecretBindingV1 {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredModelBindingV1 {
+    /// Unique engine binding id for this provider/model route.
+    binding_id: String,
+    version_hash: String,
+    provider: StoredProviderBindingV1,
+    #[serde(rename = "opaqueBinding")]
+    secret: Option<StoredSecretBindingV1>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PreparedExecutionRecordV1 {
@@ -1661,6 +1652,10 @@ struct PreparedExecutionRecordV1 {
     #[serde(default)]
     project_branch: Option<String>,
     provider: StoredProviderBindingV1,
+    /// Per-tier model routes frozen for this pass. Empty on records written
+    /// before workflows could combine distinct model tiers/providers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    model_bindings: BTreeMap<String, StoredModelBindingV1>,
     #[serde(default)]
     tool_bindings: Vec<StoredFileToolBindingV1>,
     /// Compatibility sink for prepared records written before Agent model
@@ -1915,42 +1910,61 @@ impl PipelineLeaseAuthority {
         run_id: &StableId,
         lease_ids: &[StableId],
     ) -> Result<(), WorkflowPipelineError> {
-        let Some(secret) = secret else {
-            return if lease_ids.is_empty() {
-                Ok(())
-            } else {
-                Err(WorkflowPipelineError::IncompleteEvidence)
-            };
-        };
-        if lease_ids.len() != 1 {
-            return Err(WorkflowPipelineError::IncompleteEvidence);
+        match secret {
+            Some(secret) => self.prepare_all(
+                std::slice::from_ref(secret),
+                invocation_id,
+                run_id,
+                lease_ids,
+            ),
+            None if lease_ids.is_empty() => Ok(()),
+            None => Err(WorkflowPipelineError::IncompleteEvidence),
         }
-        let expected = lease_id(invocation_id, secret)?;
-        if lease_ids[0] != expected {
-            return Err(WorkflowPipelineError::IncompleteEvidence);
-        }
+    }
 
-        let mut broker = SecretBroker::with_store(self.store.clone());
-        broker
-            .restore_credential_metadata(secret.metadata())
-            .map_err(|error| WorkflowPipelineError::Host(error.to_string()))?;
-        broker
-            .issue_scoped(ScopedLeaseRequestV1 {
-                lease_id: expected.clone(),
-                credential: CredentialRef(secret.opaque_ref.clone()),
-                decision_id: invocation_id.clone(),
-                invocation_id: invocation_id.clone(),
-                run_id: run_id.clone(),
-                audience_generation: self.generation,
-                permitted_fields: BTreeSet::from([API_KEY_FIELD.to_owned()]),
-                ttl: LEASE_TTL,
-                maximum_uses: 1,
-            })
-            .map_err(|error| WorkflowPipelineError::Host(error.to_string()))?;
-        self.brokers
-            .lock()
-            .map_err(|_| WorkflowPipelineError::Host("credential lease lock poisoned".into()))?
-            .insert(expected.as_str().to_owned(), broker);
+    fn prepare_all(
+        &self,
+        secrets: &[StoredSecretBindingV1],
+        invocation_id: &StableId,
+        run_id: &StableId,
+        lease_ids: &[StableId],
+    ) -> Result<(), WorkflowPipelineError> {
+        let mut unique = BTreeMap::new();
+        for secret in secrets {
+            unique.insert(secret.identity_key(), secret.clone());
+        }
+        let expected: BTreeSet<StableId> = unique
+            .values()
+            .map(|secret| lease_id(invocation_id, secret))
+            .collect::<Result<_, _>>()?;
+        let supplied: BTreeSet<StableId> = lease_ids.iter().cloned().collect();
+        if expected != supplied || supplied.len() != lease_ids.len() {
+            return Err(WorkflowPipelineError::IncompleteEvidence);
+        }
+        for secret in unique.values() {
+            let lease = lease_id(invocation_id, secret)?;
+            let mut broker = SecretBroker::with_store(self.store.clone());
+            broker
+                .restore_credential_metadata(secret.metadata())
+                .map_err(|error| WorkflowPipelineError::Host(error.to_string()))?;
+            broker
+                .issue_scoped(ScopedLeaseRequestV1 {
+                    lease_id: lease.clone(),
+                    credential: CredentialRef(secret.opaque_ref.clone()),
+                    decision_id: invocation_id.clone(),
+                    invocation_id: invocation_id.clone(),
+                    run_id: run_id.clone(),
+                    audience_generation: self.generation,
+                    permitted_fields: BTreeSet::from([API_KEY_FIELD.to_owned()]),
+                    ttl: LEASE_TTL,
+                    maximum_uses: 1,
+                })
+                .map_err(|error| WorkflowPipelineError::Host(error.to_string()))?;
+            self.brokers
+                .lock()
+                .map_err(|_| WorkflowPipelineError::Host("credential lease lock poisoned".into()))?
+                .insert(lease.as_str().to_owned(), broker);
+        }
         Ok(())
     }
 
@@ -1993,7 +2007,7 @@ impl PipelineLeaseAuthority {
 
 struct PreparedLeaseIssuer {
     authority: Arc<PipelineLeaseAuthority>,
-    secret: Option<StoredSecretBindingV1>,
+    secrets: Vec<StoredSecretBindingV1>,
 }
 
 impl InvocationLeasePortV1 for PreparedLeaseIssuer {
@@ -2003,19 +2017,21 @@ impl InvocationLeasePortV1 for PreparedLeaseIssuer {
         _manifest: &AuthorityManifest,
         invocation_id: &StableId,
     ) -> Result<Vec<StableId>, BrokerError> {
-        let Some(secret) = &self.secret else {
-            return Ok(Vec::new());
-        };
-        let lease_id = lease_id(invocation_id, secret).map_err(|_| BrokerError::Unavailable)?;
+        let lease_ids = self
+            .secrets
+            .iter()
+            .map(|secret| lease_id(invocation_id, secret))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| BrokerError::Unavailable)?;
         self.authority
-            .prepare(
-                Some(secret),
+            .prepare_all(
+                &self.secrets,
                 invocation_id,
                 &proposal.run_id,
-                std::slice::from_ref(&lease_id),
+                &lease_ids,
             )
             .map_err(|_| BrokerError::Unavailable)?;
-        Ok(vec![lease_id])
+        Ok(lease_ids)
     }
 
     fn revoke_uncommitted(&self, lease_ids: &[StableId]) -> Result<(), BrokerError> {
@@ -2093,16 +2109,11 @@ impl ApprovedHostDispatchPortV1 for PipelineHostPort {
             return Err(BrokerError::IdentityConflict);
         }
 
-        match &record.secret {
-            None if dispatch.lease_ids.is_empty() => {}
-            Some(secret) if dispatch.lease_ids.len() == 1 => {
-                let expected = lease_id(&dispatch.invocation_id, secret)
-                    .map_err(|_| BrokerError::Unavailable)?;
-                if dispatch.lease_ids[0] != expected {
-                    return Err(BrokerError::IdentityConflict);
-                }
-            }
-            _ => return Err(BrokerError::IdentityConflict),
+        if !record
+            .lease_ids_match(&dispatch.invocation_id, &dispatch.lease_ids)
+            .map_err(|_| BrokerError::Unavailable)?
+        {
+            return Err(BrokerError::IdentityConflict);
         }
         let mut envelope = ApprovedInvocationEnvelopeV1 {
             schema_version: SchemaVersion::V1,
@@ -2265,112 +2276,6 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                 });
             }
         };
-        let materialized = if let Some(lease_id) = envelope.lease_handles.first() {
-            let materializer = SecretMaterializer::new(self.secret_client.clone());
-            match materializer.materialize(&SecretMaterializationPlanV1 {
-                decision_id: envelope.decision_id.clone(),
-                invocation_id: envelope.invocation_id.clone(),
-                host_generation: envelope.host_generation,
-                lease: SecretLeaseHandleV1 {
-                    lease_id: lease_id.clone(),
-                },
-                fields: vec![SecretFieldPlanV1 {
-                    field: API_KEY_FIELD.to_owned(),
-                    target: InjectionTargetV1::Header(protocol.api_key_header().to_owned()),
-                }],
-            }) {
-                Ok(materialized) => Some(materialized),
-                Err(error) => {
-                    return self.persist(ProviderOutcomeRecordV1 {
-                        schema_version: 1,
-                        invocation_id: envelope.invocation_id.clone(),
-                        status: WorkflowExecutionStatusV1::FailedDefinitelyNotStarted,
-                        assistant_text: None,
-                        reasoning: None,
-                        error: Some(format!("credential lease materialization failed: {error}")),
-                        model: self.provider.model.clone(),
-                        input_units: 0,
-                        output_units: 0,
-                        cached_input_units: None,
-                        uncached_input_units: None,
-                        attempted_model_turns: 0,
-                        settled_tool_calls: 0,
-                        tool_exchanges: Vec::new(),
-                        tool_activity: Vec::new(),
-                        legacy_run_activity: Vec::new(),
-                        node_activity: Vec::new(),
-                        approval: None,
-                        scheduler_checkpoint: None,
-                        scheduler_trace: Vec::new(),
-                    });
-                }
-            }
-        } else {
-            None
-        };
-        let api_key_bytes = materialized
-            .as_ref()
-            .and_then(|secret| secret.value(API_KEY_FIELD));
-        let api_key = match api_key_bytes {
-            Some(bytes) => match String::from_utf8(bytes.to_vec()) {
-                Ok(value) => Some(Zeroizing::new(value)),
-                Err(_) => {
-                    return self.persist(ProviderOutcomeRecordV1 {
-                        schema_version: 1,
-                        invocation_id: envelope.invocation_id.clone(),
-                        status: WorkflowExecutionStatusV1::FailedDefinitelyNotStarted,
-                        assistant_text: None,
-                        reasoning: None,
-                        error: Some("credential API-key field is not valid UTF-8".to_owned()),
-                        model: self.provider.model.clone(),
-                        input_units: 0,
-                        output_units: 0,
-                        cached_input_units: None,
-                        uncached_input_units: None,
-                        attempted_model_turns: 0,
-                        settled_tool_calls: 0,
-                        tool_exchanges: Vec::new(),
-                        tool_activity: Vec::new(),
-                        legacy_run_activity: Vec::new(),
-                        node_activity: Vec::new(),
-                        approval: None,
-                        scheduler_checkpoint: None,
-                        scheduler_trace: Vec::new(),
-                    });
-                }
-            },
-            None => None,
-        };
-        let provider = match self
-            .provider_factory
-            .create(&self.descriptor, &self.provider, api_key)
-        {
-            Ok(provider) => provider,
-            Err(error) => {
-                return self.persist(ProviderOutcomeRecordV1 {
-                    schema_version: 1,
-                    invocation_id: envelope.invocation_id.clone(),
-                    status: WorkflowExecutionStatusV1::FailedDefinitelyNotStarted,
-                    assistant_text: None,
-                    reasoning: None,
-                    error: Some(redact_error(&materialized, &error)),
-                    model: self.provider.model.clone(),
-                    input_units: 0,
-                    output_units: 0,
-                    cached_input_units: None,
-                    uncached_input_units: None,
-                    attempted_model_turns: 0,
-                    settled_tool_calls: 0,
-                    tool_exchanges: Vec::new(),
-                    tool_activity: Vec::new(),
-                    legacy_run_activity: Vec::new(),
-                    node_activity: Vec::new(),
-                    approval: None,
-                    scheduler_checkpoint: None,
-                    scheduler_trace: Vec::new(),
-                });
-            }
-        };
         let Some(context) = envelope.payload.get("context") else {
             return self.persist(ProviderOutcomeRecordV1 {
                 schema_version: 1,
@@ -2411,25 +2316,44 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
             run_events.clone(),
             self.prepared.provider.model_id.clone(),
         ));
-        let gateway = Arc::new(
-            FrozenModelGateway::new(
-                compaction_provider::providers(
-                    provider,
-                    &self.provider.model_context,
-                    self.provider_factory.clone(),
-                    self.secret_client.authority.clone(),
-                    envelope.invocation_id.clone(),
-                    self.prepared.snapshot.run_id.clone(),
-                )
-                .map_err(WorkflowPipelineError::InvalidInput)?,
-            )
-            .with_image_resolver(Arc::new(self.images.clone()))
-            .with_image_dispatch(
-                super::compaction::image_dispatch(&self.provider.model_context)
-                    .map_err(WorkflowPipelineError::InvalidInput)?,
-            )
-            .with_observer(model_observer.clone()),
-        );
+        let gateway = match model_binding::build_model_gateway(
+            &self.prepared,
+            &self.descriptor,
+            protocol,
+            &envelope.lease_handles,
+            &envelope.invocation_id,
+            &self.prepared.snapshot.run_id,
+            self.provider_factory.clone(),
+            self.secret_client.authority.clone(),
+            self.images.clone(),
+            model_observer.clone(),
+        ) {
+            Ok(gateway) => gateway,
+            Err(error) => {
+                return self.persist(ProviderOutcomeRecordV1 {
+                    schema_version: 1,
+                    invocation_id: envelope.invocation_id.clone(),
+                    status: WorkflowExecutionStatusV1::FailedDefinitelyNotStarted,
+                    assistant_text: None,
+                    reasoning: None,
+                    error: Some(error.to_string()),
+                    model: self.provider.model.clone(),
+                    input_units: 0,
+                    output_units: 0,
+                    cached_input_units: None,
+                    uncached_input_units: None,
+                    attempted_model_turns: 0,
+                    settled_tool_calls: 0,
+                    tool_exchanges: Vec::new(),
+                    tool_activity: Vec::new(),
+                    legacy_run_activity: Vec::new(),
+                    node_activity: Vec::new(),
+                    approval: None,
+                    scheduler_checkpoint: None,
+                    scheduler_trace: Vec::new(),
+                });
+            }
+        };
         let workflow = envelope
             .payload
             .get("config")
@@ -2485,8 +2409,9 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                 )
                 .with_steering_node(stopped.as_ref().map(|state| state.node_id.clone()))
                 .with_resident(self.prepared.resident);
-            let compiled = compile_graph_pass(&workflow, &self.prepared.tool_bindings)
+            let mut compiled = compile_graph_pass(&workflow, &self.prepared.tool_bindings)
                 .map_err(|error| WorkflowPipelineError::InvalidInput(error))?;
+            compiled.model_bindings = self.prepared.compiled_model_bindings();
             let graph_observer = |activity: &GraphNodeActivityV1| {
                 if !matches!(activity.status.as_str(), "started" | "waiting") {
                     model_observer.settle(&activity.status);
@@ -2505,12 +2430,24 @@ impl AdmittedInvocationDispatcherV1 for ModelInvocationDispatcher {
                             "Manual compaction target is not a frozen model node".into(),
                         )
                     })?;
+                let (binding_id, version_hash) = node
+                    .configuration
+                    .get("modelTierId")
+                    .and_then(Value::as_str)
+                    .and_then(|tier| compiled.model_bindings.get(tier))
+                    .map(|route| (route.binding_id.clone(), route.version_hash.clone()))
+                    .unwrap_or_else(|| {
+                        (
+                            self.descriptor.capability_id.clone(),
+                            self.descriptor.version_hash.clone(),
+                        )
+                    });
                 authority.compact_existing(
                     &gateway,
                     &aworkit_capability_host::ModelResolutionPlanV1 {
                         candidates: vec![aworkit_capability_host::ModelCandidateV1 {
-                            binding_id: self.descriptor.capability_id.clone(),
-                            version_hash: self.descriptor.version_hash.clone(),
+                            binding_id,
+                            version_hash,
                         }],
                         maximum_input_bytes: super::context_inspection::MAX_CONTEXT_BYTES,
                         maximum_output_bytes: usize::MAX,
@@ -3302,6 +3239,7 @@ fn compile_graph_snapshot(
     descriptor: &CapabilityDescriptor,
     provider: &StoredProviderBindingV1,
     secret: Option<&StoredSecretBindingV1>,
+    model_bindings: &BTreeMap<String, StoredModelBindingV1>,
     tool_bindings: &[StoredFileToolBindingV1],
 ) -> Result<
     (
@@ -3346,6 +3284,29 @@ fn compile_graph_snapshot(
             .get("configuration")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let model_binding = matches!(node_type, "agent" | "model_call")
+            .then(|| {
+                configuration
+                    .get("modelTierId")
+                    .and_then(Value::as_str)
+            })
+            .flatten()
+            .and_then(|tier_id| model_bindings.get(tier_id));
+        let node_provider = model_binding
+            .map(|binding| &binding.provider)
+            .unwrap_or(provider);
+        let node_secret = model_binding
+            .and_then(|binding| binding.secret.as_ref())
+            .or(secret);
+        let node_descriptor_hash = model_binding
+            .map(|binding| binding.version_hash.as_str())
+            .unwrap_or(descriptor.version_hash.as_str());
+        let node_capability_ref = match model_binding {
+            Some(binding) => stable(
+                ProviderProtocolV1::parse(&binding.provider.kind)?.capability_id(),
+            )?,
+            None => model_capability.clone(),
+        };
         node_types.insert(id.to_owned(), node_type.to_owned());
         if node_type == "loop" {
             let maximum_iterations = configuration
@@ -3374,17 +3335,17 @@ fn compile_graph_snapshot(
                 let mut model_config = config.clone();
                 model_config.insert(
                     "provider".into(),
-                    serde_json::to_value(provider).map_err(json_error)?,
+                    serde_json::to_value(node_provider).map_err(json_error)?,
                 );
                 model_config.insert(
                     "opaqueSecretRef".into(),
-                    secret
+                    node_secret
                         .map(|binding| Value::String(binding.opaque_ref.to_string()))
                         .unwrap_or(Value::Null),
                 );
                 model_config.insert(
                     "secretRevision".into(),
-                    secret
+                    node_secret
                         .map(|binding| Value::from(binding.revision))
                         .unwrap_or(Value::Null),
                 );
@@ -3394,13 +3355,13 @@ fn compile_graph_snapshot(
                     node_version: 1,
                     contribution_hash: canonical_digest(&json!({
                         "savedNode": source,
-                        "modelDescriptor": descriptor.version_hash,
+                        "modelDescriptor": node_descriptor_hash,
                     }))?,
                     inputs: vec![port()],
                     outputs: vec![port()],
                     executor: WorkerExecutorKindV1::Model,
                     config: Value::Object(model_config),
-                    capability_ref: Some(model_capability.clone()),
+                    capability_ref: Some(node_capability_ref),
                     result_schema_ref: None,
                 });
                 if model_node_id.is_none() {
@@ -3434,7 +3395,7 @@ fn compile_graph_snapshot(
                 extend_implied_job_controls(&mut node_tools, tool_bindings);
                 (
                     WorkerExecutorKindV1::Agent,
-                    Some(model_capability.clone()),
+                    Some(node_capability_ref),
                     node_tools,
                 )
             }
@@ -3496,17 +3457,17 @@ fn compile_graph_snapshot(
         let mut config = config.clone();
         config.insert(
             "provider".into(),
-            serde_json::to_value(provider).map_err(json_error)?,
+            serde_json::to_value(node_provider).map_err(json_error)?,
         );
         config.insert(
             "opaqueSecretRef".into(),
-            secret
+            node_secret
                 .map(|binding| Value::String(binding.opaque_ref.to_string()))
                 .unwrap_or(Value::Null),
         );
         config.insert(
             "secretRevision".into(),
-            secret
+            node_secret
                 .map(|binding| Value::from(binding.revision))
                 .unwrap_or(Value::Null),
         );
@@ -3516,7 +3477,7 @@ fn compile_graph_snapshot(
         );
         let contribution = json!({
             "savedNode": source,
-            "modelDescriptor": descriptor.version_hash,
+            "modelDescriptor": node_descriptor_hash,
             "tools": node_tools,
         });
         nodes.push(WorkerNodeV1 {
@@ -3708,7 +3669,16 @@ fn model_descriptor(
     );
     descriptor.supports_cancellation = false;
     descriptor.allowed_scopes = vec![MODEL_SCOPE.to_owned()];
-    descriptor.secret_slots = vec![API_KEY_FIELD.to_owned()];
+    descriptor.secret_slots = (0..MAXIMUM_MODEL_CREDENTIAL_SLOTS_V1)
+        .map(|index| {
+            if index == 0 {
+                API_KEY_FIELD.to_owned()
+            } else {
+                format!("{API_KEY_FIELD}.route.{index}")
+            }
+        })
+        .collect();
+    descriptor.secret_slots.sort();
     descriptor.maximum_concurrency = 8;
     descriptor.max_input_bytes = MAXIMUM_INPUT_BYTES;
     descriptor.max_output_bytes = MAXIMUM_OUTPUT_BYTES;
@@ -5744,7 +5714,7 @@ mod tests {
         let broker = DurableInvocationBroker::new(pipeline.ledger.clone(), APPROVAL_TTL_MILLIS)
             .with_lease_port(Arc::new(PreparedLeaseIssuer {
                 authority: lease_authority,
-                secret: prepared.secret.clone(),
+                secrets: prepared.unique_secrets(),
             }));
         let dispatch = match broker
             .propose(
@@ -5829,6 +5799,183 @@ mod tests {
         request.budget.tool_calls = 0;
         request.budget.actions = 4;
         request
+    }
+
+    #[test]
+    fn mixed_provider_tiers_dispatch_each_node_through_its_own_engine_and_credential() {
+        let root = TempDir::new().expect("root");
+        let credential_store = Arc::new(MemoryCredentialStore::default());
+        let mut broker = SecretBroker::with_store(credential_store.clone());
+        let first = broker
+            .put_credential(
+                CredentialRef(stable("credential.multi-first").expect("credential id")),
+                BTreeMap::from([(API_KEY_FIELD.to_owned(), b"first-secret".to_vec())]),
+            )
+            .expect("first credential");
+        let second = broker
+            .put_credential(
+                CredentialRef(stable("credential.multi-second").expect("credential id")),
+                BTreeMap::from([(API_KEY_FIELD.to_owned(), b"second-secret".to_vec())]),
+            )
+            .expect("second credential");
+        let observations = Arc::new(Mutex::new(Vec::new()));
+
+        struct RouteProvider {
+            binding: String,
+            version: String,
+            model: String,
+            observations: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        }
+        impl ProviderEnginePortV1 for RouteProvider {
+            fn binding_id(&self) -> &str {
+                &self.binding
+            }
+            fn version_hash(&self) -> &str {
+                &self.version
+            }
+            fn execute(
+                &self,
+                _request: &ModelRequestV1,
+                emit: &mut dyn FnMut(ModelEventV1) -> Result<(), ProviderError>,
+            ) -> Result<ProviderAcceptanceV1, ProviderError> {
+                self.observations.lock().unwrap().push((
+                    "execute".into(),
+                    self.model.clone(),
+                    None,
+                ));
+                emit(ModelEventV1::AssistantOutput(format!(
+                    "from:{}",
+                    self.model
+                )))?;
+                emit(ModelEventV1::Usage {
+                    input_tokens: 2,
+                    output_tokens: 1,
+                    cache: Default::default(),
+                })?;
+                Ok(ProviderAcceptanceV1::Accepted)
+            }
+        }
+        struct RouteFactory {
+            observations: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        }
+        impl ProviderFactoryV1 for RouteFactory {
+            fn create(
+                &self,
+                descriptor: &CapabilityDescriptor,
+                provider: &StoredProviderBindingV1,
+                api_key: Option<Zeroizing<String>>,
+            ) -> Result<Box<dyn ProviderEnginePortV1>, String> {
+                let protocol = ProviderProtocolV1::parse(&provider.kind)
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(
+                    descriptor.capability_id,
+                    protocol.capability_id(),
+                    "the adapter factory must receive the protocol capability descriptor"
+                );
+                self.observations.lock().unwrap().push((
+                    descriptor.capability_id.clone(),
+                    provider.model.clone(),
+                    api_key.as_ref().map(|value| value.to_string()),
+                ));
+                Ok(Box::new(RouteProvider {
+                    binding: descriptor.capability_id.clone(),
+                    version: descriptor.version_hash.clone(),
+                    model: provider.model.clone(),
+                    observations: self.observations.clone(),
+                }))
+            }
+        }
+
+        let pipeline = WorkflowExecutionPipeline::compose(
+            root.path(),
+            credential_store,
+            Arc::new(RouteFactory {
+                observations: observations.clone(),
+            }),
+        )
+        .expect("pipeline");
+        let mut request = graph_request(first);
+        request.request_id = stable("command.multi-provider").expect("request");
+        request.chat_id = stable("chat.multi-provider").expect("chat");
+        request.run_id = stable("run.multi-provider").expect("run");
+        request.workflow_snapshot = json!({
+            "schemaVersion": 1,
+            "id": "workflow.multi-provider",
+            "name": "Multi provider",
+            "nodes": [
+                {"id":"input.1","type":"input"},
+                {"id":"call.1","type":"model_call","configuration":{"modelTierId":"tier:fast"}},
+                {"id":"call.2","type":"model_call","configuration":{"modelTierId":"tier:quality"}},
+                {"id":"output.1","type":"output"},
+                {"id":"wait.1","type":"wait"}
+            ],
+            "edges": [
+                {"id":"e1","source":"input.1","target":"call.1"},
+                {"id":"e2","source":"call.1","target":"call.2"},
+                {"id":"e3","source":"call.2","target":"output.1"},
+                {"id":"e4","source":"output.1","target":"wait.1"}
+            ]
+        });
+        let primary_provider = request.provider.clone();
+        request.model_bindings.insert(
+            "tier:fast".into(),
+            WorkflowModelBindingV1 {
+                provider: primary_provider,
+                model_parameters: BTreeMap::new(),
+                model_context: json!({}),
+            },
+        );
+        request.model_bindings.insert(
+            "tier:quality".into(),
+            WorkflowModelBindingV1 {
+                provider: WorkflowProviderBindingV1 {
+                    kind: "anthropic".into(),
+                    base_url: "http://127.0.0.1:9997".into(),
+                    model: "second-model".into(),
+                    model_id: Some("model.second".into()),
+                    request_timeout_seconds: 300,
+                    maximum_tool_output_bytes: 512 * 1024,
+                    credential: Some(second),
+                },
+                model_parameters: BTreeMap::new(),
+                model_context: json!({}),
+            },
+        );
+
+        let result = pipeline.execute(request).expect("mixed provider pass");
+        assert_eq!(
+            result.status,
+            WorkflowExecutionStatusV1::Succeeded,
+            "mixed provider pass failed: {:?}",
+            result.error
+        );
+        let observations = observations.lock().unwrap();
+        assert!(
+            observations.iter().any(|(binding, model, key)| {
+                binding == "model.openai-compatible"
+                    && model == "test-model"
+                    && key.as_deref() == Some("first-secret")
+            }),
+            "primary engine was not built with its own route and credential: {observations:?}"
+        );
+        assert!(
+            observations.iter().any(|(binding, model, key)| {
+                binding == "model.anthropic-messages"
+                    && model == "second-model"
+                    && key.as_deref() == Some("second-secret")
+            }),
+            "secondary engine was not built with its own route and credential: {observations:?}"
+        );
+        assert!(
+            observations
+                .iter()
+                .any(|(binding, model, _)| binding == "execute" && model == "test-model")
+        );
+        assert!(
+            observations
+                .iter()
+                .any(|(binding, model, _)| binding == "execute" && model == "second-model")
+        );
     }
 
     #[test]

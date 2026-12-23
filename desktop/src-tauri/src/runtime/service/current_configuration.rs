@@ -139,36 +139,51 @@ impl DesktopRuntime {
     /// adopts a remapped tier instead of re-deriving it differently. Nothing
     /// here ends the pass: a tier this build can no longer resolve is the
     /// caller's cue to keep the frozen binding and report a notice.
-    pub(super) fn resolve_pass_model(
+    pub(super) fn resolve_pass_models(
         &mut self,
         context: &FrozenChatExecutionContextV1,
         workflow: &Value,
         tools: &[FrozenToolBindingV1],
-    ) -> Result<super::ResolvedWorkflowModel, String> {
+    ) -> Result<super::ResolvedWorkflowModels, String> {
         let requires_tools = tools
             .iter()
             .any(|tool| super::super::tool_registry::is_callable(&tool.tool_snapshot.id));
-        let mut resolved =
-            super::resolve_single_model_binding(self.documents.settings(), workflow)?
-                .ok_or_else(|| "the workflow has no model-consuming node".to_owned())?;
-        super::validate_model_capabilities(&resolved.provider, &resolved.model, requires_tools)?;
-        if resolved.model.context_window.is_none() {
-            // The frozen record already learned this exact binding's capacity, so
-            // an unchanged binding reuses it instead of paying for discovery again
-            // on the command path. A genuinely different model is discovered, the
-            // same way a first input learns it.
-            if resolved.provider.id == context.provider_id
-                && resolved.provider.base_url == context.provider_base_url
-                && resolved.provider.kind == context.provider_kind
-                && resolved.model.remote_id == context.remote_model_id
-            {
-                resolved.model.context_window = context.model_snapshot.context_window;
-            }
-            if resolved.model.context_window.is_none() {
-                resolved.model.context_window =
-                    self.discover_context_window(&resolved.provider, &resolved.model.remote_id);
+        let Some(mut resolved) =
+            super::resolve_workflow_models(self.documents.settings(), workflow)
+                .map_err(|reason| reason.to_string())?
+        else {
+            return Err("the workflow has no model-consuming node".to_owned());
+        };
+        for (tier_id, route) in &mut resolved.by_tier {
+            super::validate_model_capabilities(
+                &route.provider,
+                &route.model,
+                super::tier_requires_tools(workflow, tier_id, requires_tools),
+            )?;
+            if route.model.context_window.is_none() {
+                // The frozen record already learned this exact binding's capacity, so
+                // an unchanged binding reuses it instead of paying for discovery again
+                // on the command path. A genuinely different model is discovered, the
+                // same way a first input learns it.
+                if route.provider.id == context.provider_id
+                    && route.provider.base_url == context.provider_base_url
+                    && route.provider.kind == context.provider_kind
+                    && route.model.remote_id == context.remote_model_id
+                {
+                    route.model.context_window = context.model_snapshot.context_window;
+                }
+                if route.model.context_window.is_none() {
+                    route.model.context_window =
+                        self.discover_context_window(&route.provider, &route.model.remote_id);
+                }
             }
         }
+        let primary_tier_id = resolved.primary.tier.id.clone();
+        resolved.primary = resolved
+            .by_tier
+            .get(&primary_tier_id)
+            .cloned()
+            .expect("primary tier is in the resolved route map");
         Ok(resolved)
     }
 }

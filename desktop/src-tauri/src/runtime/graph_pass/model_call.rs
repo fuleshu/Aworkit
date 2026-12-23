@@ -97,10 +97,11 @@ impl PassMachine<'_> {
             messages.push(message.clone());
         }
         let messages = context::merge_system_messages(messages);
+        let (model_binding_id, model_version_hash) = self.model_route_for(node);
         let plan = ModelResolutionPlanV1 {
             candidates: vec![ModelCandidateV1 {
-                binding_id: self.model_binding_id.to_owned(),
-                version_hash: self.model_version_hash.to_owned(),
+                binding_id: model_binding_id,
+                version_hash: model_version_hash,
             }],
             maximum_input_bytes: MAXIMUM_MODEL_CALL_INPUT_BYTES,
             maximum_output_bytes: MAXIMUM_NODE_OUTPUT_BYTES,

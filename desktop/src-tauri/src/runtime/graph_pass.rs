@@ -322,6 +322,12 @@ pub(crate) struct CompiledLoopV1 {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CompiledModelBindingV1 {
+    pub binding_id: String,
+    pub version_hash: String,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct CompiledGraphPassV1 {
     pub nodes: Vec<CompiledGraphNodeV1>,
     pub edges: Vec<CompiledGraphEdgeV1>,
@@ -329,6 +335,9 @@ pub(crate) struct CompiledGraphPassV1 {
     pub topological_order: Vec<String>,
     /// Declared loops by header node id.
     pub loops: BTreeMap<String, CompiledLoopV1>,
+    /// Per-tier model route resolved for this pass, keyed by `modelTierId`.
+    /// Empty for callers that use the one default binding.
+    pub model_bindings: BTreeMap<String, CompiledModelBindingV1>,
 }
 
 /// Compiles a validated v1 workflow document into the executable pass shape.
@@ -552,6 +561,7 @@ pub(crate) fn compile_graph_pass(
         entry_node_id,
         topological_order,
         loops,
+        model_bindings: BTreeMap::new(),
     })
 }
 
@@ -678,6 +688,23 @@ struct PassMachine<'a> {
 }
 
 impl<'a> PassMachine<'a> {
+    /// The model route bound to one node's tier, falling back to the pass's
+    /// default binding when the compiled graph carries no per-tier map.
+    fn model_route_for(&self, node: &CompiledGraphNodeV1) -> (String, String) {
+        if let Some(tier) = node
+            .configuration
+            .get("modelTierId")
+            .and_then(Value::as_str)
+            && let Some(route) = self.compiled.model_bindings.get(tier)
+        {
+            return (route.binding_id.clone(), route.version_hash.clone());
+        }
+        (
+            self.model_binding_id.to_owned(),
+            self.model_version_hash.to_owned(),
+        )
+    }
+
     fn run(
         mut self,
         pending: Option<&PendingGraphPassStateV1>,
@@ -1318,6 +1345,7 @@ impl<'a> PassMachine<'a> {
                     node.id
                 )
             })?;
+        let (model_binding_id, model_version_hash) = self.model_route_for(node);
         let fresh = context::fresh_context(node);
         let (messages, initial_context) = if fresh {
             (
@@ -1360,8 +1388,8 @@ impl<'a> PassMachine<'a> {
             // again, and only the model's own final answer ends the node.
             let plan = ModelResolutionPlanV1 {
                 candidates: vec![ModelCandidateV1 {
-                    binding_id: self.model_binding_id.to_owned(),
-                    version_hash: self.model_version_hash.to_owned(),
+                    binding_id: model_binding_id.clone(),
+                    version_hash: model_version_hash.clone(),
                 }],
                 maximum_input_bytes: MAXIMUM_PROVIDER_REQUEST_BYTES,
                 maximum_output_bytes: MAXIMUM_NODE_OUTPUT_BYTES,
@@ -1435,8 +1463,8 @@ impl<'a> PassMachine<'a> {
                 initial_exchanges: Vec::new(),
                 parameters,
                 definitions,
-                binding_id: self.model_binding_id.to_owned(),
-                binding_version_hash: self.model_version_hash.to_owned(),
+                binding_id: model_binding_id,
+                binding_version_hash: model_version_hash,
                 maximum_input_bytes: MAXIMUM_PROVIDER_REQUEST_BYTES,
                 maximum_output_bytes: MAXIMUM_NODE_OUTPUT_BYTES,
                 maximum_tool_output_bytes: self.budget.maximum_tool_output_bytes,
@@ -1733,6 +1761,7 @@ impl<'a> PassMachine<'a> {
                     ));
                 }
             };
+        let (model_binding_id, model_version_hash) = self.model_route_for(node);
         let fresh = context::fresh_context(node);
         let (messages, initial_context) = if fresh {
             (
@@ -1766,8 +1795,8 @@ impl<'a> PassMachine<'a> {
             initial_exchanges: Vec::new(),
             parameters: node_model_parameters(&node.configuration),
             definitions,
-            binding_id: self.model_binding_id.to_owned(),
-            binding_version_hash: self.model_version_hash.to_owned(),
+            binding_id: model_binding_id,
+            binding_version_hash: model_version_hash,
             maximum_input_bytes: MAXIMUM_PROVIDER_REQUEST_BYTES,
             maximum_output_bytes: MAXIMUM_NODE_OUTPUT_BYTES,
             maximum_tool_output_bytes: self.budget.maximum_tool_output_bytes,
