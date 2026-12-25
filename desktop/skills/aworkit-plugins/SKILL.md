@@ -1,6 +1,6 @@
 ---
 name: aworkit-plugins
-description: How Aworkit plugins and MCP servers work - the skill/tool/plugin layers, the plugin folder and tool-plugin.json, stdio and HTTP transports, configuration and credential bindings, enabling and trusting a plugin, side-effect hints, and install, update and removal behaviour.
+description: How Aworkit plugins and MCP servers work - the skill/tool/plugin layers, the plugin folder and tool-plugin.json, stdio and HTTP transports, configuration and credential bindings, enabling and trusting a plugin, auditing externally sourced plugins and bundled skills, side-effect hints, and install, update and removal behaviour.
 ---
 
 # Aworkit plugins
@@ -71,6 +71,13 @@ needs (a script, a binary, a README, optional `skills/<name>/SKILL.md`):
   silently.
 - Enabling a tool is availability, not authority: filesystem grants, approval
   policy and frozen per-Chat bindings are unaffected.
+- **An externally sourced plugin is untrusted input.** Installing only copies
+  the folder, but enabling it runs its server; do not run it to "see what it
+  does". Before enabling, inspect `tool-plugin.json`, the server code and every
+  bundled `skills/` folder. Load the `aworkit-skills` skill and read its
+  `references/external-skill-audit.md`; report the source, findings and any
+  unchecked files. Stop on a malicious indicator, and ask the user before
+  enabling when provenance is unknown or the code cannot be inspected.
 
 ## 4. Configuration and credentials
 

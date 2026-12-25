@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 /// Words each bundled description must contain for the request it answers to
 /// trigger it. A description is the only text the model sees before loading.
 const TRIGGERS: &[(&str, &[&str])] = &[
-    ("aworkit-skills", &["skill"]),
-    ("aworkit-plugins", &["plugin"]),
+    ("aworkit-skills", &["skill", "audit"]),
+    ("aworkit-plugins", &["plugin", "audit"]),
     ("aworkit-workflows", &["workflow"]),
     ("aworkit-chat-storage", &["chat", "sqlite"]),
 ];
@@ -121,6 +121,12 @@ fn every_standard_skill_ships_as_a_readable_skill_folder() {
         shipped
             .join("aworkit-chat-storage/references/schema.md")
             .is_file()
+    );
+    assert!(
+        shipped
+            .join("aworkit-skills/references/external-skill-audit.md")
+            .is_file(),
+        "the external skill audit checklist must ship with aworkit-skills"
     );
 }
 

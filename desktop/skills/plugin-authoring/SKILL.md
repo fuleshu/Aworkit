@@ -133,6 +133,13 @@ description: When to use this knowledge.
 
 Skills contribute knowledge; they do not add tools or authority.
 
+If you copy a skill or server code from another plugin or an external source,
+treat it as an import: record where it came from and apply the
+`aworkit-skills` external-skill audit before adding it to this package. Do not
+run the imported scripts, installers or dependencies to test them first; have
+its source and files reviewed rather than assuming a plugin's bundled skill is
+safe because the plugin around it is trusted.
+
 ## 9. Local testing
 
 1. Run `python3 server.py` with a tiny script that writes an `initialize` line

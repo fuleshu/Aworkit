@@ -44,6 +44,11 @@ package is reported and must be accepted again. Removing a plugin deletes the
 folder; a workflow that referenced it reports a missing capability and keeps
 running with what is present.
 
+Before enabling an externally sourced plugin, ask the agent to audit
+`tool-plugin.json`, its server and any bundled skills; the `aworkit-plugins`
+and `aworkit-skills` skills cover that review. Copying only sources the
+package, but enabling it runs its server.
+
 Secrets are never embedded in the declaration. `env` and `headers` name stored
 credential fields resolved only for the connection.
 
@@ -66,6 +71,11 @@ wins:
 So a project skill always beats a user or bundled one. `disable-model-invocation:
 true` hides a skill from the model catalog (it can still be loaded with
 `/skill-name`), and `user-invocable: false` refuses `/skill-name`.
+
+A skill from outside the project is untrusted input. Ask the agent to audit it
+before copying it into a live skill folder or loading it; the bundled
+`aworkit-skills` skill defines the static, read-only review. Aworkit does not
+scan skill folders automatically, and a clean review is not proof of safety.
 
 ### Bundled standard skills
 
